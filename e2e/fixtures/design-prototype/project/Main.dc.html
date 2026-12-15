@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Play shop</title><script src="./support.js"></script></head>
+<body><x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<sc-if value="{{ isList }}" hint-placeholder-val="{{ true }}">
+  <dc-import name="List" items="{{ items }}" count="{{ count }}" on-open="{{ open }}" hint-size="390px,844px"></dc-import>
+</sc-if>
+<sc-if value="{{ isDetail }}" hint-placeholder-val="{{ false }}">
+  <dc-import name="Detail" item="{{ item }}" note="{{ note }}" on-note="{{ edit }}" on-back="{{ back }}"
+    on-add="{{ add }}" hint-size="390px,844px"></dc-import>
+</sc-if>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  items = [{ id: 1, title: 'High Tide', price: 42 }, { id: 2, title: 'After Rain', price: 36 }];
+  state = { item: null, notes: {}, bag: [] };
+  renderVals() {
+    const { item, notes, bag } = this.state;
+    return {
+      isList: !item, isDetail: !!item, items: this.items, item, count: bag.length, note: notes[item?.id] ?? '',
+      open: item => this.setState({ item }), back: () => this.setState({ item: null }),
+      edit: text => this.setState({ notes: { ...notes, [item.id]: text } }),
+      add: () => this.setState({ bag: [...bag, { item, note: notes[item.id] }], item: null })
+    };
+  }
+}
+</script></body></html>

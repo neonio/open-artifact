@@ -187,6 +187,56 @@ export function clipSceneForm(text: string, sceneId: string, videoMime: (asset: 
   };
 }
 
+/** The options a clip scene's video may have and still go to a row of its own. */
+const ROW_READY_OPTIONS: ReadonlySet<string> = new Set(['sound', 'from', 'speed', 'captions', 'lang', 'style']);
+/** A video filling the frame, fitted or cropped. */
+const FULL_FRAME: ReadonlyArray<readonly [string, string | null]> = [
+  ['position', 'absolute'],
+  ['inset', '0'],
+  ['width', '100%'],
+  ['height', '100%'],
+  ['object-fit', null],
+];
+
+/** The fit of a style option (a quoted string) that fills the frame with the video; undefined for any other style. */
+function fullFrameFit(source: string): 'contain' | 'cover' | undefined {
+  const quote = source[0];
+  if (source.length < 2 || (quote !== "'" && quote !== '"') || source[source.length - 1] !== quote) return undefined;
+  const declarations = source.slice(1, -1).split(';');
+  if (declarations.length === FULL_FRAME.length + 1 && declarations.pop()!.trim() !== '') return undefined;
+  if (declarations.length !== FULL_FRAME.length) return undefined;
+  let fit: 'contain' | 'cover' | undefined;
+  for (const [index, declaration] of declarations.entries()) {
+    const halves = declaration.split(':');
+    const [name, value] = halves.map((half) => half.trim());
+    const [wanted, wantedValue] = FULL_FRAME[index]!;
+    if (halves.length !== 2 || name !== wanted) return undefined;
+    if (wantedValue !== null && value !== wantedValue) return undefined;
+    if (wantedValue === null) {
+      if (value !== 'contain' && value !== 'cover') return undefined;
+      fit = value;
+    }
+  }
+  return fit;
+}
+
+/**
+ * How a clip scene's video plays, for laying it on a row of its own: its loudness (`sound`: missing, false or null is
+ * silent, true full) and its fit. `null` unless the scene is nothing but one full-frame video at its own speed.
+ */
+export function fullFrameClipLook(text: string, sceneId: string, videoMime: (asset: string) => string | undefined): { level: number; fit: 'contain' | 'cover' } | null {
+  const form = clipSceneForm(text, sceneId, videoMime);
+  const header = readHeader(text);
+  const call = header === null ? null : videoCall(header.body);
+  if (form === null || !form.bare || form.speed !== 1 || call === null) return null;
+  if ([...call.options.keys()].some((key) => !ROW_READY_OPTIONS.has(key))) return null;
+  const fit = fullFrameFit(call.options.get('style') ?? '');
+  if (fit !== 'contain' && fit !== 'cover') return null;
+  const sound = call.options.get('sound');
+  const level = sound === undefined || sound === 'false' || sound === 'null' ? 0 : sound === 'true' ? 1 : Number(sound);
+  return level >= 0 ? { level: Math.min(1, level), fit } : null;
+}
+
 /** Seconds rounded to the millisecond. */
 export const roundToMs = (seconds: number): number => Math.round(seconds * 1000) / 1000;
 

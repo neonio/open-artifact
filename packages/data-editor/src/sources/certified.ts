@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { getLinkHost, type Dataset, type DatasetRun } from '@openartifactsai/data-core';
 import { getLastSuccessfulRun } from '../data/query-store.ts';
 import { formatVersionDate } from '../history/describe.ts';
@@ -13,7 +14,7 @@ export interface CertificationWords {
   link: { href: string; host: string; label: string } | null;
 }
 
-export const OPEN_CERTIFICATION_TEXT = 'Open';
+export const OPEN_CERTIFICATION_TEXT = uiText('Open');
 
 /**
  * What a query source's last answer says of its certification; `null` when the tool gave none, the source isn't a
@@ -25,15 +26,15 @@ export function getCertificationWords(dataset: Dataset, run: DatasetRun, now: nu
   const certified = getLastSuccessfulRun(run)?.table?.certified;
   if (certified === undefined) return null;
   const connector = source.connector;
-  const words = `Certified in ${connector}`;
+  const words = uiFormat`Certified in ${connector}`;
   const day = certified.at === undefined ? null : formatVersionDate(certified.at, now);
   const withDay = (who: string): string => (day === null ? who : `${who} · ${day}`);
   const by = certified.by === undefined || certified.by === '' ? null : certified.by;
   const host = certified.url === undefined ? '' : getLinkHost(certified.url);
   return {
     words,
-    tip: withDay(by === null ? words : `Certified by ${by}`),
-    detail: by === null ? day : withDay(`By ${by}`),
-    link: certified.url === undefined || host === '' ? null : { href: certified.url, host, label: `Open in ${connector}` },
+    tip: withDay(by === null ? words : uiFormat`Certified by ${by}`),
+    detail: by === null ? day : withDay(uiFormat`By ${by}`),
+    link: certified.url === undefined || host === '' ? null : { href: certified.url, host, label: uiFormat`Open in ${connector}` },
   };
 }

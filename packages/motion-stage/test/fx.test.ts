@@ -173,7 +173,7 @@ test('uniform values take the shape of what they feed', () => {
   assert.throws(() => uniformNumbers('sun', [1, 0.5], vec3), /uniform "sun" takes 3 numbers, not 2/);
   assert.throws(() => uniformNumbers('t', Number.NaN, float), /uniform "t" is not a number/);
   assert.deepEqual(uniformNumbers('w', [1, 2], float, 4), [1, 2, 0, 0]);
-  assert.equal(shapeOf(0x8b5e).send, 'none');
+  assert.equal(shapeOf(0x8b5e).send, 'picture');
 });
 
 test('a step’s key is its plain data; functions drop out, other things go by identity', () => {

@@ -14,6 +14,7 @@ import {
 /** The source the page puts the controls' one object in. */
 export const INTERACTIVE_SOURCE = 'interactive';
 const CHART_SIZE_SOURCE = 'chartSize';
+const CHART_LOCALE_SOURCE = 'chartLocale';
 const MOST_ROWS_OF_AN_INPUT = 2000;
 const INPUT_REF = /^input\/(.+)$/;
 
@@ -33,6 +34,7 @@ export interface WhatTheCodeIsTold {
   inputs: ChartInputs;
   controls: ControlsOfInteractive;
   size: { width: number; height: number };
+  locale: string | undefined;
 }
 
 /** Where a cell the code is given sits: its input, and its row and column within the input's range. */
@@ -60,16 +62,20 @@ function rowsKnowingPlaces(input: string, rows: readonly ChartRow[]): readonly C
 export const placeOfCell = (cell: unknown): PlaceOfCell | undefined => (isObject(cell) ? placesOfCells.get(cell) : undefined);
 
 const isCellsAdapter = (adapter: unknown): boolean => isObject(adapter) && Object.keys(adapter).join() === 'kind' && adapter.kind === 'cells';
+const isLocale = (value: unknown): boolean =>
+  isObject(value) && Object.keys(value).length === 1 && typeof value.locale === 'string';
 const rowsOrOneBlank = (rows: readonly ChartRow[]): readonly ChartRow[] =>
   rows[0] === undefined || rows[0].length === 0 ? [[{ value: null, text: '' }]] : rows;
 
 /** The rows of one source of <sheet.Visualize>, as a chart's code gets them, and the controls for `interactive`. */
-export function rowsOfSource(name: string, source: unknown, { inputs, controls, size }: WhatTheCodeIsTold): readonly unknown[] {
+export function rowsOfSource(name: string, source: unknown, { inputs, controls, size, locale }: WhatTheCodeIsTold): readonly unknown[] {
   if (!isObject(source)) throw new ChartFault('notDrawnInSheets');
   if (source.kind === 'data') {
     if (!Array.isArray(source.data)) throw new ChartFault('notDrawnInSheets');
     if (name === INTERACTIVE_SOURCE) return [controls];
     if (name === CHART_SIZE_SOURCE && source.data.length === 1 && size.width * size.height > 0) return [{ ...size }];
+    if (name === CHART_LOCALE_SOURCE && source.data.length === 1 && isLocale(source.data[0]) && locale !== undefined)
+      return [{ locale: `${locale}-u-nu-latn` }];
     return source.data;
   }
   const inputName = typeof source.ref === 'string' ? INPUT_REF.exec(source.ref)?.[1] : undefined;

@@ -42,3 +42,13 @@ describe('strict number text', () => {
     assert.equal(strictNumberText('2,5px', 'px', '.'), null);
   });
 });
+
+it('reads bounded arithmetic with native digits, honoring the displayed separator and suffix', () => {
+  assert.equal(strictNumberText('\uff08\uff11\uff12 \uff0b \u0663\uff09\u00d72\uff30\uff38', 'px'), '30');
+  assert.equal(strictNumberText('1,5 \u00d7 2,5 px', 'px', ','), '3,75');
+  assert.equal(strictNumberText('125-25%', '%'), '100');
+  assert.equal(strictNumberText('80\u00f70px', 'px'), null);
+  assert.equal(strictNumberText('12px+3%', 'px'), null);
+  assert.equal(strictNumberText('4.5 * 2 pt', 'px'), null);
+  assert.equal(strictNumberText('1+'.repeat(40) + '2', 'px'), null);
+});

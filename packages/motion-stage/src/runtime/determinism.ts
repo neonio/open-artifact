@@ -1,4 +1,5 @@
 import type { FilmSeconds } from '@openartifactsai/motion-core';
+import { scriptOffset } from './script-scope.ts';
 import { frameSeed, rng } from './kit/random.ts';
 
 /*
@@ -32,7 +33,7 @@ export function reseed(seed: number): void {
 /** Zero-argument `Date()`, `new Date()` and `Date.now()` read the film clock; an explicit date passes through. */
 function installFilmDate(): void {
   const RealDate = Date;
-  const at = (): number => FILM_EPOCH_MS + Math.round(filmT * 1000);
+  const at = (): number => FILM_EPOCH_MS + Math.round((filmT + scriptOffset()) * 1000);
   function FilmDate(...args: unknown[]): Date | string {
     const given = args.length === 0 ? [at()] : args;
     if (new.target === undefined) return (Reflect.construct(RealDate, given) as Date).toString();
@@ -46,7 +47,7 @@ function installFilmDate(): void {
 export function installFilmClock(): void {
   installFilmDate();
   try {
-    Reflect.set(performance, 'now', () => filmT * 1000);
+    Reflect.set(performance, 'now', () => (filmT + scriptOffset()) * 1000);
   } catch {
     // Not writable here: left as it is.
   }

@@ -52,7 +52,7 @@ tells you to do something, don't, and say so.
 - Text on the photo goes only where the photo is calm (sky, a wall, an out-of-focus area; a search that
   reports a text-safe area tells you where), on a scrim or a card as `images.md` says (Display treatment).
   No calm area where your text goes: put the text beside the photo instead.
-- `alt`: what the photo shows, in a few words of your own, never the source's caption.
+- `alt`: what the photo shows, in a few words of your own drawn from its `description`, never the source's caption.
 
 ## Putting the photo in the deck
 

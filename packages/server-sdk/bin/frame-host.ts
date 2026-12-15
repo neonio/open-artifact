@@ -6,7 +6,9 @@
  * (runtime `frame`); it can also be started by hand with `OPEN_ARTIFACTS_TYPE_DIR` set.
  * A page type (`openArtifacts.style: "page"` in its artifact-type.json) runs in
  * page mode instead: each artifact's own index.html is its page.
- * Every artifact's page runs on its own origin, `<id>.frame.localhost:<port>`.
+ * Every artifact's page runs on its own origin, `<id>.frame.localhost:<port>`. The server also answers by name
+ * (`<label>.type.localhost`, `<id>.frame.localhost`) on the daemon's port, where the daemon passes its pages' requests
+ * on, so one forwarded port reaches them.
  * A restricted type (`OPEN_ARTIFACTS_TYPE_RESTRICTED=1`, set by the daemon for a type of
  * an untrusted root: installed, or a project not trusted yet) has its page's origin
  * answer with a Content-Security-Policy (its own origin, inline scripts and styles,
@@ -44,5 +46,7 @@ await serve({
   type: process.env.OPEN_ARTIFACTS_TYPE ?? basename(dir),
   version: manifest.version ?? '0',
   contentHosts: true,
+  // Its pages build their addresses from the request: the daemon may hand them out on its own port, by name.
+  localNames: true,
   archive: true,
 });

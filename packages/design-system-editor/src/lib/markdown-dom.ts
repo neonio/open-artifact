@@ -1,20 +1,66 @@
+/** Adjacent pieces of one style are frequently separate DOM nodes after editing.
+ * Write one pair of delimiters with any outer whitespace outside the pair. */
+function mark(node: Node): string {
+  if (!(node instanceof HTMLElement)) return '';
+  switch (node.tagName) {
+    case 'B': case 'STRONG': return '**';
+    case 'I': case 'EM': return '*';
+    case 'S': case 'DEL': case 'STRIKE': return '~~';
+    case 'SPAN':
+      if (/^(bold(er)?|[6-9]00)$/.test(node.style.fontWeight)) return '**';
+      if (node.style.fontStyle === 'italic') return '*';
+      if (node.style.textDecorationLine.includes('line-through')) return '~~';
+  }
+  return '';
+}
+
+function childrenOf(parent: Node): string {
+  let output = '';
+  let child = parent.firstChild;
+  while (child) {
+    const delimiter = mark(child);
+    if (!delimiter) {
+      output += markdownOf(child);
+      child = child.nextSibling;
+      continue;
+    }
+    let run = '';
+    do {
+      run += childrenOf(child);
+      child = child.nextSibling;
+    } while (child && mark(child) === delimiter);
+    output += run.replace(/\S[\s\S]*\S|\S/, (body) => delimiter + body + delimiter);
+  }
+  return output;
+}
+
+function tickFence(text: string, shortest: number): string {
+  let width = shortest;
+  for (const run of text.matchAll(/`+/g)) width = Math.max(width, run[0].length + 1);
+  return '`'.repeat(width);
+}
+
 /** Serialize edited browser markup back to the Markdown a brand book stores. */
 export function markdownOf(node: Node): string {
   if (node.nodeType === Node.TEXT_NODE) return (node.nodeValue || '').replace(/\u00a0/g, ' ');
   if (!(node instanceof HTMLElement)) return '';
-  const contents = () => Array.from(node.childNodes, markdownOf).join('');
+  const contents = () => childrenOf(node);
   switch (node.tagName) {
     case 'H1': case 'H2': case 'H3': case 'H4': case 'H5': case 'H6':
       return '#'.repeat(Number(node.dataset.level || node.tagName.slice(1))) + ' ' + contents() + '\n\n';
     case 'P': case 'DIV': return contents().trimEnd() + '\n\n';
-    case 'BR': return '\n';
-    case 'B': case 'STRONG': return '**' + contents() + '**';
-    case 'I': case 'EM': return '*' + contents() + '*';
-    case 'S': case 'DEL': case 'STRIKE': return '~~' + contents() + '~~';
-    case 'CODE': return '`' + contents() + '`';
+    case 'BR': return '  \n';
+    case 'CODE': {
+      const value = node.textContent ?? '';
+      const fence = tickFence(value, 1);
+      const pad = /^`|`$|^ .* $/.test(value) && value.trim() ? ' ' : '';
+      return fence + pad + value + pad + fence;
+    }
     case 'PRE': {
-      const code = node.textContent || '';
-      const fence = '`'.repeat(Math.max(3, ...Array.from(code.matchAll(/`+/g), (match) => match[0].length + 1)));
+      const clone = node.cloneNode(true) as HTMLElement;
+      for (const br of clone.querySelectorAll('br')) br.replaceWith('\n');
+      const code = clone.textContent ?? '';
+      const fence = tickFence(code, 3);
       return fence + (node.dataset.lang || '') + '\n' + code + '\n' + fence + '\n\n';
     }
     case 'BLOCKQUOTE': return contents().trimEnd().split('\n').map((line) => '> ' + line).join('\n') + '\n\n';
@@ -24,14 +70,14 @@ export function markdownOf(node: Node): string {
     case 'INPUT': return node instanceof HTMLInputElement && node.type === 'checkbox' ? (node.checked ? '[x] ' : '[ ] ') : '';
     case 'UL': case 'OL':
       return (node.parentElement?.tagName === 'LI' ? '\n' : '') + Array.from(node.children, (item, i) => {
-        const nested = Array.from(item.childNodes, markdownOf).join('').trimEnd().split('\n');
+        const nested = childrenOf(item).trimEnd().split('\n');
         return (node.tagName === 'UL' ? '- ' : (i + 1) + '. ') + nested.join('\n  ');
       }).join('\n') + '\n\n';
     case 'TABLE': {
       const rows = Array.from((node as HTMLTableElement).rows);
       if (!rows[0]) return '';
       const cells = (values: string[]) => '| ' + values.join(' | ') + ' |';
-      const row = (tr: HTMLTableRowElement) => cells(Array.from(tr.cells, (cell) => Array.from(cell.childNodes, markdownOf).join('').trim().replace(/\|/g, '\\|')));
+      const row = (tr: HTMLTableRowElement) => cells(Array.from(tr.cells, (cell) => childrenOf(cell).trim().replace(/\|/g, '\\|')));
       const alignment = Array.from(rows[0].cells, (cell) => ({ center: ':---:', left: ':---', right: '---:' })[cell.style.textAlign] ?? '---');
       return [row(rows[0]), cells(alignment), ...rows.slice(1).map(row)].join('\n') + '\n\n';
     }

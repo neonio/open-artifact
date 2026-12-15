@@ -204,7 +204,8 @@ export function animateTableTransition(
     easing,
     fill,
   });
-  let duration = change.kind === 'goes' || hasRemainingTableLine({ lines }) ? base : change.way === 'from-filter' ? snap : slow;
+  let duration = change.kind === 'goes' || hasRemainingTableLine({ lines }) ? base : change.way === 'settle' ? slow
+        : snap;
   return [
     ...lines.flatMap(({ element, asNow, comesLater }) => {
       if (change.kind === 'goes') return [element.animate([asNow ?? {}, { opacity: 0 }], timingOf(duration, 'both'))];
@@ -269,7 +270,7 @@ export function useTableTransitions(
 ): readonly TableLookTransition[] {
   let isMoving = !isMotionReduced;
   let [state, setState] = React.useState<TableLookState>(INITIAL_TABLE_LOOK_STATE);
-  if (isMoving && state.drawn?.grid !== grid) setState(capturePreviousTableLooks(state, { grid, lines }, zoomed));
+  if (isMoving && state.drawn?.grid !== grid) setState(tableLookChangesOf(state, { grid, lines }, zoomed));
   if (!isMoving && state !== INITIAL_TABLE_LOOK_STATE) setState(INITIAL_TABLE_LOOK_STATE);
   let { inMotion } = state;
   let endTransition = React.useCallback(
@@ -289,7 +290,7 @@ export function useTableTransitions(
     zoomed.toggleAttribute('data-table-look-plays', inMotion.length > 0);
     zoomed.toggleAttribute(
       'data-table-look-comes',
-      inMotion.some(({ change }) => change.kind === 'comes' && change.way !== 'from-filter'),
+      inMotion.some(({ change }) => change.kind === 'comes' && change.way === 'settle'),
     );
     measureTableTransitions(
       inMotion.filter(({ id }) => id > lastPlayedIdRef.current),
@@ -307,7 +308,8 @@ export function useTableTransitions(
           lastPlayedIdRef.current = transition.id;
           let animations = animateTableTransition(transition.change, snapshot, readTableMotionTiming(zoomed));
           animationsRef.current.set(transition.id, animations);
-          if (!hasRemainingTableLine(snapshot)) for (let animation of animations) queueTableLookAnimation(animation, win);
+          let isFadingIn = transition.change.kind === 'comes' && transition.change.way === 'fade';
+          if (!hasRemainingTableLine(snapshot) && !isFadingIn) for (let animation of animations) queueTableLookAnimation(animation, win);
           void Promise.allSettled(animations.map(({ finished }) => finished)).then(() => endTransition(transition.id));
         },
       },
@@ -375,6 +377,29 @@ export function TableLookTransitions({ grid, lines }: TableLookTransitionsProps)
   );
   return <><i ref={setMarker} hidden /><TableTransitionCovers inMotion={inMotion} grid={grid} /><FilterTableOutlines outlines={outlines} body={grid.body} areOfFoundTables latestRevisionByAgent={grid.latestRevisionByAgent} /></>;
 }
+
+/**
+ * The state after `drawn`, with the header looks of the found tables as they were read from the page. A table coming
+ * from a filter does not move while the own filter bar rests over it.
+ */
+export function tableLookChangesOf(state: TableLookState, drawn: TableLooksDrawn, zoomed: Element | null): TableLookState {
+  let changes = compareTableLooks(state, drawn, (outline) =>
+    zoomed === null || state.drawn === null
+      ? EMPTY_HEADER_LOOKS
+      : new Map(visibleTableHeaderElements(zoomed, state.drawn.grid, outline).map(([cellKey, element]) => [cellKey, readTableHeaderStyles(element)])),
+  );
+  if (
+    !(
+      changes.inMotion.some(isComingFromFilter) &&
+      (zoomed?.ownerDocument.querySelector(RESTING_OWN_FILTER_BAR_SELECTOR) ?? null) !== null
+    )
+  )
+    return changes;
+  return {
+    ...changes,
+    inMotion: changes.inMotion.filter((transition) => !isComingFromFilter(transition)),
+  };
+}
 const animationsWaitingForFrames = new WeakMap<Window, Animation[]>();
 const pausedTableAnimations = new WeakSet<Animation>();
 const EMPTY_HEADER_LOOKS: HeaderLooks = new Map();
@@ -401,7 +426,7 @@ const isOutlineNotIn =
   (outline: Pick<TableOutline, 'tableKey'>): boolean =>
     outlines.every(({ tableKey }) => tableKey !== outline.tableKey);
 let tableTransitionSequence = 0;
-const TABLE_HEADER_STYLE_KEYS = ['backgroundColor', 'color', 'borderBottomColor', 'boxShadow', 'fontWeight'] as const;
+const TABLE_HEADER_STYLE_KEYS = ['backgroundColor', 'color', 'borderBottomColor', 'boxShadow'] as const;
 const computedTableStyle = (element: Element): CSSStyleDeclaration =>
   (element.ownerDocument.defaultView ?? window).getComputedStyle(element);
 const readTableHeaderStyles = (element: Element): HeaderStyles => {
@@ -411,7 +436,6 @@ const readTableHeaderStyles = (element: Element): HeaderStyles => {
     color: style.color,
     borderBottomColor: style.borderBottomColor,
     boxShadow: style.boxShadow,
-    fontWeight: style.fontWeight,
   };
 };
 const TABLE_LOOK_ANIMATION = 'table-look';
@@ -441,17 +465,11 @@ const snapshotTableTransitionParts = (
   }),
 });
 let tableMotionTiming: TableMotionTiming | null = null;
-const capturePreviousTableLooks = (state: TableLookState, drawn: TableLooksDrawn, zoomed: Element | null): TableLookState =>
-  compareTableLooks(state, drawn, (outline) =>
-    zoomed === null || state.drawn === null
-      ? EMPTY_HEADER_LOOKS
-      : new Map(
-          visibleTableHeaderElements(zoomed, state.drawn.grid, outline).map(([cellKey, element]) => [
-            cellKey,
-            readTableHeaderStyles(element),
-          ]),
-        ),
-  );
+
+export const RESTING_OWN_FILTER_BAR_SELECTOR = '.sheet-own-filter-bar[data-is-at-rest]';
+
+export const isComingFromFilter = ({ change }: Pick<TableLookTransition, 'change'>): boolean =>
+  change.kind === 'comes' && change.way === 'from-filter';
 export const tableHeaderHeight = (
   { cells, rowCountOfHeader }: Pick<FoundTableOutline, 'cells' | 'rowCountOfHeader'>,
   rows: readonly Pick<RowOfGrid, 'rowNumber' | 'height'>[],

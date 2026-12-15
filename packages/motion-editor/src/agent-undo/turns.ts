@@ -156,6 +156,7 @@ export class TurnWatcher {
   #open: OpenTurn | null = null;
   #running = false;
   #idleSince = Number.POSITIVE_INFINITY;
+  #heard = false;
   #otherEditAt = Number.NEGATIVE_INFINITY;
   #waitsSince = Number.POSITIVE_INFINITY;
   #last: StoredFilm;
@@ -179,6 +180,9 @@ export class TurnWatcher {
 
   activity(state: 'working' | 'idle' | 'unknown'): void {
     const now = this.#io.clock.now();
+    // A page opened while the agent was already at work counts it as idle long before: the turn's start was not missed here.
+    if (!this.#heard && state === 'working') this.#idleSince = Number.NEGATIVE_INFINITY;
+    this.#heard = true;
     if (state === 'idle' && this.#idleSince === Number.POSITIVE_INFINITY) this.#idleSince = now;
     const running = state === 'working';
     if (running === this.#running) return;

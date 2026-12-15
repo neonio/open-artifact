@@ -2,16 +2,14 @@
 
 /*
  * Collaboration: claim frames, other people's cursors and selections,
- * comment pins, the idea mark, cursor chat, the Ask panel and the empty
- * board's guidance. Per-person colors arrive as `--wb-peer` (inline).
+ * comment pins, cursor chat, the Ask panel and the empty board's
+ * guidance. Per-person colors arrive as `--wb-peer` (inline).
  */
 
 :root {
   --wb-agent: #6e56cf;
-  --wb-idea: #d97706;
-  --wb-idea-added: #16a34a;
-  --wb-idea-changed: #d97706;
-  --wb-idea-removed: #dc2626;
+  --wb-ask-ok: #16a34a;
+  --wb-ask-failed: #dc2626;
 }
 
 /* ---- Board layer (board units) ------------------------------------------- */
@@ -48,6 +46,10 @@
   to {
     stroke-dashoffset: -16;
   }
+}
+
+.wb-claim[data-still] .wb-claim-edge {
+  animation-play-state: paused;
 }
 
 .wb-peer-ring {
@@ -177,24 +179,6 @@
   touch-action: none;
 }
 
-.wb-idea-outline {
-  fill: none;
-  stroke-width: 1.5;
-  stroke-dasharray: 6 4;
-}
-
-.wb-idea-added {
-  stroke: var(--wb-idea-added);
-}
-
-.wb-idea-changed {
-  stroke: var(--wb-idea-changed);
-}
-
-.wb-idea-removed {
-  stroke: var(--wb-idea-removed);
-}
-
 .wb-comment-area {
   fill: var(--color-warning);
   fill-opacity: 0.08;
@@ -227,6 +211,13 @@
   position: absolute;
   left: 0;
   top: 0;
+}
+
+/* The marks of the comment being written: over the whole viewport, presses go through (but to a text mark's field). */
+
+.wb-collab-overlay > .wb-annotate-layer {
+  inset: 0;
+  pointer-events: none;
 }
 
 /* Cursors */
@@ -389,6 +380,24 @@
   color: rgb(255 255 255 / 0.7);
 }
 
+.wb-own-chat-hint,
+.wb-own-chat-away {
+  position: absolute;
+  top: 100%;
+  left: 0;
+  margin-top: 4px;
+  color: var(--wb-ink);
+  font: 400 11px/16px var(--wb-face);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* The keyboard left the line: how to get back to it shows instead of what Return does. */
+.wb-own-chat:is(:focus-within, [data-fading]) .wb-own-chat-away,
+.wb-own-chat:not(:focus-within) .wb-own-chat-hint {
+  display: none;
+}
+
 /* Comment pins */
 
 .wb-pin {
@@ -441,35 +450,6 @@
   outline-offset: 2px;
 }
 
-/* The idea mark */
-
-.wb-idea-mark {
-  display: grid;
-  place-items: center;
-  width: 28px;
-  height: 28px;
-  border-radius: 50%;
-  background: var(--wb-idea);
-  color: #fff;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.2);
-  cursor: pointer;
-}
-
-.wb-idea-mark:focus-visible {
-  outline: 2px solid var(--color-chrome-accent);
-  outline-offset: 2px;
-}
-
-.wb-idea-streaming {
-  animation: wb-idea-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes wb-idea-pulse {
-  50% {
-    box-shadow: 0 0 0 6px color-mix(in srgb, var(--wb-idea) 25%, transparent);
-  }
-}
-
 /* ---- Chrome ---------------------------------------------------------------- */
 
 .wb-collab-foot {
@@ -513,7 +493,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: 24px;
+  min-height: 24px;
   padding: 0 6px;
   font-size: 12px;
   transition: opacity 420ms ease-out;
@@ -528,11 +508,11 @@
   width: 8px;
   height: 8px;
   border-radius: 50%;
-  background: var(--wb-idea-added);
+  background: var(--wb-ask-ok);
 }
 
 .wb-ask-row:is([data-status="failed"], [data-status="stopped"]) .wb-ask-dot {
-  background: var(--wb-idea-removed);
+  background: var(--wb-ask-failed);
 }
 
 .wb-comments-panel {
@@ -545,19 +525,170 @@
   animation: wb-collab-in 140ms ease-out;
 }
 
-.wb-follow-banner {
+/* The agent's turn: frames round the items it changed, its cursor, and the line saying what it did. */
+.wb-turn-mark {
+  fill: color-mix(in srgb, var(--wb-agent) 6%, transparent);
+  stroke: var(--wb-agent);
+  stroke-width: 1.5;
+  animation: wb-turn-in 200ms ease backwards;
+}
+
+.wb-turn-marks {
+  transition: opacity 420ms ease;
+}
+
+.wb-turn-marks[data-out],
+.wb-turn-cursor[data-out] {
+  opacity: 0;
+}
+
+.wb-collab-overlay > .wb-turn-cursor {
+  z-index: 11;
+  pointer-events: none;
+  animation: wb-turn-in 200ms ease backwards;
+  transition:
+    transform 240ms cubic-bezier(0.2, 0, 0, 1),
+    opacity 420ms ease;
+}
+
+@keyframes wb-turn-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.wb-done {
   position: absolute;
-  z-index: 30;
+  z-index: 20;
   left: 0;
   right: 0;
-  top: calc(12px + env(safe-area-inset-top, 0px));
+  bottom: calc(var(--wb-done-foot, 76px) + env(safe-area-inset-bottom, 0px));
   margin-inline: auto;
   width: max-content;
+  max-width: calc(100% - 32px);
+  display: flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 4px 14px;
+  pointer-events: none;
+  font-size: 13px;
+  animation: wb-done-in 200ms ease backwards;
+}
+
+.wb-done > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@keyframes wb-done-in {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-turn-mark,
+  .wb-collab-overlay > .wb-turn-cursor,
+  .wb-done {
+    animation: none;
+    transition: none;
+  }
+}
+
+html[data-frame-capture] :is(.wb-turn-marks, .wb-turn-cursor, .wb-done) {
+  display: none;
+}
+
+/* While following or asking everyone to follow: a line round the board in their color, and a tab at the top. */
+.wb-follow {
+  position: absolute;
+  inset: 0;
+  z-index: 29;
+  pointer-events: none;
+}
+
+.wb-follow[data-framed] {
+  outline: 2px solid var(--wb-follow);
+  outline-offset: -2px;
+  animation: wb-follow-in 160ms ease-out;
+}
+
+.wb-follow-tab {
+  position: absolute;
+  top: env(safe-area-inset-top, 0px);
+  left: 50%;
+  translate: -50%;
   max-width: calc(100% - 24px);
-  padding: 4px;
-  box-shadow:
-    0 0 0 2px var(--wb-peer, var(--color-chrome-accent)),
-    var(--shadow-chrome);
+  animation: wb-follow-in 160ms ease-out;
+}
+
+.wb-follow-tab[data-second] {
+  margin-top: 21px;
+}
+
+/* Someone else asks everyone to follow: a notice with their color and Follow. */
+.wb-follow-dot {
+  flex: none;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--wb-follow);
+}
+
+.wb-follow-asked .wb-follow-dot {
+  margin-inline: 5px;
+}
+
+@keyframes wb-follow-in {
+  from {
+    opacity: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .wb-follow[data-framed],
+  .wb-follow-tab {
+    animation: none;
+  }
+}
+
+/* The agent's pill for new work above the view sits under the tabs. */
+.wb-follow-agent-top {
+  position: absolute;
+  inset-inline: 0;
+  top: calc(12px + env(safe-area-inset-top, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+[data-tabs='1'] > .wb-follow-agent-top {
+  margin-top: 16px;
+}
+
+[data-tabs='2'] > .wb-follow-agent-top {
+  margin-top: 37px;
+}
+
+/* On a small touch screen the bars at the top move down under the tab, or hide while following a person. */
+html[data-wb-bars-drop] :is(.wb-pill, .wb-pages, .wb-pages-panel, .wb-find-bar) {
+  translate: 0 16px;
+}
+
+html[data-wb-bars-hide] :is(.wb-pill:not(:has([data-wb-faced])), .wb-pages, .wb-pages-panel) {
+  visibility: hidden;
+}
+
+html[data-wb-bars-hide] .wb-pill:has([data-wb-faced]) {
+  margin-top: 16px;
+}
+
+html[data-wb-bars-hide] .wb-pill:has([data-wb-faced]) > :not([data-wb-timer]) {
+  display: none;
 }
 
 @keyframes wb-collab-in {
@@ -738,25 +869,62 @@
   animation: wb-collab-in 300ms ease-out;
 }
 
-.wb-empty-hint {
-  margin: 0;
-  transition: opacity 120ms ease-in;
+/* The agent's cursor wanders a small stage while it fills the empty board; it rests while waiting on the person. */
+.wb-empty-stage {
+  position: relative;
+  width: 320px;
+  max-width: 100%;
+  height: 120px;
 }
 
-.wb-empty-hint[data-out] {
-  opacity: 0;
-  transition-duration: 80ms;
+.wb-empty-agent {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  translate: -24px -16px;
+  animation: wb-empty-roam 14s ease-in-out infinite;
+}
+
+.wb-empty-agent[data-waits] {
+  animation-play-state: paused;
+}
+
+@keyframes wb-empty-roam {
+  0%,
+  100% {
+    transform: translate(0, 0);
+  }
+  18% {
+    transform: translate(-70px, -26px);
+  }
+  36% {
+    transform: translate(-28px, 22px);
+  }
+  54% {
+    transform: translate(54px, -18px);
+  }
+  72% {
+    transform: translate(84px, 20px);
+  }
+  86% {
+    transform: translate(20px, -30px);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .wb-empty-tip,
-  .wb-empty-hint {
+  .wb-empty-tip {
     transition: none;
   }
 
+  .wb-empty-agent {
+    animation: none;
+  }
+
   .wb-claim-edge,
-  .wb-shimmer,
-  .wb-idea-streaming {
+  .wb-shimmer {
     animation: none;
   }
 
@@ -769,7 +937,7 @@
   }
 }
 
-html[data-frame-capture] :is(.wb-collab-overlay, .wb-collab-board, .wb-collab-foot, .wb-comments-panel, .wb-follow-banner, .wb-empty) {
+html[data-frame-capture] :is(.wb-collab-overlay, .wb-collab-board, .wb-collab-foot, .wb-comments-panel, .wb-follow, .wb-empty) {
   display: none;
 }
 

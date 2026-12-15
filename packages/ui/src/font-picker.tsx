@@ -5,6 +5,7 @@
  * the glyphs of its own name from fonts.googleapis.com, so it shows in its
  * face without downloading whole families.
  */
+import { useControlLabels } from './control-language.ts';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { Check, ChevronDown, Search } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from 'react';
@@ -64,6 +65,8 @@ export interface FontPickerProps {
   designSystemFonts?: readonly DesignSystemFont[];
   /** Families that render here. Default: common system fonts that are installed, plus fonts the page loaded. */
   installedFonts?: readonly string[];
+  /** Combine installed and catalog fonts in one alphabetical section, including these web-safe choices. */
+  alphabeticalWith?: readonly string[];
   /** Offer the Google Fonts catalog (default true). */
   googleFonts?: boolean;
   /** Weights the returned Google stylesheet asks for (default 400 and 700, those the family has). */
@@ -112,6 +115,7 @@ function buildRows(
   designSystem: readonly DesignSystemFont[],
   installed: readonly string[],
   catalog: readonly GoogleFont[] | null,
+  alphabeticalWith?: readonly string[],
 ): Row[] {
   const q = normalizeFontName(query);
   const rows: Row[] = [];
@@ -133,6 +137,26 @@ function buildRows(
       seen.add(font.family.toLowerCase());
       rows.push({ kind: 'font', key: `ds:${font.label ?? ''}:${font.family}`, family: font.family, source: 'design-system', detail: font.label, category: font.category, stylesheet: font.stylesheet });
     }
+  }
+  if (alphabeticalWith) {
+    const all: Extract<Row, { kind: 'font' }>[] = [];
+    if (!category) {
+      for (const family of [...alphabeticalWith, ...installed]) {
+        if (seen.has(family.toLowerCase())) continue;
+        seen.add(family.toLowerCase());
+        all.push({ kind: 'font', key: `local:${family}`, family, source: 'installed' });
+      }
+    }
+    for (const font of catalog ?? []) {
+      if ((category && category !== font.category) || seen.has(font.family.toLowerCase())) continue;
+      seen.add(font.family.toLowerCase());
+      all.push({ kind: 'font', key: `g:${font.family}`, family: font.family, source: 'google', category: font.category, google: font });
+    }
+    const collator = new Intl.Collator('en', { sensitivity: 'base' });
+    all.sort((a, b) => collator.compare(a.family, b.family));
+    const matches = q ? rank(all, (row) => [row.family]) : all;
+    if (matches.length) rows.push({ kind: 'header', key: 'h:all', label: 'All fonts' }, ...matches);
+    return rows;
   }
   if (!category) {
     const local = rank(installed, (family) => [family]).filter((family) => !seen.has(family.toLowerCase()));
@@ -175,11 +199,12 @@ export function FontPicker({
   onChange,
   designSystemFonts = [],
   installedFonts,
+  alphabeticalWith,
   googleFonts = true,
   weights,
   italic,
   variable,
-  placeholder = 'Font',
+  placeholder,
   mixed = false,
   disabled,
   trigger,
@@ -188,6 +213,7 @@ export function FontPicker({
   className,
   ...aria
 }: FontPickerProps) {
+  const { uiFormat, uiText } = useControlLabels();
   const [openState, setOpenState] = useState(false);
   const open = openProp ?? openState;
   const setOpen = (next: boolean) => {
@@ -195,7 +221,7 @@ export function FontPicker({
     onOpenChange?.(next);
   };
   const label = aria['aria-label'];
-  const text = mixed ? 'Mixed' : (value ?? placeholder);
+  const text = mixed ? uiText('Mixed') : (value ?? placeholder ?? uiText('Font'));
   const element = trigger ?? (
     <button
       type="button"
@@ -218,12 +244,13 @@ export function FontPicker({
       <BasePopover.Trigger render={element} disabled={disabled} onKeyDown={preventRepeatedActivation} />
       <BasePopover.Portal>
         <BasePopover.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={8} className="z-[1000]">
-          <BasePopover.Popup ref={handoffRef} aria-label={`${label} fonts`} className={cn(POPUP_CLASS, 'w-72 p-0')}>
+          <BasePopover.Popup ref={handoffRef} aria-label={uiFormat`${label} fonts`} className={cn(POPUP_CLASS, 'w-72 p-0')}>
             {open ? (
               <FontList
                 value={mixed ? null : value}
                 designSystemFonts={designSystemFonts}
                 installedFonts={installedFonts}
+                alphabeticalWith={alphabeticalWith}
                 googleFonts={googleFonts}
                 onPick={(row) => {
                   const google = row.google;
@@ -246,15 +273,18 @@ function FontList({
   value,
   designSystemFonts,
   installedFonts,
+  alphabeticalWith,
   googleFonts,
   onPick,
 }: {
   value: string | null;
   designSystemFonts: readonly DesignSystemFont[];
   installedFonts?: readonly string[];
+  alphabeticalWith?: readonly string[];
   googleFonts: boolean;
   onPick: (row: Extract<Row, { kind: 'font' }>) => void;
 }) {
+  const { uiText } = useControlLabels();
   const id = useId();
   const [query, setQuery] = useState('');
   const [category, setCategory] = useState<FontCategory | null>(null);
@@ -278,7 +308,7 @@ function FontList({
 
   useEffect(() => inputRef.current?.focus(), []);
 
-  const rows = useMemo(() => buildRows(query, category, designSystemFonts, installed, catalog), [query, category, designSystemFonts, installed, catalog]);
+  const rows = useMemo(() => buildRows(query, category, designSystemFonts, installed, catalog, alphabeticalWith), [query, category, designSystemFonts, installed, catalog, alphabeticalWith]);
   const valueKey = value ? normalizeFontName(value) : null;
   const selectedIndex = valueKey ? rows.findIndex((row) => row.kind === 'font' && normalizeFontName(row.family) === valueKey) : -1;
   const firstFont = rows.findIndex((row) => row.kind === 'font');
@@ -378,8 +408,8 @@ function FontList({
           aria-controls={listId}
           aria-autocomplete="list"
           aria-activedescendant={activeRow?.kind === 'font' ? optionId(active) : undefined}
-          aria-label="Search fonts"
-          placeholder="Search fonts"
+          aria-label={uiText('Search fonts')}
+          placeholder={uiText('Search fonts')}
           spellCheck={false}
           autoComplete="off"
           value={query}
@@ -393,7 +423,7 @@ function FontList({
         />
       </div>
       {googleFonts ? (
-        <div role="group" aria-label="Category" className="flex flex-wrap gap-1 border-b border-line px-2 py-1.5">
+        <div role="group" aria-label={uiText('Category')} className="flex flex-wrap gap-1 border-b border-line px-2 py-1.5">
           {[{ value: null, label: 'All' }, ...FONT_CATEGORIES].map((chip) => (
             <button
               key={chip.value ?? 'all'}
@@ -409,7 +439,7 @@ function FontList({
                 category === chip.value && 'bg-accent-soft text-accent hover:bg-accent-soft hover:text-accent',
               )}
             >
-              {chip.label}
+              {uiText(chip.label)}
             </button>
           ))}
         </div>
@@ -418,7 +448,7 @@ function FontList({
         ref={listRef}
         id={listId}
         role="listbox"
-        aria-label="Fonts"
+        aria-label={uiText('Fonts')}
         tabIndex={-1}
         className="relative overflow-y-auto p-1"
         style={{ height: LIST_HEIGHT }}
@@ -431,7 +461,7 @@ function FontList({
             if (row.kind === 'header') {
               return (
                 <div key={row.key} role="presentation" style={style} className="flex items-end px-2 pb-1 text-[11px] font-medium text-fg-subtle">
-                  {row.label}
+                  {uiText(row.label)}
                 </div>
               );
             }
@@ -455,7 +485,7 @@ function FontList({
                 {row.detail ? <span className="shrink-0 truncate text-[11px] text-fg-subtle">{row.detail}</span> : null}
                 {row.google && row.google.axes.length ? (
                   <span className="shrink-0 text-[10px] text-fg-subtle" title={row.google.axes.map((axis) => `${axis.tag} ${axis.min}–${axis.max}`).join(', ')}>
-                    Variable
+                    {uiText('Variable')}
                   </span>
                 ) : null}
               </div>
@@ -464,7 +494,7 @@ function FontList({
         </div>
         {!rows.length ? (
           <div className="absolute inset-x-0 top-8 px-3 text-center text-xs text-fg-subtle">
-            {googleFonts && !catalog && !catalogError ? 'Loading fonts…' : 'No fonts match'}
+            {googleFonts && !catalog && !catalogError ? uiText('Loading fonts\u2026') : uiText('No fonts match')}
           </div>
         ) : null}
         {googleFonts && !catalog && !catalogError && rows.length ? (

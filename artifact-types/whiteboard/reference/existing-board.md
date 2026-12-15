@@ -17,9 +17,13 @@ near what it relates to, in their view where it fits, and over nothing except in
 
 On a board other people made, behave like a considerate guest: clean up after yourself, and leave the furniture where
 it stands. Follow a change through to whatever it makes stale, whoever wrote it: an old name, number, date or step
-repeated elsewhere, any figure derived from it, any step that depends on it. Repair what your change pushed out of
+repeated elsewhere, any figure derived from it, any step that depends on it, the description under the title. Repair what your change pushed out of
 place, in place and in as few moves as possible: when something grows, shift the items next to it along by the same
-amount so the gaps don't change, and what lies on a thing (stickers) moves with it. Beyond that, things placed by hand
+amount so the gaps don't change, and what lies on a thing (stickers) moves with it. Where a group is adding stickies, a
+section with no space left stops whoever comes next: when your change leaves one full, even by a single note, make it
+bigger as part of that change, in proportion (about one more row and one more column of stickies), keep the sections
+beside it level with it, and move the neighbours aside. Asked for room, make space for thirty places or well beyond
+what it holds now, wider as well as taller. Beyond that, things placed by hand
 carry thinking you can't see: keep together whatever a person grouped, leave their wording and colours alone unless
 the ask is about them, and offer, rather than make, any change you spot outside the ask, so the board changes only
 when they decide.
@@ -39,14 +43,26 @@ what was selected and the view context. Standalone, `open-artifacts wait <root>`
 The view context (`open-artifacts context`, or the block the host adds to the message) holds what the viewer's page
 reports: `viewer` (`{id, name}` of the person), `selected` (ids, newest last, no more than 20; when more are
 selected, `selectedCount` holds the full number) and `selection` (labels for up to five), `viewport`,
-`pin` (where an open comment is attached), `editing` (what they are typing in), `moving`, `claim` (the
-key for your claim), `issues` (up to five problems the page measured in what they see, worst first:
+`pin` (where an open comment is attached), `editing` (what they are typing in), `cell`, `words` and `wordsAt` (the
+table cell, or the words, they picked in the selected item, and where those words start in its text), `moving`, `claim` (the
+key for your claim), `page` (the page they have open, on a board with more than one: `reference/pages.md`), `part` and `partId` (the layer they picked in the selected drawing, `reference/drawing.md`),
+`pinnedStyle` (the style they pinned for your next drawings), `issues` (up to five problems the page measured in what they see, worst first:
 words something covers, an item sticking out of its section, a section's contents tight against its
 edge, an embed cut off over its limit; `issuesMore` counts the rest), and `dirty` (their screen may
 differ from what you read), and, standalone, `edits`: how many changes people made to elements since you last
 ran `read-db` (above 0, read again before you write). "This box" is `editing` if set, else the last of `selected`. With no
 context and no way to tell, ask which they mean. A comment sent to you was written on the board and is
-about what it is pinned to.
+about what it is pinned to; its context line may add the words or cell it is on (`words: "..." at 12`,
+`cell: <row>/<column>`), or what they drew to point it out (`drawing: oval round elements/a note; ...`).
+
+People can also draw on the board in comment mode (pen, boxes, ellipses, arrows, lines, numbered steps, text) to show
+what they mean, with or without words. Those marks are the comment's, not the board's: never copy them onto the board
+as items. The message then carries the thread's number (`Comment: #n`, also on its pin and in lists), the `Target box`
+in board units, the marks in words (what each is drawn round or points at, naming the item's id under `elements/`)
+and a `Picture:` file of the place with the marks. Read the marks and open the picture before changing anything: a
+box round an item or an arrow at it means that item, and the words say what to do there. `ArtifactComments {action:
+"read", url, thread_id: "#n"}` returns the same, the marks as `annotation` (in board units, with the items they touch
+as `targets`, and the picture's path). Answer in the thread, by its id or its number (`thread_id: "#n"`).
 
 Reading the board gives you an uploaded picture's address, not what it shows: to see it, open its file. Its `src` is
 `/_blob/<id>`, and the file is `<root>/_blobs/<id>.<ext>`, the extension giving its type; open it with your file or
@@ -61,12 +77,24 @@ them.
 ## Questions left on the board
 
 A question that need not hold you up can go on the board, where anyone may answer it whenever they like while you build
-on your best guess. Under a heading (say "Open questions"), write each question as a `text`, and right under it, at the
-same `x` and `wrap`, a `text` with empty `text` and your guess as its `placeholder`: the guess shows faint until
-someone types an answer over it, so a line still faint means the guess stands. Give the heading, the questions and the
+on your best guess. Your reply reaches one person; the rest of the team only sees the board. So every guess you made, and every question
+you would otherwise ask in the conversation, belongs here, also when you are answering a follow-up. Under a heading (say "Open questions"), write each question as a `text`, and right under it, at the
+same `x` and `wrap`, leave a `text` element empty and give it a short `placeholder`. Allow a second line
+of space for the question. Use a useful example or the kind of answer needed as the hint. Faint words
+are a prompt. Only a saved answer confirms a decision. Give the heading, the questions and the
 answer lines, and nothing else, one fresh id in `groups`, so that an answer growing taller pushes the lines below it
 down. Nobody tells you when an answer arrives: each time a new request concerns this board or what is built on it,
 `read-db` the answer lines that were still empty and use what they say now.
+
+For example, these two element documents leave room for the question to wrap. Put them under a
+heading with the same `groups` id. Re-read the answer before using it in a later request.
+
+```json
+[
+  { "type": "text", "x": 48, "y": 76, "wrap": 360, "groups": ["answers"], "text": "How many places should we reserve?" },
+  { "type": "text", "x": 48, "y": 146, "wrap": 360, "groups": ["answers"], "text": "", "placeholder": "Number of guests" }
+]
+```
 
 A stored record of type `form` is a question card from an earlier release: the page no longer draws it, so
 nobody sees it on the board. Leave it alone unless the person asks you to remove it.

@@ -16,3 +16,7 @@ export * from './variants.ts';
 export * from './capabilities.ts';
 export * from './choices.ts';
 export * from './words.ts';
+export * from './own-files.ts';
+export * from './stand-in-files.ts';
+export * from './film-text-sizes.ts';
+export * from './line-faces.ts';

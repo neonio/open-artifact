@@ -310,6 +310,7 @@ impl Calculation {
                         let label = sheet.dropdown_option(option_id).map_or(label, |o| &o.label);
                         Slot::Constant(Value::Text(label.as_str().into()))
                     }
+                    Input::DropdownOptions { options } => Slot::Constant(Value::Text(sheet.picked_text(options).into())),
                     Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
                         Slot::Constant(Value::Text(cell.input.reads_as_text().unwrap_or_default().into()))
                     }
@@ -431,6 +432,7 @@ impl Calculation {
             seed: workbook.seed,
             locale: locale::find(&workbook.locale).unwrap_or_else(locale::en_us),
         };
+        crate::order_of_texts::order_in(calculation.locale.tag);
         calculation.find_cycles();
         calculation
     }

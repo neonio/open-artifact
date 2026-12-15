@@ -1,17 +1,35 @@
 /** The line at the foot of the page after a decision ("Suggestion accepted"), with Undo while it can be taken back. */
 import { ChromeButton } from '@openartifactsai/editor-kit/react';
-import { type ReactNode, useEffect, useState } from 'react';
+import { announce } from '@openartifactsai/editor-kit';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useEditor } from '../editor/format.ts';
 import { formatChord } from '../selbar/chords.ts';
 import { undoLastDecision } from './decide.ts';
+import { editSerialOf } from './plugin.ts';
 import { setSuggest, useSuggest } from './store.ts';
 
 const SHOWN_MS = 8000;
 
+const PAST = { accept: 'accepted', reject: 'rejected', withdraw: 'rejected' } as const;
+export const undoGoneSaid = (verdict: keyof typeof PAST): string => `Undo button gone for the ${PAST[verdict]} suggestions.`;
+export const undoOfferedSaid = (verdict: keyof typeof PAST): string => `Undo button available for the ${PAST[verdict]} suggestions.`;
+
 export function DecisionNotice(): ReactNode {
   const notice = useSuggest(state => state.notice);
-  const canUndo = useSuggest(state => state.last !== null && !state.busy);
+  const last = useSuggest(state => state.last);
   const busy = useSuggest(state => state.busy);
   const [held, setHeld] = useState(false);
+  // Undo is offered while the decision is the last thing done in its tab, and that tab is the one shown.
+  const latest = useEditor(state => !!last && !!state.state && state.tab === last.tab && editSerialOf(state.state) === last.editSerial);
+  const canUndo = last !== null && !busy && latest;
+  const offered = !!notice?.undo && canUndo;
+  const was = useRef<{ serial: number; offered: boolean } | null>(null);
+  useEffect(() => {
+    const before = was.current;
+    was.current = notice ? { serial: notice.serial, offered } : null;
+    if (!notice?.undo || !last || busy || !before || before.serial !== notice.serial || before.offered === offered) return;
+    announce(offered ? undoOfferedSaid(last.verdict) : undoGoneSaid(last.verdict));
+  }, [notice, offered, last, busy]);
 
   useEffect(() => {
     if (!notice || busy || held) return undefined;

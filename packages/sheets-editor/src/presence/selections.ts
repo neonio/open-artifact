@@ -10,7 +10,8 @@ import type { ProfileOfPerson } from '../chips/people-list.ts';
 import type { CellArea, CellSelection, SelectionToRead } from '../selection/model.ts';
 import type { HeardSelection, RoomPresence } from './room.ts';
 /** A selection by its two corners, with nothing about how it was walked. */
-export type SelectionCorners = Pick<CellSelection, 'activeCell' | 'selectionCorner'>;
+/** The corners of a selection, and whether its person is typing in its cell. */
+export type SelectionCorners = Pick<CellSelection, 'activeCell' | 'selectionCorner'> & { isEntryOpen?: boolean };
 /** How another person's name flag looks. */
 export interface PeerFlagLook {
   name: string;
@@ -43,6 +44,7 @@ export function withSelectionsOfOthers(state: PageState, heard: readonly HeardSe
         known?.tabKey === heardOne.tabKey &&
         known.userId === heardOne.userId &&
         known.colorClaimed === heardOne.colorClaimed &&
+        known.isEntryOpen === heardOne.isEntryOpen &&
         isSameToldSelection(known.selection, heardOne.selection)
       );
     });
@@ -86,7 +88,8 @@ export function withOwnSelectionTold({ state, effects }: PageTransition, reads: 
     },
     reads,
   );
-  if (told !== null && isSameToldSelection(told, selection))
+  let isEntryOpen = state.mode.kind === 'editing';
+  if (told !== null && isSameToldSelection(told, selection) && told.isEntryOpen === isEntryOpen)
     return {
       state,
       effects,
@@ -99,13 +102,17 @@ export function withOwnSelectionTold({ state, effects }: PageTransition, reads: 
   return {
     state: {
       ...state,
-      selectionToldToOthers: selection,
+      selectionToldToOthers: {
+        ...selection,
+        isEntryOpen,
+      },
     },
     effects: [
       ...effects,
       {
         kind: 'tellOthersOwnSelection',
         selection,
+        isEntryOpen,
       },
     ],
   };

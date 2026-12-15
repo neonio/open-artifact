@@ -36,7 +36,7 @@ export interface ComplexSelector {
   /** `combinators[i]` joins `compounds[i]` and `compounds[i + 1]`. */
   combinators: Combinator[];
   /** `::before` / `::after` on the last compound. */
-  pseudo?: 'before' | 'after';
+  pseudo?: 'before' | 'after' | 'marker';
   /** `[ids, classes and pseudo-classes, types]`, as CSS counts them. */
   specificity: [number, number, number];
   /** The selector as written (trimmed), for reports. */
@@ -175,7 +175,7 @@ function parseComplex(raw: string): ComplexSelector | string {
       if (!name) return `${text}: a pseudo-class needs a name`;
       let at = i + (element ? 2 : 1) + name.length;
       if (element || name === 'before' || name === 'after') {
-        if (name !== 'before' && name !== 'after') return `${text}: ::${name} is not read`;
+        if (name !== 'before' && name !== 'after' && name !== 'marker') return `${text}: ::${name} is not read`;
         pseudo = name;
         specificity[2]++;
         i = at;

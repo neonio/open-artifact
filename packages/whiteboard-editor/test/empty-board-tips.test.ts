@@ -1,25 +1,24 @@
 /**
  * Tests of the empty board's tips: which tips apply (keyboard or touch,
- * cursor chat, prototypes), how long one shows (its scene plus a moment,
- * or a fixed time with no scene or with motion reduced), which keys leave
- * it up, and the hints that rotate while the agent works.
+ * cursor chat, prototypes), what ends one, which keys leave it up, and
+ * the working line while the agent works.
  */
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  EMPTY_TIP_AFTER_SCENE_MS,
-  EMPTY_TIP_SHOWN_MS,
+  TIP_ENDING_EVENTS,
   TIP_SCENE_MS,
-  WORKING_HINTS_BOARD_BASICS,
-  WORKING_HINTS_SHARING,
   agentWho,
   dismissesTip,
   emptyBoardTips,
   pickTip,
   startedLine,
-  tipShownMs,
-  workingHintLines,
+  waitingLineAt,
+  WAITING_LABEL_MS,
+  WAITING_LATE,
+  WAITING_LATE_MS,
+  WAITING_USUAL,
   workingLabel,
   type EmptyTipOptions,
 } from '../src/collab/empty-tips.ts';
@@ -70,11 +69,8 @@ describe('the tips', () => {
 });
 
 describe('how long a tip shows', () => {
-  it('lasts its scene and a moment, or a fixed time without a scene or with motion reduced', () => {
-    assert.equal(tipShownMs({ words: 'x', scene: 'slash' }, false), TIP_SCENE_MS.slash + EMPTY_TIP_AFTER_SCENE_MS);
-    assert.equal(tipShownMs({ words: 'x', scene: 'slash' }, true), EMPTY_TIP_SHOWN_MS);
-    assert.equal(tipShownMs({ words: 'Tap Ask Agent' }, false), EMPTY_TIP_SHOWN_MS);
-    assert.equal(tipShownMs(undefined, false), 0);
+  it('stays until a scroll or a pinch, not for a set time', () => {
+    assert.deepEqual([...TIP_ENDING_EVENTS], ['wheel', 'gesturestart']);
   });
 
   it('times every scene as drawn', () => {
@@ -100,9 +96,10 @@ describe('what hides a tip', () => {
 });
 
 describe('while the agent works', () => {
-  it('rotates board basics then sharing, and only sharing on touch', () => {
-    assert.deepEqual(workingHintLines(false), [...WORKING_HINTS_BOARD_BASICS, ...WORKING_HINTS_SHARING]);
-    assert.deepEqual(workingHintLines(true), WORKING_HINTS_SHARING);
+  it('says the agent is working, then how long it usually takes, then that it takes longer', () => {
+    assert.deepEqual(waitingLineAt(0, 'Agent'), { text: 'The agent is working\u2026', forMs: WAITING_LABEL_MS });
+    assert.deepEqual(waitingLineAt(WAITING_LABEL_MS, 'Agent'), { text: WAITING_USUAL, forMs: WAITING_LATE_MS - WAITING_LABEL_MS });
+    assert.equal(waitingLineAt(WAITING_LATE_MS, 'Agent').text, WAITING_LATE);
   });
 
   it('says who is working', () => {

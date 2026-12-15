@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('taps', W.section('taps', (kit) => ({ line: 'Tap, tap, paid', carry: W.coin(kit), items: kit.motifs.draw(['cup', 'bag', 'gift', 'shirt', 'shoe', 'plant', 'bike', 'ticket', 'fruit']), button: '<button style=\"font:700 60px system-ui;padding:24px 60px;border-radius:60px;border:0;background:#C8401B;color:#fff\">Pay</button>' })));"}

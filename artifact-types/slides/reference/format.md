@@ -35,7 +35,7 @@ The rest of this page is the whole table (its **Errors, in one list** has the li
   `margin`, a pinned one never (move it with `left`/`top`).
 - All flow content paints as one layer where the first flow child sits, so a full-bleed backdrop goes first.
 - Text: inline only `<b>` `<i>` `<u>` `<a href="https://…">` `<span style="color:…">` (or `font-weight:400`, a
-  regular phrase in bold text); lists one level.
+  regular phrase in bold text). Lists support up to nine levels.
 - `data-build-in`/`data-build-out` (`fade|rise|drop|left|right|scale|pop`) on the section's pinned direct children
   are its click steps.
 
@@ -74,7 +74,7 @@ ALIGN  = start | center | end | stretch | baseline (flex-start, flex-end, self-*
 FAMILY = a deck.json face, a basic face, then serif | sans-serif | monospace | cursive | system-ui
 
 position: absolute | relative · any element but section, span, cells; relative only matters on a div
-left top right bottom: LEN | PCT | auto; left/top also calc(PCT ± LEN) · pinned only (negative → 0, a warning)
+left top right bottom: LEN | PCT | auto | calc(PCT ± LEN) · pinned only (negative → 0, a warning)
 width height: LEN | PCT | auto · any but section, span, tr, x-connector; td/th: width only; table: no height
 min-width: LEN | min-content | max-content · flow child
 min-height max-width max-height: LEN · flow child
@@ -96,19 +96,19 @@ grid-template-columns grid-template-rows: (LEN | Nfr | auto | repeat(INT, …))+
 grid-column grid-row: span INT (cells fill in source order) · grid child
 padding: LEN ×1–4, 0–1920 (no %) · box, text, table; td/th: 0–64, one value per table
 overflow: hidden | visible · div
-background: COLOR | [repeating-]linear-gradient(ANGLE | to SIDE, COLOR [PCT [PCT]], … 2–8 stops) | radial-gradient([circle|ellipse] [at X% Y%], …); one gradient[, COLOR under it] · box, text, img, table, x-icon; tr: COLOR; x-shape and hr: a flat fill (a gradient heals to one color)
+background: COLOR | [repeating-]linear-gradient(ANGLE | to SIDE, COLOR [PCT [PCT]], … 2–8 stops) | radial-gradient([circle|ellipse] [at X% Y%], …); one gradient[, COLOR under it] · box, text, img, table, x-icon; tr, th, td: COLOR; x-shape and hr: a flat fill (a gradient heals to one color)
 background-clip: text (+ -webkit-text-fill-color:transparent): the glyphs show the gradient; url(IMG) center / cover|contain is allowed only here · text
 color: COLOR · text, box, span, td/th, table, x-icon, x-connector, hr
 font-family: FAMILY · text, box, table (inherits)
 font-size: LEN 8–400 (clamped) · text, box, table; inherits into p and li, not h1–h3
-font-weight: 100–900 (rounded to hundreds) | normal | bold · text, box, table, th; span: ≥600 = bold, 400 or normal = regular, nothing else
-font-style: normal | italic · text, box, span
+font-weight: 100–900 (rounded to hundreds) | normal | bold · text, box, table, tr, th, td; span: ≥600 = bold, 400 or normal = regular, nothing else
+font-style: normal | italic · text, box, span, td, th
 font: [italic] [weight] SIZE[/LINE] FAMILY · expands to the longhands
 line-height: N | PCT | LEN | normal (0.5–4× the size) · text, box, table
 letter-spacing: LEN (−24–32) | Nem (−0.5–1) | normal · text, box, table
 text-align: left | center | right | justify · text, box; td/th: no justify
 text-transform: none | uppercase | lowercase | capitalize · text, box
-white-space: normal | nowrap · text
+white-space: normal | nowrap · text; td/th: nowrap, while the table has room
 text-decoration: none | underline | line-through [solid|double|dotted|dashed|wavy] [COLOR] · text; span: underline only
 font-variant-numeric: normal | tabular-nums · text, table
 list-style-type: none | disc | circle | square | decimal | lower-alpha | upper-alpha | lower-roman | upper-roman | "TEXT" (up to 8 characters) · ul, ol (lower-latin, upper-latin heal)
@@ -169,23 +169,37 @@ hold until set on them).
 - Nothing outside the section: no `<!doctype>`, `<html>`, `<head>`, `<body>`, `<title>`, `<meta>`,
   `<link>` or `<style>` (errors). The deck's title, outline and fonts live in `project/deck.json`.
 
+## Language and direction
+
+- A deck that isn't in English names its language on every `<section>`: `lang="fr"`, `lang="pt-BR"`.
+  A heading, paragraph, list or text box in some other language carries its own `lang` (an English
+  paragraph in a French deck: `lang="en"`); a phrase inside a line can't. Translating text? Change its
+  `lang` too. A value that isn't a language tag is dropped (a warning), and so is `lang` anywhere else.
+- Arabic, Hebrew, Persian and Urdu read from the right: `dir="rtl"` on every `<section>`. Lines, list
+  markers, rows and table columns then begin on the right, so keep the children in reading order. A
+  heading, paragraph or text box in a left-to-right language takes `dir="ltr"`; lists and tables go the
+  slide's way. `dir` takes only `rtl` or `ltr`.
+- Write such a slide in its own language, with Latin letters only for names (unless asked for both)
+  and one set of digits. Pick a font made for that script (Vazirmatn, Noto Sans Arabic, Heebo, Noto
+  Kufi Arabic, Noto Nastaliq Urdu), a line-height of 1.5 or more (2 for Urdu), and no
+  letter-spacing or italics. Arrows and pinned positions don't flip: point arrows left and put an
+  accent bar on the right.
+
 ## Text
 
 - `<h1>` `<h2>` `<h3>` `<p>` (tag defaults 96/64/44/32px, weights 600/600/600/400, line-heights
   1.1/1.15/1.2/1.4; text with no `font-family` anywhere uses the system UI font). Set `font-size`
   yourself: 24px and up everywhere, labels, cells and footers too (not checked). `<h4>`–`<h6>` are
   errors: use `<h3>` or `<p>`.
-- `<ul>`/`<ol>` of plain `<li>`; style the list, not the items. The one exception is space between
-  items: `style="margin:12px 0"` (px, 0 or more, top and bottom only), the same on every `<li>` of the
-  list, nested ones too, and not in a list inside `<div data-text>`. An item may end with a `<ul>` or `<ol>`
-  of sub-items one level further in, up to 9 levels; markers change by level (bullets: disc, circle,
-  square; numbers: 1, a, i) and each level indents 1.25em. `list-style-type` and `list-style-position`
-  on the list pick its markers; a nested `<ul>`/`<ol>` takes only those two, and they hold for its whole
-  level (nested lists of one level that ask for different markers all get the default, a warning).
-  A top-level `<ol>` takes `start="N"` (a whole number) and `reversed`; on a `<ul>`, a nested list or a
-  list in a text box they are ignored with a warning and the list counts from 1. `data-indent="N"` on an `<li>` puts it N
-  levels further in than where it sits (an outline that skips a level). The page's Tab / Shift+Tab nest
-  and un-nest the line being typed.
+- Write each step as an `<li>` inside `<ol>` or `<ul>`. Add a sublist inside its parent item after the
+  main text. The editor supports nine levels. Tab indents a branch and Shift+Tab moves it back.
+  Keep `data-indent="N"` when editing an outline that skips N levels. Apply `start` and `reversed`
+  only on the outer numbered list, outside a text box.
+- Put type and layout on the list. For extra space between items, give every item the same
+  nonnegative top or bottom margin in px. Use one look per level. A nested list can set
+  `list-style-type`, `list-style-position`, `font-size`, `color` and `margin-top`. Inconsistent markers at
+  the same level can fall back to the default. The editor can store a marker's own color in
+  `data-marker-color`. In a deck with a shared stylesheet, use `li::marker` in that sheet.
 - `<div data-text>` (`data-text="N"`: the list indent in px, 0–256) of unstyled `<p>`, `<h1>`–`<h3>`,
   `<ul>`, `<ol>` = ONE text box: style the div; styles on its children are dropped, except a list's
   `list-style-type` and `list-style-position`.
@@ -194,7 +208,12 @@ hold until set on them).
   the like keep their text and lose the tag. A `<span>` takes `color`, `font-weight` (600 and up → `<b>`; `400` or
   `normal` is a regular phrase, a lighter word in a bold heading; other weights are dropped),
   `font-style:italic` (→ `<i>`), `text-decoration:underline` (→ `<u>`) and nothing else: no sizes or
-  fonts on spans (use two blocks). Links are http(s) only.
+  fonts on spans (use two blocks). Give links an absolute HTTP or HTTPS address. The words remain
+  if an address is rejected. For a jump within this deck, copy the slide link from the page, including
+  the URL before `#slide-~`. A fragment on its own has no host or deck to identify the destination.
+- `<span data-words style="…">` holds type a person chose for some words on the page (face, size,
+  weight, slant, line height, spacing, case, strikethrough). Keep it, style and all, when you edit the
+  surrounding text. Reuse that markup only to match type the person has already set elsewhere.
 - Text written straight into a `div` or the section is wrapped in a `<p>` (a warning).
 - At most 20,000 characters and 100 inline marks in one text element.
 - A pill is a `<p>` with `background` + `padding` + `border-radius`.
@@ -218,6 +237,9 @@ hold until set on them).
 - `position:relative` on a `<div>` makes it the host of its `position:absolute` children (offsets are
   then relative to it). Without `relative`, an absolute child of a flow `<div>` pins to the slide (a
   note). A pinned `<div>` is itself the containing block of its pinned children.
+- When a host sizes itself, pinned children can still use percentages for their offsets. Pinned
+  boxes and text can also use them for width or height. Give other layers a size in px on any
+  automatic axis. For instance, with no definite host width, a pinned image's `width:60%` becomes 60px.
 - At most 24 pinned children in one host, **the section included** (an error past that). With more,
   group them into pinned or `position:relative` layer `<div>`s, or split the slide.
 - `data-group` on a `<div>` marks a group people made on the page (at most 24 members): keep it.
@@ -232,8 +254,23 @@ hold until set on them).
 
 - `src` is an upload, `/_blob/<id>` exactly as `open-artifacts upload` printed it, or an installed design-system
   file, `project/ds/<folder>/<path>`. A `data:` URI, an http(s) URL or a bare file name is an error.
-- `alt` = what it shows (`alt=""` if decorative), at most 500 characters.
-- `data-crop="ZOOM X% Y%"` (zoom 1–50) is a person's crop: keep it unless `src` changes.
+- `alt` = what it shows, at most 500 characters; `alt=""` for decoration. Write it only from what you
+  know: what the person told you it shows, a picture file they gave you that you looked at yourself, a
+  chart or drawing you made, or a file name that says it plainly, with nothing added. Don't know? Leave
+  `alt` off, save, name the picture that still has no description and ask what it shows.
+- An `<img>` without `alt` that was in the deck before you read it was added by a person and nobody has
+  described it yet: leave it as it is (no `alt=""`, no guess), mention once that it has no description,
+  and ask what it shows if they want one. `check` warns about it until then; that is expected.
+- A sized empty frame without a background shows a checkerboard while editing. Nothing appears there
+  during presentation. Keep the specified width and height so the frame can be filled later.
+- Preserve a crop (`data-crop="ZOOM X% Y%"`, zoom 1–50) and the person's decorative setting while
+  editing the same picture. The editor pairs `data-alt="decorative"` with an empty `alt` and stores
+  any former description in `data-alt-kept`. To undo that choice, restore the saved words as `alt`
+  and remove both data attributes. If the saved value is empty, omit `alt`. Let the editor create
+  the saved value. Remove both attributes when supplying a new description.
+- A different picture needs its own description and crop. Clear `data-crop`, `data-alt`,
+  `data-alt-kept`, `data-video-still` and the old `alt`. Only changing the preview image of a video?
+  Keep the words about the video. See `revising.md`.
 - `width`/`height` attributes are ignored: size it in `style`.
 - A clip: `data-video="/_blob/<id>"` on the `<img>` (the picture is its still); a hosted video:
   `data-video-youtube|vimeo|loom|drive="<id>"`. Options and limits: `images.md`. A `<video>` is read
@@ -241,28 +278,34 @@ hold until set on them).
 
 ## Tables
 
-- `<table>` of `<tr>` with `<th>`/`<td>` of plain inline text; at most 100 rows × 24 columns.
-  `<thead>`/`<tbody>` are implied (notes); `<caption>`, `<col>`, `colspan` and `rowspan` are dropped.
-  A short row is filled with empty cells (a warning).
-- A first row of `<th>` is the header. Column widths: a `width` in % or px on cells of the first row,
-  the two mixed if you like; columns given none split what is left evenly.
-- `text-align` on a cell aligns its column; `color` works on a cell; set `font-family`, `font-size` or
-  `color` on the `<table>`, or it inherits them. A `<tr>` may carry `background:COLOR`; cells take no
-  background.
+- Each row (`<tr>`) holds `<td>` or `<th>` cells. Write text with optional inline emphasis, links,
+  color and line breaks. Keep images and lists outside the grid. Allow up to 100 rows and 64 columns,
+  subject to the limit of 4,000 cells across the slide. The first row of `<th>` cells is the header.
+  A short row gains empty cells. Avoid `<caption>`, `<col>`, `rowspan` and `colspan` in slide files.
+- Put `width` on first-row cells, in px or %. Unspecified columns share the remaining width.
+  Set the base font and size on the table. Set `text-align` consistently within each column.
+  Use `white-space:nowrap` only if the whole line fits.
+- A solid `background` on `<thead>` or `<tr>` bands rows. A cell can override the fill and set its
+  own `color`, `font-weight` and `font-style`. Try `font-weight:700` on a total row. For a single
+  exception, highlight the value in its cell and spell out the meaning in words too.
 - Cells pad 0.35em 0.6em unless a cell sets `padding` (one value for the whole table); never
   `padding:… 0` on a text cell: cells are ruled and the text would sit on the line (a lint).
 - Rows are as tall as their content and a table as tall as its rows (a `height` on it is ignored). A
   row ≈ 2.1 × the font size per line of text; every row must fit under the heading. If not, use
   24–28px or split the table.
-- Columns never grow for one long word: make each at least as wide as its longest word (0.6 × font
-  size per character). Five or more columns at 32px in a half-width table do not fit: 24–26px, or
+- Make each column at least as wide as its longest word (0.6 × font size per character). Five or more columns at 32px in a half-width table do not fit: 24–26px, or
   abbreviate.
 - Merged group headers: a painted flex row above the table whose parts use the columns' `width:N%`,
   summing to 100. Rotated headers: `diagrams.md`.
 
 ## Drawings and live embeds
 
-`<svg aria-label="…" viewBox …>…</svg>`: charts, illustrations and a diagram's curved lines. One
+Give the drawing a meaningful `aria-label`. On an existing drawing, `data-alt="none"` flags a missing
+description. Mention that once. The decorative mark and its saved text work like a picture's. Restore
+or replace the words in `aria-label` here. Clear both `data-alt` and `data-alt-kept` when assigning a
+description or redrawing the graphic.
+
+`<svg aria-label="…" viewBox …>…</svg>`: charts, illustrations and custom paths. One
 opaque graphic: paths, shapes, gradients, filters, local `#id` references only. At most 52 KB. These
 are errors, and a drawing with one is not shown (its markup is dropped, never placed on the page): a
 `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `<video>` or `<audio>`; an HTML tag
@@ -291,7 +334,10 @@ keep it light: one canvas, not a heavy page, or presenting on a phone can stall.
 
 ## Shapes, icons and connectors
 
-None of these hold content (anything inside is dropped with a warning).
+A shape other than a line can include one label. Put a paragraph, heading or list inside the shape,
+and set its type on that inner element. Plain words work too. The label travels with the shape. Leave
+the color to the editor for automatic contrast, or choose a color that reads on the fill. Preserve
+`data-ink` where the editor has recorded automatic contrast. Leave icons, lines and connectors empty.
 
 - A painted `<div>` IS a rectangle. `<hr>` is a line: `border-top` (or `border`) is its stroke and
   thickness, else `color`; `width` as usual.
@@ -313,6 +359,9 @@ None of these hold content (anything inside is dropped with a warning).
   `height` or fill. Without coordinates it is a flow child whose line runs corner to corner of its box
   from `from="tl|tr|bl|br"` (default `tl`); in a row it is a 96px straight arrow. `width` and `height`
   on a flow connector are dropped today: size it with `flex`, or see `diagrams.md`.
+- With coordinates, `from="start right"` and `to="goal left"` attach to elements named `start` and
+  `goal`. Keep their ids. A straight route can also have a curve, for example `bend="0.5 -0.2"`.
+  See `diagrams.md` for the coordinate system and how to edit these connections.
 
 ## Motion (when presenting)
 
@@ -347,5 +396,5 @@ more than 15 nested `<div>`s; more than 24 pinned children in one host (the sect
 section, over 16 KB or over 8 on a slide; an `<svg>` over 52 KB, or holding a script, handler,
 foreignObject, HTML tag, external reference, `javascript:`, an unknown named entity, or SMIL that
 animates a handler or `href` (that drawing is not shown); a text element over 20,000 characters or 100 inline marks; a table
-over 100 × 24; more than 4,000 table cells, 800 elements or 100 builds on a slide; an `<x-connector>`
+over 100 × 64; more than 4,000 table cells, 800 elements or 100 builds on a slide; an `<x-connector>`
 missing a coordinate; a slide file over 1 MB.

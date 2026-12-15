@@ -1,6 +1,8 @@
 export interface ReadmeFacts {
   /** The day it was made, YYYY-MM-DD. */
   day: string;
+  records?: string[];
+  previews?: boolean;
   standalone: boolean;
   /** The parts beside index.html: cut.js, film.json, modules/, assets/. */
   parts: readonly string[];
@@ -37,6 +39,23 @@ export function sourceReadme(facts: ReadmeFacts): string {
         'To look at the code, open it in a text editor. Don’t double-click these files: a browser runs an .html or .svg file opened that way without the limits that index.html puts on the code, and Windows by default runs a .js file as a program.',
       ]),
   );
+  const records: Record<string, string> = {
+    'laid.json': 'Layer positions, clip timing, audio levels, narration and caption visibility.',
+    'recut.json':
+      'Scene order, split points, trims, names, transitions and play lengths. A skipped portion of a scene may still exist in the code or in a media file.',
+    'hand-titles.json': 'Titles placed on the canvas and their timing.',
+    'retouched.json': 'Element positioning, styles, visibility and motion.',
+    'tuned.json': 'The values selected for the controls in each scene.',
+  };
+  const edits = (facts.records ?? []).flatMap((name) => (records[name] ? [name + ' \u2014 ' + records[name]] : []));
+  if (edits.length) sections.push('Edits in modules/\n' + indent(edits));
+  if (facts.previews)
+    sections.push(
+      'Video excerpts\n' +
+        indent([
+          'Only shared copies are included. The preview table in film.json gives their start and duration in seconds on the original file clock. Subtract the start when seeking into a copy.',
+        ]),
+    );
   if (facts.midi === true)
     sections.push(
       'score.mid\n' +

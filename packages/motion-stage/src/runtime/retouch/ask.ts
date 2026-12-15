@@ -2,16 +2,19 @@ import { RETOUCH_PROPERTIES } from '@openartifactsai/motion-core';
 import type { FilmSeconds, RetouchProperty } from '@openartifactsai/motion-core';
 import type { AskedLook, LayerLook } from '../../protocol.ts';
 import { inOwnColors } from '../snapshot/serialize.ts';
-import { PAINT, PAINT_KEYS, SHAPE, fills, isArtWords, isPart, isWords, paints, showsPaint } from '../layers/parts.ts';
-import type { ReadMemo } from './entry.ts';
+import { COPY_ATTRIBUTE, PAINT, PAINT_KEYS, SHAPE, fills, isArtWords, isPart, isWords, paints, showsPaint } from '../layers/parts.ts';
+import type { Entry, ReadMemo, Verdict } from './entry.ts';
 import { KEYS, OF_BOX, hues, seenLook } from './look.ts';
 import type { Key, Value } from './look.ts';
 import type { DrawMoment } from './retouch.ts';
 import { stageOf } from './retouch.ts';
-import { fits, kinOf, like, peers, standsAt } from './seat.ts';
+import { fits, kinOf, like, pathOf, peers, standsAt } from './seat.ts';
 import { ID, blind, home, lapsedOn, marks, toldAt, unmark } from './state.ts';
-import { ownStyles } from './own-styles.ts';
+import { ownStyles, emptyVariants, variantKeys, sampleWords, omitVariant } from './own-styles.ts';
 import { TYPE_KEYS, familyHead, offerType, typeSeen } from './type-style.ts';
+import { copiable, originalOf } from './copies.ts';
+import { middleOf, type LaidPlace } from './place.ts';
+import { namedStack } from './named-stack.ts';
 
 const LOOKS = 10;
 const MOST_CLASS_CHARS = 200;
@@ -35,19 +38,24 @@ function mostRadius(el: Element): number {
  * `at` and at the moments `tell` looks at. A value the film changes among them is null; so are the fill and corners of
  * what never paints a box, and the ink and type of what is no line of words. null: nothing could be told of an entry
  * of the scene, no such thing stands there, another node takes its place, or the film's render gives promises. The
- * caller draws the frame again.
+ * caller draws the frame again. `faces`: the page offers typefaces, so a stack the line's code names stands for its
+ * typeface (a pick is saved with that), and what it came to is told beside it.
  */
-export function ask(scene: string, id: string, lo: number, hi: number, at: number, draw: DrawMoment): AskedLook | null {
+export function ask(scene: string, id: string, lo: number, hi: number, at: number, draw: DrawMoment, faces = false): AskedLook | null {
   const stage = stageOf();
   const m = ID.exec(id);
   if (!stage || !m || m[1] !== scene || blind(scene, lo) || !getComputedStyle(stage).display) return null;
-  const path = m[2]!.split('.').map(Number);
+  let path = m[2]!.split('.').map(Number);
   const tag = m[3]!;
   const here = (): Element | null => {
     const x = standsAt(stage, path);
     return x && fits(x, tag, []) ? x : null;
   };
   const shown = here();
+  // A duplicate's words are styled as its original's; nothing inside a duplicate is asked of on its own.
+  const twin = !!shown && shown.hasAttribute(COPY_ATTRIBUTE);
+  if (shown?.parentElement?.closest(`[${COPY_ATTRIBUTE}]`)) return null;
+  if (twin) path = pathOf(stage, originalOf(shown));
   const mine = shown ? marks(shown) : undefined;
   const lapsed = shown ? lapsedOn(shown).filter(isProperty) : [];
   unmark();
@@ -63,6 +71,8 @@ export function ask(scene: string, id: string, lo: number, hi: number, at: numbe
   const most = mostRadius(el);
   const family = familyHead(cs);
   const type = typeSeen(cs);
+  const shows = type.face;
+  if (faces) type.face = namedStack(el) ?? type.face;
   offerType(cs, el, type);
   const changed = new Set<Key>();
   if (!read.worded) {
@@ -70,13 +80,18 @@ export function ask(scene: string, id: string, lo: number, hi: number, at: numbe
     for (const key of TYPE_KEYS) type[key] = null;
   }
   // What every word sets for itself is not offered, and the page says why. Read before the looks below draw other moments.
-  const own = read.worded ? inOwnColors(() => ownStyles(stage, el, { weight: type.weight, italic: type.italic, px: type.px, tracking: type.tracking, ink: now.ink })) : [];
+  const variants = emptyVariants();
+  const own = read.worded
+    ? inOwnColors(() => ownStyles(stage, el, { weight: type.weight, italic: type.italic, px: type.px, tracking: type.tracking, ink: now.ink, face: faces ? type.face : null }, variants))
+    : [];
   // Letter spacing is shown in px of the line's size: where the words took the size but not the spacing, that size is still told.
   let linePx = own.includes('px') && !own.includes('tracking') ? type.px : null;
   for (const key of own) {
     if (key === 'ink') now.ink = null;
     else type[key] = null;
   }
+  const candidates = variantKeys(variants);
+  const initial = inOwnColors(() => sampleWords(el, candidates));
   for (let i = 0; i < LOOKS; i++) {
     const s = draw(lo + ((hi - lo) * i) / (LOOKS - 1));
     if (s === null) return null;
@@ -85,6 +100,8 @@ export function ask(scene: string, id: string, lo: number, hi: number, at: numbe
     const xs = x ? getComputedStyle(x) : null;
     if (!x || !xs || xs.display === 'none') continue;
     const h = inOwnColors(() => {
+      const sample = sampleWords(x, candidates);
+      for (const key of candidates) if (initial.get(key) !== sample.get(key)) omitVariant(variants, key);
       boxed = boxed || paints(xs, x);
       return hues(xs, x);
     });
@@ -111,8 +128,11 @@ export function ask(scene: string, id: string, lo: number, hi: number, at: numbe
     home: !!mine && home(mine, lo, hi),
     lapsed,
     family,
+    ...(twin ? { twin: true as const } : {}),
     ...(own.length > 0 ? { own } : {}),
+    ...(variantKeys(variants).length ? { variants } : {}),
     ...(linePx !== null ? { linePx } : {}),
+    ...(faces ? { shows: type.face === null ? null : shows } : {}),
   };
 }
 
@@ -120,7 +140,7 @@ export function ask(scene: string, id: string, lo: number, hi: number, at: numbe
  * How the film itself draws an element now, whatever is laid on it, for the layers' rows. `cls`, `kin` and `at` are
  * the caller's to set. null: nothing could be told of an entry of the scene.
  */
-export function lookOn(el: Element, lo: number, hi: number, scene: string | null): LayerLook | null {
+export function lookOn(el: Element, lo: number, hi: number, scene: string | null): (LayerLook & { laid: LaidPlace }) | null {
   if (scene !== null && blind(scene, lo)) return null;
   const cs = getComputedStyle(el);
   const now = seenLook(cs, el).values;
@@ -137,7 +157,9 @@ export function lookOn(el: Element, lo: number, hi: number, scene: string | null
       const pair = e.pairs[key];
       if (pair && !lapsed.some((name) => name === key)) now[key] = told?.verdict.own[key] ?? pair.was;
     }
-  const loose = !!(e && (e.print || isArtWords(el)) && told && !told.seat.sure && told.seat.worded);
+  // What a scale or turn laid by hand on the same properties would hide.
+  if (e && told) for (const key of ['move', 'tall'] as const) if (!e.pairs[key]) now[key] = told.verdict.free[key];
+  const loose = !!(e && !e.copy && (e.print || isArtWords(el)) && told && !told.seat.sure && told.seat.worded);
   // A hide that the film's own style attribute has ended: the same pair saved again would change nothing.
   if (lapsed.includes('hidden') && !loose) now.hidden = null;
   return {
@@ -149,6 +171,11 @@ export function lookOn(el: Element, lo: number, hi: number, scene: string | null
     radius: number(now.radius),
     most: mostRadius(el),
     size: number(now.size),
+    move: colour(now.move),
+    turn: number(now.turn),
+    tall: number(now.tall),
+    ...(copiable(el) ? { copy: 0 as const } : {}),
+    ...(e?.copy ? { twin: true as const } : {}),
     hidden: now.hidden === 0 ? 0 : null,
     svgfill: colour(now.svgfill),
     svgstroke: colour(now.svgstroke),
@@ -158,5 +185,19 @@ export function lookOn(el: Element, lo: number, hi: number, scene: string | null
     loose,
     home: !!e && home(e, lo, hi),
     lapsed,
+    laid: laidOf(el, e ?? null, told?.verdict ?? null),
   };
 }
+
+/** What of a thing's place holds by hand at the moment judged: its middle, its move, turn and stretch. */
+function laidOf(el: Element, e: Entry | null, verdict: Verdict | null): LaidPlace {
+  const held = (key: 'move' | 'turn' | 'tall'): boolean => !!(e?.pairs[key] && verdict?.holds[key]);
+  const [x = 0, y = 0] = held('move') ? String(e!.pairs.move!.v).split(' ').map(Number) : [];
+  return {
+    mid: verdict ? verdict.mid : middleOf(el),
+    by: [x, y],
+    turn: held('turn') ? Number(e!.pairs.turn!.v) : 0,
+    tall: held('tall') ? Number(e!.pairs.tall!.v) : 1,
+  };
+}
+

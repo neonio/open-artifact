@@ -203,3 +203,8 @@ export function createChartNodeCopier(charts: Pick<ChartWidgetNodes, 'copyOf' | 
     discard: discardCopies,
   };
 }
+
+export let CHARTS_ALWAYS_KEPT = {
+  now: () => !0,
+  onChanged: () => () => {},
+};

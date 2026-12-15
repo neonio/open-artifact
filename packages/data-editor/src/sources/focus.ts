@@ -77,10 +77,22 @@ export function useFocusHandoff<T extends HTMLElement>(onGone: () => void): RefC
  * that was opened. Nothing moves when focus is elsewhere or the window isn't focused.
  */
 export function useSourceStepFocus(selectedId: string | null, selectedName: string | null): {
+  panel: { current: HTMLElement | null };
   back: RefCallback<HTMLButtonElement>;
   row: (id: string) => RefCallback<HTMLButtonElement>;
   focusBack: () => void;
 } {
+  const panel = useRef<HTMLElement>(null);
+  const pointer = useRef(false);
+  useEffect(() => {
+    const inputs = new AbortController();
+    const capture = { capture: true, signal: inputs.signal };
+    document.addEventListener('keydown', () => { pointer.current = false; }, capture);
+    document.addEventListener('click', event => {
+      pointer.current = event.isTrusted && event.detail > 0;
+    }, capture);
+    return () => inputs.abort();
+  }, []);
   const backButton = useRef<HTMLButtonElement | null>(null);
   const rows = useRef(new Map<string, HTMLButtonElement>());
   const shown = useRef(selectedId);
@@ -95,11 +107,14 @@ export function useSourceStepFocus(selectedId: string | null, selectedName: stri
     const previous = shown.current;
     shown.current = selectedId;
     if (previous === selectedId || !document.hasFocus() || !isFocusLost(document)) return;
-    if (selectedId === null) {
+    // Pointer navigation keeps the scroll position. A keyboard visit returns to a specific control.
+    if (pointer.current) {
+      panel.current?.querySelector<HTMLElement>('[data-sources-list], [data-source-detail]')?.focus({ preventScroll: true });
+    } else if (selectedId === null) {
       if (previous !== null) rows.current.get(previous)?.focus();
       return;
     }
-    backButton.current?.focus();
+    if (!pointer.current) backButton.current?.focus();
     if (selectedName !== null && useAnnouncer.getState().serial === spokenBefore.current) announce(selectedName);
   }, [selectedId, selectedName]);
 
@@ -118,5 +133,5 @@ export function useSourceStepFocus(selectedId: string | null, selectedName: stri
     return ref;
   }, []);
   const focusBack = useCallback(() => backButton.current?.focus(), []);
-  return { back, row, focusBack };
+  return { panel, back, row, focusBack };
 }

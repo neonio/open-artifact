@@ -6,6 +6,7 @@ import type { Sound } from './voice.ts';
 
 /** Where a score's sounds go: the dry send and the reverb send of one session, and the noise they share. */
 export interface VoiceBus {
+  readonly cents?: number;
   readonly context: BaseAudioContext;
   readonly dry: AudioNode;
   readonly reverb: AudioNode;
@@ -33,7 +34,7 @@ const SOURCE_OVERRUN = 0.02;
 export function connectVoiceOutput(bus: VoiceBus, sound: Sound, preset: PatchPreset, at: number): VoiceOutput {
   const { context } = bus;
   const gain = context.createGain();
-  gain.gain.value = voiceGain(sound, preset.gain);
+  gain.gain.value = voiceGain(sound, preset.gain) * (sound.level ?? 1);
   const panner = context.createStereoPanner();
   panner.pan.value = Math.max(-1, Math.min(1, sound.settings.pan ?? preset.pan));
   gain.connect(panner);
@@ -60,7 +61,7 @@ export function oscillator(
   const node = bus.context.createOscillator();
   node.type = type;
   node.frequency.value = Math.min(frequency, bus.context.sampleRate * 0.45);
-  if (detune !== 0) node.detune.value = detune;
+  if (detune || bus.cents) node.detune.value = detune + (bus.cents ?? 0);
   node.connect(destination);
   node.start(at);
   node.stop(stop + SOURCE_OVERRUN);
@@ -84,6 +85,7 @@ export function modulator(bus: VoiceBus, frequency: number, depth: number, targe
 export function noise(bus: VoiceBus, destination: AudioNode, at: number, stop: number, offset = 0): AudioBufferSourceNode {
   const source = bus.context.createBufferSource();
   source.buffer = bus.noise;
+  if (bus.cents) source.detune.value = bus.cents;
   source.loop = true;
   source.connect(destination);
   source.start(at, offset % NOISE_SECONDS);

@@ -7,8 +7,10 @@ import { setBlockType } from 'prosemirror-commands';
 import type { EditorState } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { insertContents } from '../code/contents.ts';
-import { type BlockStyle, type ListKind, inTable, insertBlocks, insertRule, insertTable, listKind, setBlockStyle, toggleList, toggleQuote } from '../editor/commands.ts';
+import { type BlockStyle, type ListKind, inTable, insertBlocks, insertRule, insertTable, listKind, makePlainBullets, setBlockStyle, toggleList, toggleQuote } from '../editor/commands.ts';
+import { canInsertFootnote, footnoteCommand } from '../editor/footnotes.ts';
 import { schema } from '../editor/schema.ts';
+import { TOGGLE_WORDS, toggleToggleList } from '../editor/toggles.ts';
 import { clearRange, insertDate, insertDropdownChip } from './chips.ts';
 import { isoDate, today } from './dates.ts';
 import { dropdownFromTemplate } from './dropdown-calls.ts';
@@ -25,6 +27,8 @@ export interface SlashPlace {
   /** In a quote or a list item (a quote can't be made there). */
   inQuoteOrItem: boolean;
   canPickImage: boolean;
+  /** A footnote fits at the caret (not in a note, nor in code). */
+  canFootnote: boolean;
 }
 
 export interface SlashItem extends MenuOption {
@@ -68,7 +72,7 @@ const heading = (level: 1 | 2 | 3): SlashItem => ({
 const makeList =
   (kind: ListKind): Edit =>
   (state, dispatch) =>
-    listKind(state) === kind ? false : toggleList(kind)(state, dispatch);
+    listKind(state) === kind ? kind === 'bullet' && makePlainBullets(state, dispatch) : toggleList(kind)(state, dispatch);
 
 const inQuote = (state: EditorState) => {
   const { $from } = state.selection;
@@ -128,13 +132,13 @@ const BASE_ITEMS: readonly SlashItem[] = [
   },
   {
     id: 'image',
-    label: 'Image',
+    label: 'Image or video',
     icon: 'image',
-    keywords: 'image picture photo img upload png jpg jpeg gif screenshot',
+    keywords: 'image picture photo img upload png jpg jpeg gif screenshot video mp4 webm movie clip',
     when: place => place.canPickImage,
     run(view, range) {
       clearRange(view, range);
-      chooseImage(view);
+      chooseImage(view, 'media');
     },
   },
   {
@@ -159,6 +163,14 @@ const BASE_ITEMS: readonly SlashItem[] = [
     run: after(makeList('check'), insertedWords('Checklist')),
   },
   {
+    id: 'toggle',
+    label: 'Toggle list',
+    icon: 'toggle',
+    keywords: 'toggle list collapsible collapse fold expand details accordion',
+    noTable: true,
+    run: after(toggleToggleList, TOGGLE_WORDS.inserted),
+  },
+  {
     id: 'code',
     label: 'Code block',
     icon: 'code',
@@ -173,6 +185,18 @@ const BASE_ITEMS: readonly SlashItem[] = [
     keywords: 'toc contents index',
     noTable: true,
     run: after(insertContents, insertedWords('Table of contents')),
+  },
+  {
+    id: 'footnote',
+    label: 'Footnote',
+    icon: 'footnote',
+    keywords: 'footnote note reference citation',
+    when: place => place.canFootnote,
+    run(view, range) {
+      clearRange(view, range);
+      footnoteCommand(view.state, view.dispatch, view);
+      view.focus();
+    },
   },
   {
     id: 'date',
@@ -191,6 +215,19 @@ const BASE_ITEMS: readonly SlashItem[] = [
 const FEATURED = ['h1', 'h2', 'h3', 'table', 'dropdown'];
 
 /** The menu's items in order: the featured ones, then the rest by label. */
+/** The Media menu's rows: each opens the picker for its own kind of file. */
+export const MEDIA_PICKS: readonly SlashItem[] = (['image', 'video'] as const).map(kind => ({
+  id: kind,
+  label: kind === 'image' ? 'Image…' : 'Video…',
+  icon: kind,
+  keywords: '',
+  when: place => place.canPickImage,
+  run(view, range) {
+    clearRange(view, range);
+    chooseImage(view, kind);
+  },
+}));
+
 export const ORDERED_ITEMS: readonly SlashItem[] = [
   ...FEATURED.map(id => BASE_ITEMS.find(item => item.id === id)!),
   ...BASE_ITEMS.filter(item => !FEATURED.includes(item.id)).toSorted((a, b) => (a.label < b.label ? -1 : a.label > b.label ? 1 : 0)),
@@ -255,7 +292,7 @@ export function slashPlace(state: EditorState): SlashPlace {
     const type = $from.node(depth).type;
     if (type === nodes.blockquote || type === nodes.listItem) inQuoteOrItem = true;
   }
-  return { inTable: inTable(state), inQuoteOrItem, canPickImage: canPickImage() };
+  return { inTable: inTable(state), inQuoteOrItem, canPickImage: canPickImage(), canFootnote: canInsertFootnote(state) };
 }
 
 export const slashSource = (query: string, state: EditorState): MenuOption[] => slashItems(query, slashPlace(state));

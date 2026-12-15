@@ -1,22 +1,15 @@
-# Recreating the user's UI — lift it, don't redraw it
+# Putting a real interface in the film
 
-When the film shows the user's product, the stills must pass for
-screenshots. That only happens when the UI in the film IS their UI: its
-element tree, its compiled CSS, its tokens, its icons, its copy — pruned
-to what the camera sees. You are far better at recreating an interface
-from code than from memory or a screenshot, so when the source is
-reachable (their repo, a pasted component, a design file, a running
-build), read it and build from it; screenshots are for checking, not for
-measuring. It has to be THEIR product or an original design.
+Use this for the person's own product or an original design. With accessible source, take the
+visible structure and exact styling from that source. Keep a real screenshot for comparison.
+When the only input is a screenshot, show the supplied image. Use `motion.md` part 4 for the
+specific detail that needs to change. Do not reconstruct a photograph.
 
 ## 1. Find the real thing
 
-- Ask where it lives: a repo path, a dev server or deployed URL you can
-  reach, a Storybook, a design file or exported HTML, screenshots as a
-  last resort. Start from what is visible: grep the code for the exact
-  strings on screen (placeholder text, menu labels, button titles), walk
-  up to the component that renders them and down through everything it
-  composes. Note the page/route component too — it sets widths, gutters
+- Start with a distinctive label you can see in the running app. Search for it in the provided files or
+  component catalog. From the button, menu or input, trace which component draws the section and which
+  pieces it contains. Find the route or page too. It determines widths, gutters
   and the split between panes.
 - Collect, with file:line so you can re-check: the component tree for
   each surface; the design tokens actually referenced (CSS custom
@@ -26,22 +19,26 @@ measuring. It has to be THEIR product or an original design.
   gaps, shadows, border colors; the real copy (i18n files included);
   state variants (hover, selected, loading, streaming, disabled) and
   what toggles them.
-- Prefer the variant real users see today (feature flags default off
-  unless the brief is about the flagged thing). If two shells exist,
-  ask which in the intake message.
+- Use the product state requested, including a feature behind a switch. When both shells fit
+  and none was specified, use the one most customers see. Mention the choice and any missing
+  asset at delivery. Locate the actual icons, photos and logo in the supplied files, the app's
+  bundle, or the design library. Keep the originals.
 - **Keep notes of your sources** in a scratch file outside the film's
   folder, never in its store: per surface, the component files
   (file:line), the token file, the icon names, the copy source, and
   every value you could NOT lift (marked "approx", with what you did
   instead). The hand-off caveats read from it.
 
-## 2. Lift it — two routes
+## 2. Capture the necessary states
 
-**A. A rendered copy is reachable** (a dev server, Storybook, a deployed
-page, an exported design artboard, an HTML mock): drive it headless into
-the state you need (stub the flag or the response that unlocks it), then
-lift markup, CSS and numbers in one go. Keep class names verbatim.
-Highest fidelity, cheapest:
+For both routes, save the extracted markup and matching style rules directly to local working
+files outside the film. Keep the original names until scoping and pruning. Avoid retyping
+large fragments. Only sanitized material goes into the film.
+
+**A. A rendered copy is available.** Use a browser at the intended window size. Work in an
+isolated copy with simulated responses, including every operation that would save data. Capture
+the chosen subtree, active styles, a few measurements and a reference image for each state.
+With no suitable browser use route B.
 
 ```js
 // with a headless browser you already have (Playwright, for one): point it at the page and the subtree you need
@@ -50,13 +47,13 @@ await page.goto(url); await page.waitForSelector(sel);
 const html = await page.$eval(sel, (n) => n.outerHTML);
 const css = await page.evaluate(() => [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((r) => r.cssText); } catch { return []; } }).join('\n'));
 const used = await page.coverage?.stopCSSCoverage?.();         // ranges → keep only used rules when pruning
-const probe = await page.$eval(sel + ' [data-testid], ' + sel + ' button', (ns) => ns.slice(0, 12).map((n) => { const c = getComputedStyle(n), r = n.getBoundingClientRect(); return [n.className, r.width, r.height, c.fontSize, c.fontWeight, c.borderRadius, c.padding, c.color, c.backgroundColor]; }));
+await page.screenshot({ path: 'surface.png' });
+const probe = await page.$$eval(sel + ' [data-testid], ' + sel + ' button', (ns) => ns.slice(0, 12).map((n) => { const c = getComputedStyle(n), r = n.getBoundingClientRect(); return [n.className, r.width, r.height, c.fontSize, c.fontWeight, c.borderRadius, c.padding, c.color, c.backgroundColor]; }));
 ```
 
-Write `probe` into your notes: those are the numbers you check your
-close-ups against later.
+Keep `probe` beside the reference image to check the geometry of each close-up.
 
-**B. Source only**: rebuild the markup by hand FROM the JSX/templates —
+**B. Source only.** Extract the visible tree from the component templates with
 the same element nesting, the same class strings, the same inline
 styles — and GENERATE its CSS rather than remembering it: for
 utility-class repos run the project's own CSS build over your lifted
@@ -80,8 +77,8 @@ product chrome.
   (`assets/…`, referenced through `kit.assets.url(name)`) or inline SVG.
 - **Fonts**: ship the product's faces as font assets (a Google family, in a film of scenes: a slot of `fonts`, rough-cut.md's `fonts`) and map its
   families onto them with a few override rules at the end of your module
-  (`--font-ui: "BrandSans-500"`); a look-alike face is the first thing
-  that reads "mock". **Icons**: product chrome is half icons, and a wrong
+  (`--font-ui: "BrandSans-500"`, or `var(--sans)` when one of the `fonts` slots holds the files); nothing gives a mock away
+  faster than a substitute typeface. **Icons**: product chrome is half icons, and a wrong
   stroke weight is the second; inline the real SVG paths (or the icon
   font as an asset) — never emoji or a look-alike.
 - **Prune** the CSS to rules that match something on screen (a coverage
@@ -92,6 +89,12 @@ product chrome.
 - **Namespace each plate** (prefix or wrapper class) — two lifted
   surfaces will share a class name (`.session`, `.composer`) and one
   silently restyles the other.
+- **Recreate the viewport.** Scope root and body rules to a wrapper of the captured size. Resolve
+  media queries there. Convert viewport and root-relative lengths to measured pixels and anchor
+  fixed elements inside the wrapper. Keep clickable elements as elements, with inert links.
+  Expand SVG references, hide scrollbars, and explicitly reset inherited margins and sizing.
+  For a typed field show the text in a styled block. Use a static canvas capture or animate
+  its measured data. Preserve system font stacks.
 - **States are attributes you toggle from t** (`data-hover`,
   `data-sel`, `data-on` + rules for them) — `:hover` and friends never
   fire in a film: menu open, row hover tint, selected ring, button
@@ -113,22 +116,18 @@ product chrome.
 - **Hooks**: put `data-v="send"`-style attributes on everything the
   cursor clicks, the camera frames or a mark annotates, so your cut can
   find them (`kit.srect`/`kit.center`/`kit.camrect`) by a stable selector.
-- **Size**: build the window at real CSS pixels (a ≈1440×900 laptop
-  window on a 1920-wide stage, or a 390-wide phone) on a plain desk; the
-  camera does the zooming, never font-size.
+- **Size.** Start at the CSS size you measured. Enlarge the window with the camera. For a
+  phone keep the device in frame and cut to the one detail that needs emphasis.
 
-## 4. Check fidelity before anyone sees it
+## 4. Check fidelity
 
-Hold your markup and numbers against the source and your `probe`
-before the scene goes in, and look for the tells reviewers catch:
-squashed controls (a 28 px button drawn 24), wrong font weight or
-tracking, greys that are flat instead of the product's alpha-on-ink,
-missing hairlines, radii off by 2 px, icon size and stroke, truncation
-and ellipsis behavior, scrollbars that should not be there, a selection
-ring hugging the row instead of the text, a drag ghost under instead of
-over. At a 2× camera a 1 px error is 2 px. Fix these as content bugs.
-Where you have a real screenshot, hold a still of the scene beside it
-when you look at the film (look.md).
+Render the isolated state with the film CSS and no network. Compare it with the reference at
+the same window size before saving it. An aligned overlay makes shifted edges visible. A pixel
+difference image with a small tolerance helps separate antialiasing from changed pixels.
+Check the buttons and rows against `probe`. Inspect text wrapping, exact weights, icon strokes,
+alpha fills, rounding, focus rings, scrolling and the order of a dragged item and its shadow.
+Repeat until the remaining differences are intentional. If there is no live view, use the
+supplied screenshot or source values. Include one full-size comparison at the film review.
 
 ## 5. When the input is a design, not shipped code
 
@@ -158,15 +157,21 @@ design shows.
 - **Fidelity is the whole trick.** Called out as
   blockers: a 28 px toolbar button drawn 24, a selection ring spanning the
   row instead of hugging the text, a drag ghost painting under artboards,
-  text snapping under a slow zoom. Names and data are fictional ("Acme");
-  anything speculative gets a tiny grey "Concept mock · Month YYYY" on the
+  text snapping under a slow zoom. Use their own or fictional names and data.
+  Anything speculative gets a readable grey "Concept mock · Month YYYY" on the
   closing card, at 4.5 to 1 or more against what lies right behind it.
 
 ## Small things that are easy to get wrong
 
 - Cursor: about 30 px on screen at any zoom (counter-scale by 1/z), a click ring and press dip, a 5–8% hover tint on targets.
 - Marks that annotate UI ride with the camera; 8–10 px at 1080p, drawn on over 0.3–0.45 s, held 0.8 s or more.
-- Zoom: body UI text is about 26 px on screen or more, so 14 px UI text wants 1.9× or more. Build a mock window smaller and denser (about 1440×900 on a 1920-wide stage) so that a 2–3× camera has somewhere to go, and never sit on a whole window longer than about 1.2 s.
+- Establish the desktop window before closing in. Frame a complete line, roughly 26 px at
+  final size. That can mean a 1.9x view for 14 px text. If it still clips, cut to a complete
+  detail. Follow `look.md` for invented screens and `walkthrough.md` for the photo layout.
+- Keep a phone whole unless asked to zoom. It usually fills 85 to 90 percent of the height.
+  Make space for captions and allow more room in square and vertical frames. Cut to a full
+  enlarged card or button when the viewer needs to read it. Keep labels outside the device.
+  Keep invented phone layouts simple with few rows.
 - Causality: the field is clicked, text types with visible keystrokes (20–26 characters a second, with jitter), the button lights, the result builds.
 
 ## The kit for product films
@@ -174,6 +179,9 @@ design shows.
 **Marks** draw themselves on, as if by hand: `const marks = new kit.Marks(kit.svgLayer()); marks.add({id, kind, t0, dur, out,
 color, width, …geometry}); marks.render(t)`. Set `color` from the film's palette: a mark with none draws red. Kinds and geometry: `circle {x,y,w,h}`, `underline {x,y,w}`, `arrow {from:[x,y], to:[x,y]}`,
 `bracket {x,y,h,side}`, `scribble {x,y,w,h}`, `burst {x,y,r}`, `check {x,y,size}`, `cross`, `path {d:[[x,y],…]}`.
+
+For screens over a painting follow `W.cam` as in `paint.md`. For a camera over footage the
+following coordinates refer to `kit.Camera`.
 
 **Geometry** for camera keys and cursor targets (stage px; measure in
 `init` after building, or per frame for moving things): `kit.srect(node)` → `{x,y,w,h}` as seen on the
@@ -197,9 +205,8 @@ bow?: 0.12, lin?}]` (eased, arced travel between keys), `cur.clicks =
 → a caption chip (white pill, 26 px system sans unless `style:
 'font-family:…'` names a font asset; leader + dot to the anchor);
 `kit.show(node, t, tIn, tOut?)` fades/raises it from t;
-`kit.spotlight(rect, amount 0..1, {pad = 24, radius = 18})` dims
-`kit.fx` outside the rect (call inside `render`, after your own fx
-drawing).
+For a desktop demo, use the soft accent ring and the surrounding panel color described
+in `walkthrough.md`. Avoid a dark scrim.
 
 **Plates (HTML sprites)** — `await kit.raster(htmlOrNode, {css, width,
 height, scale = 1})` in `init` → a canvas of that fragment rendered with
@@ -214,8 +221,8 @@ In a film, motion.md and finalize.md decide how much to draw and when to ask.
 
 - **Do not add filler content.** Never pad a film with placeholder text,
   dummy sections or informational material just to fill space. Every
-  element should earn its place. Avoid "data slop": unnecessary numbers,
-  icons or stats. Less is more.
+  row should belong to the task. Keep the ordinary details that make the app credible.
+  Leave out unrelated numbers, icons and statistics.
 - **Targeted changes stay targeted.** When the person asks for a small
   change (some text, a color, one element), change ONLY that, and leave
   all other layout, spacing, fonts, sizes, positions, colors and content

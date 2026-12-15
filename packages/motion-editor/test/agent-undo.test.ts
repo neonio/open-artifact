@@ -156,6 +156,17 @@ describe('the agent’s turns', () => {
     assert.equal(turns.made[0]?.seen, true);
   });
 
+  it('a page opened while the agent is at work counts it idle long before, so the turn can be undone', async () => {
+    const page = film();
+    const turns = watchedTurns(page);
+    turns.watcher.activity('working');
+    page.set('modules/scene-one.js', mod('agent'));
+    turns.watcher.changed(true);
+    turns.watcher.activity('idle');
+    await settle();
+    assert.equal(turns.made[0]?.no, null);
+  });
+
   it('may have missed the start: idle only just before, someone else’s edit just before, or a store unlike the page', async () => {
     const first = watchedTurns(film());
     first.watcher.activity('idle');

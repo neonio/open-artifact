@@ -1,3 +1,4 @@
+import { inPlayOrder, parseRecutRecord } from '@openartifactsai/motion-core';
 import type { FilmSeconds, PlaySeconds, ScoreData } from '@openartifactsai/motion-core';
 import type { Chapter, FilmPart, PlayedScore } from '../protocol.ts';
 
@@ -193,7 +194,8 @@ function trimOf(key: string, nat: number, entries: readonly Record<string, unkno
  */
 export function sceneClock(given: readonly NaturalPart[], text: string | null): SceneClock {
   const entries = readEntries(text);
-  const own = splitParts(given, text);
+  const own = inPlayOrder(splitParts(given, text), parseRecutRecord(text), (p) => p.key);
+  const reordered = own.some((item, i) => i > 0 && item.a0 < own[i - 1]!.a0);
   const hidden = hiddenScenes(
     own.map((part) => ({ id: part.key, dur: part.nat })),
     text,
@@ -245,18 +247,22 @@ export function sceneClock(given: readonly NaturalPart[], text: string | null): 
     const last = parts[parts.length - 1];
     return last ? round6(last.p0 + last.dur) : 0;
   };
-  const isMoved = (parts: FilmPart[]): boolean => hidden.size > 0 || parts.some((part) => part.dur !== part.nat || part.trim !== undefined);
+  const isMoved = (parts: FilmPart[]): boolean =>
+    reordered || hidden.size > 0 || parts.some((part) => part.dur !== part.nat || part.trim !== undefined);
   let parts = lay(true);
   const aside = endOf(parts) > MOST_FILM_S && isMoved(parts);
   if (aside) parts = lay(false);
   // Where nothing is moved the two clocks are one, to the last digit.
   if (!isMoved(parts)) for (const part of parts) part.p0 = play(part.a0);
   const last = parts[parts.length - 1];
-  const filmEnd = last ? last.a0 + last.nat : 0;
+  const original = reordered ? [...parts].sort((a, b) => a.a0 - b.a0) : parts;
+  const final = original.at(-1);
+  const filmEnd = final ? final.a0 + final.nat : 0;
   const playEnd = endOf(parts);
   const find = (by: 'a0' | 'p0', value: number): FilmPart | undefined => {
-    let found = parts[0];
-    for (const part of parts.slice(1)) if (part[by] <= value) found = part;
+    const spans = by === 'a0' ? original : parts;
+    let found = spans[0];
+    for (const part of spans.slice(1)) if (part[by] <= value + (reordered ? 1e-10 : 0)) found = part;
     return found;
   };
   return {
@@ -270,7 +276,13 @@ export function sceneClock(given: readonly NaturalPart[], text: string | null): 
       const part = find('p0', clamped);
       if (!part) return { T: film(clamped), rate: 1 };
       return {
-        T: film(part.a0 + Math.min(part === last ? part.nat : part.nat - EDGE_S, (clamped - part.p0) * (part.nat / part.dur))),
+        T: film(
+          part.a0 +
+            Math.min(
+              part === last && part === final ? part.nat : part.nat - (reordered ? 1e-6 : EDGE_S),
+              Math.max(0, clamped - part.p0) * (part.nat / part.dur),
+            ),
+        ),
         rate: part.nat / part.dur,
       };
     },
@@ -289,7 +301,12 @@ export function sceneClock(given: readonly NaturalPart[], text: string | null): 
       const part = find('a0', T);
       if (!part) return play(T);
       // In a hidden stretch after a part, the moment is that part's end.
-      return play(part.p0 + Math.min(T - part.a0, part.nat) * (part.dur / part.nat));
+      if (reordered && T >= part.a0 + part.nat - 1e-10) {
+        const next = original.find((row) => row.a0 >= T);
+        if (next) return next.p0;
+      }
+      if (reordered && part === last && T >= part.a0 + part.nat - 1.01e-6) return play(playEnd);
+      return play(part.p0 + Math.max(0, Math.min(T - part.a0, part.nat)) * (part.dur / part.nat));
     },
   };
 }
@@ -318,7 +335,7 @@ export function playedPieces(scenes: ReadonlyArray<{ id: string; dur: number }>,
     at += scene.dur;
   }
   const parts = sceneClock(own, text).parts;
-  return splitParts(own, text).flatMap((piece) => {
+  return inPlayOrder(splitParts(own, text), parseRecutRecord(text), (p) => p.key).flatMap((piece) => {
     if (piece.key === null) return [];
     const end = piece.a0 + piece.nat;
     return [
@@ -339,13 +356,28 @@ export function plainClock(duration: number): SceneClock {
   return sceneClock(filmParts(duration, [], null), null);
 }
 
+export function playedSpan(clock: SceneClock, start: FilmSeconds, duration: number): number {
+  const part = clock.parts.find((p) => start >= p.a0 - 1e-9 && start < p.a0 + p.nat - 1e-9);
+  if (part && clock.parts.some((p, i) => i > 0 && p.a0 < clock.parts[i - 1]!.a0)) {
+    // A cue ending at a cut stays on the outgoing picture, even if the next picture is now elsewhere.
+    const remaining = part.a0 + part.nat - start;
+    if (duration <= remaining + 1e-6) return Math.max(0, (duration * part.dur) / part.nat);
+    const tail = clock.back(film(start + duration)) - clock.back(start);
+    if (tail <= 0) return Math.max(0, (remaining * part.dur) / part.nat);
+  }
+  return Math.max(0, clock.back(film(start + duration)) - clock.back(start));
+}
+
 /** The score is recorded on the film's own time and played on played time; a stretched part's sound slows with it, at the same pitch. */
 export function playedScore(score: ScoreData, clock: SceneClock): PlayedScore {
   return {
     ...score,
-    events: score.events.filter((event) => !clock.hides(event.t)).map((event) => {
-      const t = clock.back(event.t);
-      return { ...event, t, dur: Math.max(0.01, clock.back(film(event.t + event.dur)) - t) };
-    }),
+    events: score.events
+      .filter((event) => !clock.hides(event.t))
+      .map((event) => {
+        const t = clock.back(event.t);
+        return { ...event, t, dur: Math.max(0.01, playedSpan(clock, event.t, event.dur)) };
+      })
+      .sort((a, b) => a.t - b.t),
   };
 }

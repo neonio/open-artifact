@@ -5,6 +5,7 @@
  * removes them and writes `color`.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { StylePatch } from '@openartifactsai/dc';
 import { clipsToText } from './paint.ts';
 
@@ -14,7 +15,7 @@ export const GRADIENT_ACCENT = '#2563eb';
 export const GRADIENT_DARK = '#1c1c1a';
 
 /** Said on the Fill row while the background paints the text. */
-export const FILL_IS_TEXT = 'This background fills the text — change it under Text › Color';
+export const FILL_IS_TEXT = uiText('This background fills the text \u2014 change it under Text \u203a Color');
 
 const LAYERED = /gradient\(/i;
 

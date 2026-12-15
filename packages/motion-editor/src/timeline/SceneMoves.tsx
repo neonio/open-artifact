@@ -1,12 +1,12 @@
+import { videoFlags } from '../host/flags.ts';
 import { createElement, type ReactElement } from 'react';
 import { ArrowDown, ArrowLeft, ArrowRight } from 'lucide-react';
 import { MenuItem } from '@openartifactsai/ui';
-import { TIMELINE_SETTINGS, isVideoSceneId } from '@openartifactsai/motion-core';
 import { shortcuts } from '../keyboard/registry.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { partAt } from '../tweaks/scene-place.ts';
-import { focusedScenePart, moveScene, watchScoreForMoves } from './move-scene.ts';
+import { focusedScenePart, moveScene } from './move-scene.ts';
 import { mayMoveToOwnRow, moveToOwnRow } from './own-row.ts';
 import { registerSceneMenuItem, type SceneMenuContext } from './scene-menu.ts';
 import * as words from './words.ts';
@@ -23,7 +23,7 @@ function moveAndFollow(index: number, step: -1 | 1): void {
 
 function MoveItems({ span }: SceneMenuContext): ReactElement | null {
   const count = useFilm((s) => s.clock?.parts.length ?? 0);
-  if (span.key === null || !isVideoSceneId(span.key)) return null;
+  if (span.key === null) return null;
   return (
     <>
       {span.index > 0 ? (
@@ -51,9 +51,8 @@ const hasScenes = (): boolean => (useFilm.getState().clock?.parts.length ?? 0) >
 
 /** Move earlier / later in the scene menu and on Alt+Shift+Left / Right, while `timeline.move` is on. */
 export function installSceneMoves(): () => void {
-  if (!TIMELINE_SETTINGS.move) return () => undefined;
+  if (!videoFlags().moveScenes) return () => undefined;
   const stops = [
-    watchScoreForMoves(),
     registerSceneMenuItem({ id: 'scene-move', order: MOVE_MENU_ORDER, writes: true, render: (context) => createElement(MoveItems, context) }),
     shortcuts.register({ id: 'scene-earlier', keys: [{ key: 'ArrowLeft', alt: true, shift: true }], label: words.MOVE_EARLIER, when: hasScenes, run: () => moveAndFollow(movingPart(), -1) }),
     shortcuts.register({ id: 'scene-later', keys: [{ key: 'ArrowRight', alt: true, shift: true }], label: words.MOVE_LATER, when: hasScenes, run: () => moveAndFollow(movingPart(), 1) }),

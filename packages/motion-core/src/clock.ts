@@ -11,7 +11,7 @@ export interface ClockPartInput {
   /** Its own name, as the film gives it. */
   name: string;
   dur: FilmSeconds;
-  /** Where it starts in the film's own seconds; missing: where the part before it ends. Later than that: the film between is hidden. */
+  /** Its original position. Reordered parts can point backwards in the film. */
   start?: FilmSeconds;
   /** Trimmed: its whole length, and the second of it where `dur` begins. */
   whole?: FilmSeconds;
@@ -68,16 +68,25 @@ interface Span {
 }
 
 /** Maps a moment through the parts: proportionally inside one, by plain offset before the first or after the last. */
-function mapThroughParts(spans: readonly Span[], t: number): number {
+function mapThroughParts(spans: readonly Span[], t: number, end: number, inverted: boolean, reverse: boolean): number {
   if (spans.length === 0 || t < 0) return t;
   const last = spans[spans.length - 1]!;
   const fromEnd = last.fromStart + last.fromDur;
-  if (t >= fromEnd) return last.toStart + last.toDur + (t - fromEnd);
+  if (t >= fromEnd) {
+    if (reverse && inverted && last.toStart + last.toDur < end && t - fromEnd <= 1e-6) return last.toStart + last.toDur - 1e-6;
+    return end + (t - fromEnd);
+  }
   let found = spans[0]!;
-  for (const span of spans) if (span.fromStart <= t) found = span;
+  for (const span of spans) if (span.fromStart <= t + (inverted ? 1e-10 : 0)) found = span;
+  if (inverted && !reverse && t >= found.fromStart + found.fromDur - 1e-10) {
+    const next = spans.find((span) => span.fromStart >= t);
+    if (next) return next.toStart;
+  }
   if (found.fromDur <= 0) return found.toStart;
   // Inside what is left out after a part (a hidden scene), the moment is that part's end.
-  return found.toStart + (Math.min(t - found.fromStart, found.fromDur) * found.toDur) / found.fromDur;
+  const local = Math.max(0, Math.min(t - found.fromStart, found.fromDur));
+  if (inverted && !reverse && found.toStart + found.toDur >= end - 1e-9 && local > found.fromDur - 1.01e-6) return end;
+  return found.toStart + Math.min(found.toDur - (inverted && reverse ? 1e-6 : 0), (local * found.toDur) / found.fromDur);
 }
 
 function lastStartingBy(starts: readonly number[], t: number): number {
@@ -105,7 +114,7 @@ export function buildClock(inputs: readonly ClockPartInput[], recut: RecutRecord
   const parts: ClockPart[] = inputs.map((input, index) => {
     const value = values[index]!;
     const playDur = !overLimit && value.dur !== null ? value.dur.v : input.dur;
-    if (input.start !== undefined && input.start > filmAt) filmAt = input.start;
+    if (input.start !== undefined) filmAt = input.start;
     const part: ClockPart = {
       key: input.key,
       own: input.name,
@@ -123,9 +132,25 @@ export function buildClock(inputs: readonly ClockPartInput[], recut: RecutRecord
     return part;
   });
   const retimed = parts.some((part) => part.retimed || Math.abs(part.filmStart - part.playStart) > 1e-6);
-  const toPlaySpans: Span[] = parts.map((part) => ({ fromStart: part.filmStart, fromDur: part.filmDur, toStart: part.playStart, toDur: part.playDur }));
-  const toFilmSpans: Span[] = parts.map((part) => ({ fromStart: part.playStart, fromDur: part.playDur, toStart: part.filmStart, toDur: part.filmDur }));
-  const filmStarts = parts.map((part) => part.filmStart as number);
+  const toPlaySpans: Span[] = parts.map((part) => ({
+    fromStart: part.filmStart,
+    fromDur: part.filmDur,
+    toStart: part.playStart,
+    toDur: part.playDur,
+  }));
+  const toFilmSpans: Span[] = parts.map((part) => ({
+    fromStart: part.playStart,
+    fromDur: part.playDur,
+    toStart: part.filmStart,
+    toDur: part.filmDur,
+  }));
+  const byFilm = parts.map((p, i) => ({ i, start: p.filmStart })).sort((a, b) => a.start - b.start);
+  const inverted = byFilm.some((p, i) => p.i !== i);
+  const filmStarts = byFilm.map((p) => p.start);
+  if (inverted) {
+    toPlaySpans.sort((a, b) => a.fromStart - b.fromStart);
+    filmAt = Math.max(...parts.map((p) => p.filmStart + p.filmDur));
+  }
   const playStarts = parts.map((part) => part.playStart as number);
   return {
     parts,
@@ -133,10 +158,10 @@ export function buildClock(inputs: readonly ClockPartInput[], recut: RecutRecord
     playTotal: playSeconds(round6(playAt)),
     retimed,
     overLimit,
-    toPlay: (t) => (retimed ? playSeconds(mapThroughParts(toPlaySpans, t)) : playSeconds(t)),
-    toFilm: (t) => (retimed ? filmSeconds(mapThroughParts(toFilmSpans, t)) : filmSeconds(t)),
+    toPlay: (t) => (retimed ? playSeconds(mapThroughParts(toPlaySpans, t, playAt, inverted, false)) : playSeconds(t)),
+    toFilm: (t) => (retimed ? filmSeconds(mapThroughParts(toFilmSpans, t, filmAt, inverted, true)) : filmSeconds(t)),
     partAtPlay: (t) => lastStartingBy(playStarts, t),
-    partAtFilm: (t) => lastStartingBy(filmStarts, t),
+    partAtFilm: (t) => byFilm[lastStartingBy(filmStarts, t)]?.i ?? -1,
   };
 }
 

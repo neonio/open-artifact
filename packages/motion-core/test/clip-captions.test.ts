@@ -17,6 +17,8 @@ import {
   parseSaidJson,
   readSaidLine,
   replaceCaptionText,
+  captionAddedOff,
+  captionSplitOff,
   saidLineCode,
   saidLinesFit,
   saidWidth,
@@ -168,6 +170,12 @@ describe('editing captions', () => {
   it('changes words, and empty words take a caption out', () => {
     assert.equal(replaceCaptionText(SAID, 1, '  Deux  ')[1]!.text, 'Deux');
     assert.deepEqual(replaceCaptionText(SAID, 0, ' '), [SAID[1]]);
+    const split = replaceCaptionText(SAID, 0, 'First one. Second one.');
+    assert.deepEqual(split.map((line) => line.text), ['First one.', 'Second one.', SAID[1]!.text]);
+    assert.equal(split[0]!.at, SAID[0]!.at);
+    assert.equal(Math.round((split[1]!.at + split[1]!.dur) * 1000) / 1000, Math.round((SAID[0]!.at + SAID[0]!.dur) * 1000) / 1000);
+    assert.equal(captionSplitOff(SAID, split, 0), split[1]);
+    assert.equal(captionSplitOff(SAID, replaceCaptionText(SAID, 1, 'Deux'), 1), null);
   });
 
   it('moves a start within its neighbours', () => {
@@ -179,6 +187,9 @@ describe('editing captions', () => {
 
   it('adds a caption at the playhead where there is room, after one already showing', () => {
     assert.equal(nextCaptionStart(SAID, 1, span), 1.5);
+    const made = insertCaptionLine([], 0, 'One here. Two here.', span)!;
+    assert.deepEqual(made.map((line) => line.text), ['One here.', 'Two here.']);
+    assert.equal(captionAddedOff([], made), made[1]);
     const added = insertCaptionLine(SAID, 1, 'Hi', span)!;
     assert.deepEqual(added[1], { at: 1.5, dur: 0.5, text: 'Hi' });
     assert.equal(insertCaptionLine([{ at: 0, dur: 1.9, text: 'a' }, { at: 2, dur: 1, text: 'b' }], 1, 'c', span), null);

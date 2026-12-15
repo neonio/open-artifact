@@ -7,6 +7,7 @@
  * says what became of the request.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useId, useMemo, useRef, useState, type ReactElement } from 'react';
 import { Check, CircleAlert, FileUp, Hourglass, LoaderCircle, Sparkles, X } from 'lucide-react';
 import { DASHBOARD_FORMS, IMPORT_FILE_ACCEPT } from '@openartifactsai/data-core';
@@ -81,7 +82,7 @@ function FormChoice(): ReactElement {
                 >
                   <FormPicture form={key} className="size-full" />
                 </span>
-                <span className={checked ? 'font-medium text-chrome-fg' : 'text-chrome-muted'}>{label}</span>
+                <span className={checked ? 'font-medium text-chrome-fg' : 'text-chrome-muted'}>{uiText(label)}</span>
               </span>
             </label>
           );
@@ -127,7 +128,7 @@ function ImportButton(): ReactElement {
   );
 }
 
-const KIND_LABELS: Readonly<Record<PickedImport['kind'], string>> = { csv: 'CSV', tsv: 'TSV', json: 'JSON', text: 'Text', workbook: 'Excel' };
+const KIND_LABELS: Readonly<Record<PickedImport['kind'], string>> = { csv: 'CSV', tsv: 'TSV', json: 'JSON', text: uiText('Text'), workbook: 'Excel' };
 
 /** The picked files, each under its name: being imported, imported (its kind), or not imported; each can be removed. */
 function PickedFiles(): ReactElement | null {

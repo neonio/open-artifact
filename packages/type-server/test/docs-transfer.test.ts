@@ -157,6 +157,18 @@ describe('doc import', () => {
     assert.ok(unzip(docx.bytes).has('word/media/image1.png'));
   });
 
+  it('sets a picture set to the middle or the right on its own line there, in the print page and in Word', async () => {
+    const answer = await importDocFile(host, new URLSearchParams({ name: 'centred.md' }), Buffer.from(`![dot](data:image/png;base64,${PNG.toString('base64')})\n`));
+    const tab = answer.tabs[0]!.id;
+    const picture = host.store.doc(tab).blocks.flatMap(block => block.inline ?? []).find(item => 'atom' in item && item.atom === 'media');
+    assert.ok(picture && 'atom' in picture, 'the tab has its picture');
+    picture.attrs = { ...picture.attrs, align: 'center' };
+    const page = (await exportDocFile(host.store, person, { format: 'html', tab })).bytes.toString('utf8');
+    assert.match(page, /<img [^>]*style="[^"]*display:block;margin-inline:auto/);
+    const word = unzip((await exportDocFile(host.store, person, { format: 'docx', tab })).bytes).get('word/document.xml')!.toString('utf8');
+    assert.match(word, /<w:jc w:val="center"\/>[\s\S]*?<w:drawing>/);
+  });
+
   it('reads back a Word file it wrote', async () => {
     const docx = await exportDocFile(DocStore.open(docDirOf(root)), person, { format: 'docx', tab: host.store.tabIds()[0]! });
     const answer = await importDocFile(host, new URLSearchParams({ name: 'notes.docx', tabName: 'From Word' }), docx.bytes);

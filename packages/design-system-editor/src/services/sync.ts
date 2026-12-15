@@ -11,18 +11,24 @@
  *   (`tokens.css`, `manifest.json`, `api/**`, the README's usage block) when
  *   they are out of date. The index records the change (`lastChange`).
  * - Conflicts: a generated file is simply regenerated; the index is merged
- *   key by key; any other file both sides changed raises the conflict bar
- *   and is not written until the viewer chooses.
+ *   key by key, `tokens.json` token by token (a field both sides changed
+ *   keeps theirs), other text files line by line. A file that cannot be
+ *   merged raises the conflict bar and is not written until the viewer
+ *   chooses.
  * - Remote changes: applied in place; a file with unsaved local changes is
  *   handled like a conflict.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { hasMarker, fileRole, generateSystemFiles } from '@openartifactsai/design-system-core';
 import { isArtifactError, type ConflictPath, type PublishBatch } from '@openartifactsai/runtime';
 import { toast } from '@openartifactsai/ui';
 import { dirtyPaths, fromDisk, isDirty, toDisk, useFiles, type AckFile, type FilesState, type ListedFile } from '../state/files.ts';
 import { deriveModel } from '../state/model.ts';
-import { startRecovery } from './recovery.ts';
+import { noteAgentEdit } from './activity.ts';
+import { Revisions } from '../lib/revisions.ts';
+import { lostAccess, useTransfer } from './transfer.ts';
+import { prepareRecovery, startRecovery } from './recovery.ts';
 import { autoMerge } from '../lib/merge.ts';
 import { createFileReader } from '../lib/read-retry.ts';
 import { artifactPath, projectPath, session } from './session.ts';
@@ -35,7 +41,14 @@ const INDEX = 'design-system.json';
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 let saving: Promise<void> | null = null;
-let offlineDelay = 2_000;
+let failures = 0;
+let retryAt = 0;
+let firstEdit = 0;
+const readLatest = createFileReader({ transient: () => false });
+const refresh = new Revisions(syncFile, (state) => {
+  if (state !== useTransfer.getState().refresh) useTransfer.setState({ refresh: state });
+  if (state === 'idle') schedule();
+});
 
 /** Files the page writes itself; agents never do. */
 export function isGenerated(path: string): boolean {
@@ -59,7 +72,17 @@ export function isTextPath(path: string): boolean {
 export async function loadSystem(): Promise<void> {
   const { artifact, canEdit } = session();
   const store = useFiles.getState();
+  // Listen before taking the snapshot. Eager reads and draft comparisons can
+  // take several seconds, and an update in that interval is not replayed.
+  let opening = true;
+  let missed = false;
+  let unsubscribe: (() => void) | undefined;
   try {
+    unsubscribe = artifact.onChange((event) => {
+      if (opening) missed = true;
+      else if (event.resync) void refreshListing();
+      else void applyRemote(event.changes, { author: event.author });
+    });
     const [title, raw] = await Promise.all([artifact.title(), artifact.list()]);
     const listing: Record<string, ListedFile> = {};
     for (const [path, entry] of Object.entries(raw)) {
@@ -76,19 +99,44 @@ export async function loadSystem(): Promise<void> {
         }),
     );
     const mode = editingMode(server[INDEX]);
-    store.load({ title, readOnly: !canEdit || mode !== null, listing, server });
+    store.load({ opening: true, title, readOnly: !canEdit || mode !== null, listing, server });
     useFiles.setState({ readOnlyReason: canEdit ? mode : null });
+    if (missed) {
+      missed = false;
+      await refreshListing();
+    }
     await startRecovery();
+    opening = false;
+    if (missed) await refreshListing();
+    useTransfer.setState({ disconnected: navigator.onLine === false });
+    useFiles.setState({ status: 'ready' });
   } catch (error) {
+    unsubscribe?.();
     store.fail(error instanceof Error ? error.message : String(error));
     return;
   }
-  artifact.onChange((event) => void applyRemote(event.changes));
   useFiles.subscribe((state, previous) => {
     if (state.texts !== previous.texts) schedule();
   });
+  window.addEventListener('offline', () => {
+    useTransfer.setState({ disconnected: true });
+    if (timer) clearTimeout(timer);
+    timer = null;
+    if (!useFiles.getState().readOnly) useFiles.getState().setSave('offline');
+  });
+  window.addEventListener('online', () => void retrySync(true));
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && isDirty(useFiles.getState())) void flush();
+  });
+  // A window switch is temporary. Leaving the page for good must finish a pending field first.
+  const commitField = () => {
+    const field = document.activeElement;
+    if (field instanceof HTMLElement && field.closest('main') && field.matches('input, textarea')) field.blur();
+  };
+  window.addEventListener('beforeunload', commitField, true);
+  window.addEventListener('pagehide', commitField);
   window.addEventListener('beforeunload', (event) => {
-    if (isDirty(useFiles.getState())) {
+    if (isDirty(stashed ?? useFiles.getState())) {
       void flush();
       event.preventDefault();
     }
@@ -112,33 +160,56 @@ function editingMode(indexText: string | undefined): FilesState['readOnlyReason'
 /** Reads a file that was not loaded yet. */
 export async function ensureLoaded(path: string): Promise<void> {
   const state = useFiles.getState();
-  if (path in state.server || state.reading[path] || !(path in state.listing) || !isTextPath(path)) return;
-  state.setReading(path, true);
+  const entry = state.listing[path];
+  if (!entry || path in state.server || state.reading[path] === entry || !isTextPath(path)) return;
+  state.setReading(path, entry);
+  const current = () => useFiles.getState().listing[path] === entry;
   try {
     const { preview } = state;
     const history = session().history;
     const text = preview !== null && history ? await history.read(preview, artifactPath(path)) : await session().artifact.readText(artifactPath(path));
-    // A preview that ended meanwhile: the text is of the wrong version.
-    if (useFiles.getState().preview !== preview) return;
-    const hash = useFiles.getState().listing[path]?.hash;
-    if (hash) useFiles.getState().acknowledge({ [path]: { text, hash } });
+    if (current()) useFiles.getState().acknowledge({ [path]: { text, ...entry } });
   } catch (error) {
-    toast.add({ title: `Could not read ${path}`, description: error instanceof Error ? error.message : String(error), type: 'error' });
+    if (current()) toast.add({ title: uiFormat`Could not read ${path}`, description: error instanceof Error ? error.message : String(error), type: 'error' });
   } finally {
-    useFiles.getState().setReading(path, false);
+    const now = useFiles.getState();
+    if (now.reading[path] === entry) now.setReading(path, null);
   }
 }
 
-/** Schedules a save. */
+/** Raw files can be incomplete while typing. Save on blur or an explicit save,
+ * but keep a recoverable working copy and compare it with other writers now. */
+export function finishEditingFile(path: string): void {
+  if (useTransfer.getState().editingFile !== path) return;
+  useTransfer.setState({ editingFile: null });
+  schedule();
+}
+
+/** Coalesce typing, but do not let continuous input postpone a save indefinitely
+ * or defeat a backoff requested after a failed write. */
 export function schedule(delay = SAVE_DELAY): void {
   const state = useFiles.getState();
-  if (state.readOnly) return;
-  if (isDirty(state)) state.setSave(state.save === 'offline' ? 'offline' : 'dirty');
+  if (state.readOnly || state.status !== 'ready') return;
+  const { disconnected, paused } = useTransfer.getState();
+  if (disconnected || paused || retryAt) state.setSave('offline');
+  else if (isDirty(state)) state.setSave('dirty');
   if (timer) clearTimeout(timer);
-  timer = setTimeout(() => {
-    timer = null;
-    void flush();
-  }, delay);
+  timer = null;
+  if (useTransfer.getState().editingFile !== null) return;
+  if (disconnected || paused || refresh.has(INDEX) || listingRead || useTransfer.getState().missingListing) return;
+  const now = Date.now();
+  if (!firstEdit) firstEdit = now;
+  const due = Math.max(retryAt, Math.min(now + delay, firstEdit + 5000));
+  timer = setTimeout(() => void flush(), Math.max(0, due - now));
+}
+
+/** Resume immediately after reconnecting or a manual retry. */
+export async function retrySync(checkFiles = false): Promise<void> {
+  failures = retryAt = 0;
+  useTransfer.setState({ disconnected: false, paused: false });
+  if (checkFiles || useTransfer.getState().missingListing) await refreshListing();
+  await refresh.retry();
+  await flush();
 }
 
 /** What a save sent, to tell afterwards whether the working copy may follow the server. */
@@ -155,7 +226,7 @@ function collect(): { batch: PublishBatch; sent: Sent } {
     sent[path] = { shown: state.texts[path], disk };
   };
 
-  const changed = dirtyPaths(state).filter((path) => !conflicted.has(path) && !isGenerated(path));
+  const changed = dirtyPaths(state).filter((path) => !conflicted.has(path) && !refresh.has(path) && !isGenerated(path));
   for (const path of changed) {
     const text = state.texts[path];
     put(path, text === null || text === undefined ? null : toDisk(path, text, state.server[path]));
@@ -174,8 +245,9 @@ function collect(): { batch: PublishBatch; sent: Sent } {
     }
   }
 
+  // Never publish output derived from a tentative local version.
+  if (conflicted.size || refresh.pending) return { batch, sent };
   for (const [path, text] of Object.entries(generatedFiles(indexText))) {
-    if (conflicted.has(path)) continue;
     if (text === null ? path in state.listing : text !== state.server[path]) put(path, text);
   }
   return { batch, sent };
@@ -201,20 +273,33 @@ function generatedFiles(indexText: string | undefined): Record<string, string | 
 
 /** Saves now (coalescing with a save already running). */
 export async function flush(): Promise<void> {
-  if (useFiles.getState().readOnly) return;
+  if (timer) clearTimeout(timer);
+  timer = null;
+  firstEdit = 0;
   while (saving) await saving;
-  if (useFiles.getState().readOnly) return;
-  saving = saveBatch().finally(() => { saving = null; });
+  const { disconnected, paused } = useTransfer.getState();
+  if (useFiles.getState().readOnly || useFiles.getState().status !== 'ready' || listingRead || useTransfer.getState().missingListing || disconnected || paused || refresh.has(INDEX)) return;
+  if (Date.now() < retryAt) return schedule();
+  const slow = setTimeout(() => useTransfer.setState({ waiting: true }), 3000);
+  saving = saveBatch().finally(() => {
+    clearTimeout(slow);
+    if (useTransfer.getState().waiting) useTransfer.setState({ waiting: false });
+    saving = null;
+  });
   await saving;
 }
 
 async function saveBatch(): Promise<void> {
   for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
+    if (useFiles.getState().readOnly || refresh.has(INDEX) || useTransfer.getState().disconnected) return;
     const { batch, sent } = collect();
     if (Object.keys(batch).length === 0) break;
     useFiles.getState().setSave('saving');
     try {
       const result = await session().artifact.publish(batch);
+      if (Object.keys(batch).some((path) => batch[path] === null ? result.hashes[path] !== null : !result.hashes[path])) {
+        throw new Error(uiText('The server did not confirm every file.'));
+      }
       const ack: Record<string, AckFile> = {};
       for (const [path, hash] of Object.entries(result.hashes)) {
         const project = projectPath(path);
@@ -225,29 +310,30 @@ async function saveBatch(): Promise<void> {
         ack[project] = disk === null ? { hash: null, adopt, keep: !adopt } : { text: disk, hash: hash ?? '', adopt, keep: !adopt };
       }
       useFiles.getState().acknowledge(ack);
-      offlineDelay = 2_000;
+      failures = retryAt = 0;
       break;
     } catch (error) {
       if (isArtifactError(error, 'conflict') && attempt < MAX_RETRIES) {
         await resolveConflicts(error.paths ?? []);
         continue;
       }
-      if (isArtifactError(error, 'not_writer')) {
-        useFiles.setState({ readOnly: true, save: 'readonly' });
-        toast.add({ title: 'You can no longer edit this design system', description: 'Your changes since the last save were not saved.' });
-        return;
-      }
-      useFiles.getState().setSave('offline');
-      offlineDelay = Math.min(offlineDelay * 2, 30_000);
-      schedule(offlineDelay);
+      if (lostAccess(error)) return;
+      failures++;
+      const delayed = [200, 2000, 5000][failures - 1];
+      const paused = delayed === undefined || isArtifactError(error, 'invalid') || isArtifactError(error, 'not_found');
+      retryAt = Date.now() + (delayed ?? 0);
+      useTransfer.setState({ paused });
+      schedule();
       return;
     }
   }
   const state = useFiles.getState();
-  if (isDirty(state) && dirtyPaths(state).some((path) => !state.conflicts.some((c) => c.path === path))) {
+  if (state.readOnly) return;
+  if (isDirty(state) && dirtyPaths(state).some((path) => !refresh.has(path) && !state.conflicts.some((c) => c.path === path))) {
     schedule();
   } else {
-    state.setSave(isDirty(state) ? 'dirty' : 'saved');
+    failures = retryAt = 0;
+    state.setSave(useTransfer.getState().disconnected ? 'offline' : isDirty(state) ? 'dirty' : 'saved');
   }
 }
 
@@ -258,71 +344,111 @@ async function resolveConflicts(paths: readonly ConflictPath[]): Promise<void> {
   await applyRemote(changes, { force: true });
 }
 
+let listingRead: Promise<void> | undefined;
+let again = false;
+const authors = new Map<string, string | undefined>();
+
+/** Reconcile missed events when the host stream reconnects. A newer push or a
+ * save receipt wins over the listing fetched for the previous connection. */
+function refreshListing(): Promise<void> {
+  if (listingRead) {
+    again = true;
+    return listingRead;
+  }
+  listingRead = (async () => {
+    do {
+      again = false;
+      while (saving) await saving;
+      const before = (stashed ?? useFiles.getState()).listing;
+      try {
+        const files = await session().artifact.list();
+        const now = (stashed ?? useFiles.getState()).listing;
+        const changes: Record<string, string | null> = {};
+        const paths = new Set([...Object.keys(before).map(artifactPath), ...Object.keys(files)]);
+        for (const path of paths) {
+          const key = projectPath(path);
+          if (!key || before[key] !== now[key] || refresh.has(key) || (held && path in held)) continue;
+          const hash = files[path]?.sha256 ?? null;
+          if (hash !== (before[key]?.hash ?? null)) changes[path] = hash;
+        }
+        useTransfer.setState({ missingListing: false });
+        await applyRemote(changes);
+      } catch {
+        useTransfer.setState({ missingListing: true });
+      }
+    } while (again);
+  })().finally(() => {
+    listingRead = undefined;
+    schedule();
+  });
+  return listingRead;
+}
+
 /**
  * Applies changes made elsewhere. `changes` maps artifact paths to their new
  * hash (`null`: deleted). Changes we already have are skipped.
  */
-export async function applyRemote(changes: Record<string, string | null>, options: { force?: boolean } = {}): Promise<void> {
-  const { artifact } = session();
-  // While a version is previewed, changes wait until the preview ends.
-  if (useFiles.getState().preview !== null) {
-    held = { ...(held ?? {}), ...changes };
+export async function applyRemote(changes: Record<string, string | null>, options: { force?: boolean; author?: string | undefined } = {}): Promise<void> {
+  // An echo may arrive before the save receipt. Let the receipt install its hashes
+  // first. A conflict handled by the save itself cannot wait for that save.
+  if (!options.force) while (saving) await saving;
+  const state = useFiles.getState();
+  if (state.preview !== null) {
+    held = { ...held, ...changes };
     return;
   }
-  // The news of our own save can come before the save's answer: the listing has the new hashes only once that answer
-  // is in, so wait for it. Otherwise our own write reads as made elsewhere and replaces an edit made since it went out
-  // (one that undid it back to the text before reads as no change at all). A conflict inside a save comes here with
-  // `force` and must not wait for itself.
-  if (!options.force) while (saving) await saving;
+  const incoming: Record<string, string | null> = {};
   for (const [path, hash] of Object.entries(changes)) {
     const project = projectPath(path);
     if (!project || project.startsWith('_blobs/')) continue;
-    const state = useFiles.getState();
-    if (!options.force && state.listing[project]?.hash === hash) continue;
-    const dirty = dirtyPaths(state).includes(project) && !isGenerated(project);
+    if (!options.force && !refresh.has(project) && state.listing[project]?.hash === hash) continue;
+    incoming[project] = hash;
+    authors.set(project, options.author);
+  }
+  if (Object.keys(incoming).length) await refresh.update(incoming);
+}
 
-    if (hash === null) {
-      if (dirty && state.texts[project] !== null) state.addConflict({ path: project, mine: state.texts[project] ?? null, theirs: null, theirsHash: null });
-      else state.acknowledge({ [project]: { hash: null } });
-      continue;
-    }
-    // Files nobody has opened only need their new hash.
-    const loaded = project in state.server || isEager(project);
-    if (!loaded) {
-      state.acknowledge({ [project]: { hash } });
-      continue;
-    }
-    let text: string;
-    try {
-      text = await artifact.readText(path);
-    } catch {
-      continue;
-    }
-    const now = useFiles.getState();
-    const mine = now.texts[project];
-    if (!dirty || isGenerated(project) || (typeof mine === 'string' && fromDisk(project, text) === mine)) {
-      now.acknowledge({ [project]: { text, hash, adopt: !dirty || isGenerated(project) } });
-      continue;
-    }
-    // Both sides changed it: merge when they changed different parts.
-    if (typeof mine === 'string' && project in now.server) {
-      const merged = autoMerge(project, fromDisk(project, now.server[project]!), mine, fromDisk(project, text));
-      if (merged !== null) {
-        now.acknowledge({ [project]: { text, hash } });
-        useFiles.setState({ texts: { ...useFiles.getState().texts, [project]: merged } });
-        if (project !== INDEX) toast.add({ title: `Merged changes to ${project}`, description: 'Your edits and the ones made elsewhere touched different parts; both are kept.' });
-        continue;
-      }
-    }
-    now.addConflict({ path: project, mine: mine ?? null, theirs: text, theirsHash: hash });
-  }
-  // A changed index may switch the page to read-only ("off" / "code").
+async function syncFile(path: string, hash: string | null, current: () => boolean): Promise<void> {
+  const initial = useFiles.getState();
+  const needsText = isEager(path) || path in initial.server || path in initial.texts || initial.reading[path];
+  const text = hash && needsText ? await readLatest(() => session().artifact.readText(artifactPath(path))) : null;
+  if (!current()) return;
+  // Re-evaluate the local side *after* the read. A viewer may have started typing,
+  // undone an edit or opened another version while the request was in flight.
   const state = useFiles.getState();
-  const mode = editingMode(state.server[INDEX]);
-  if (session().canEdit && mode !== state.readOnlyReason) {
-    useFiles.setState({ readOnly: mode !== null, readOnlyReason: mode, save: mode ? 'readonly' : 'saved' });
+  const author = authors.get(path);
+  authors.delete(path);
+  const mine = state.texts[path] ?? null;
+  const dirty = dirtyPaths(state).includes(path) && !isGenerated(path);
+  const prior = state.conflicts.find((c) => c.path === path);
+  const disk = text === null ? null : fromDisk(path, text);
+  if (!dirty || mine === disk) {
+    state.acknowledge({ [path]: text === null ? { hash, adopt: true } : { text, hash, adopt: true } });
+    if (prior) state.resolveConflict(path);
+  } else {
+    const merged = !prior && mine !== null && disk !== null && path in state.server
+      ? autoMerge(path, fromDisk(path, state.server[path]!), mine, disk) : null;
+    if (merged && text !== null) {
+      state.acknowledge({ [path]: { text, hash, keep: true } });
+      useFiles.setState({ texts: { ...useFiles.getState().texts, [path]: merged.text } });
+      if (path !== INDEX && !merged.theirsKept.length) toast.add({
+        title: uiFormat`Merged changes to ${path}`, description: uiText('Your edits and the ones made elsewhere touched different parts. Both are kept.'),
+      });
+    } else {
+      state.addConflict({ path, mine, theirs: text, theirsHash: hash, ...(prior?.recovered ? { recovered: true } : {}) });
+    }
   }
-  schedule();
+  if (author === 'agent' && !dirty) noteAgentEdit(path, state.server[path], text);
+  if (path === INDEX && session().canEdit && !useTransfer.getState().accessLost) {
+    const mode = editingMode(text ?? undefined);
+    if (mode !== state.readOnlyReason) {
+      if (mode === null) {
+        await prepareRecovery(current);
+        if (!current() || useTransfer.getState().accessLost) return;
+      }
+      useFiles.setState({ readOnly: mode !== null, readOnlyReason: mode, save: mode ? 'readonly' : 'saved' });
+    }
+  }
 }
 
 /* -------------------------------------------------------------------------- */
@@ -339,11 +465,13 @@ let held: Record<string, string | null> | null = null;
  * for the version's (every view reads them as usual). Rejects when the
  * version cannot be read.
  */
-export async function enterPreview(n: number): Promise<void> {
+export async function enterPreview(n: number, current: () => boolean): Promise<void> {
   const history = session().history;
   if (!history) return;
   if (useFiles.getState().preview === null) await flush();
+  if (!current()) return;
   const raw = await history.files(n);
+  if (!current()) return;
   const listing: Record<string, ListedFile> = {};
   for (const [path, entry] of Object.entries(raw)) {
     const project = projectPath(path);
@@ -354,30 +482,32 @@ export async function enterPreview(n: number): Promise<void> {
     Object.keys(listing)
       .filter(isEager)
       .map(async (path) => {
-        try {
-          server[path] = await history.read(n, artifactPath(path));
-        } catch {
-          // A file the version lists but cannot serve shows as not loaded.
-        }
+        server[path] = await history.read(n, artifactPath(path));
       }),
   );
+  // A write or refresh may have started while the history was loading.
+  while (saving) await saving;
+  if (!current()) return;
   const state = useFiles.getState();
   if (state.preview === null) {
+    authors.clear();
+    held = Object.fromEntries(Object.entries(refresh.take()).map(([path, hash]) => [artifactPath(path), hash]));
     stashed = { listing: state.listing, server: state.server, texts: state.texts, readOnly: state.readOnly, save: state.save, undo: state.undo, redo: state.redo, conflicts: state.conflicts };
   }
   const texts: Record<string, string> = {};
   for (const [path, text] of Object.entries(server)) texts[path] = fromDisk(path, text);
-  useFiles.setState({ preview: n, listing, server, texts, readOnly: true, save: 'readonly', undo: [], redo: [], conflicts: [] });
+  useFiles.setState({ preview: n, listing, server, texts, reading: {}, readOnly: true, save: 'readonly', undo: [], redo: [], conflicts: [] });
 }
 
 /** Back to the current files; changes that arrived meanwhile are applied. */
 export async function exitPreview(): Promise<void> {
   if (useFiles.getState().preview === null || !stashed) return;
-  useFiles.setState({ ...stashed, preview: null });
+  useFiles.setState({ ...stashed, reading: {}, preview: null });
   stashed = null;
   const changes = held;
   held = null;
   if (changes) await applyRemote(changes);
+  schedule();
 }
 
 /* -------------------------------------------------------------------------- */
@@ -388,36 +518,36 @@ export async function exitPreview(): Promise<void> {
 export function takeTheirs(path: string): void {
   const state = useFiles.getState();
   const conflict = state.conflicts.find((c) => c.path === path);
-  if (!conflict) return;
+  if (!conflict || refresh.has(path)) return;
   state.acknowledge({ [path]: conflict.theirs === null ? { hash: null, adopt: true } : { text: conflict.theirs, hash: conflict.theirsHash, adopt: true } });
   state.resolveConflict(path);
+  schedule();
 }
 
 /** Keeps ours: the next save overwrites theirs. */
 export function keepMine(path: string): void {
   const state = useFiles.getState();
   const conflict = state.conflicts.find((c) => c.path === path);
-  if (!conflict) return;
-  state.acknowledge({ [path]: conflict.theirs === null ? { hash: null } : { text: conflict.theirs, hash: conflict.theirsHash } });
-  // A deleted file comes back: make sure the working copy is still ours.
-  if (conflict.mine !== null) useFiles.setState({ texts: { ...useFiles.getState().texts, [path]: conflict.mine } });
+  if (!conflict || state.readOnly || refresh.has(path)) return;
+  state.acknowledge({ [path]: conflict.theirs === null ? { hash: null, keep: true } : { text: conflict.theirs, hash: conflict.theirsHash, keep: true } });
   state.resolveConflict(path);
   schedule(0);
 }
 
-/** Saves ours next to theirs (`name (mine).ext`) and takes theirs. */
+/** Keeps the other version at its path and saves ours as `name-mine.ext`, adding a number if needed. */
 export function saveMineAsCopy(path: string): void {
   const state = useFiles.getState();
   const conflict = state.conflicts.find((c) => c.path === path);
-  if (!conflict || conflict.mine === null) return;
+  const mine = state.texts[path];
+  if (!conflict || typeof mine !== 'string' || state.readOnly || refresh.has(path)) return;
   const dot = path.lastIndexOf('.');
   const stem = dot > path.lastIndexOf('/') ? path.slice(0, dot) : path;
   const ext = dot > path.lastIndexOf('/') ? path.slice(dot) : '';
   let copy = `${stem}-mine${ext}`;
   for (let n = 2; copy in state.listing || typeof state.texts[copy] === 'string'; n++) copy = `${stem}-mine-${n}${ext}`;
   takeTheirs(path);
-  useFiles.getState().edit({ [copy]: conflict.mine });
-  toast.add({ title: 'Your version was saved as a copy', description: copy });
+  useFiles.getState().edit({ [copy]: mine });
+  toast.add({ title: uiText('Created a copy of your edits'), description: copy });
 }
 
 /* -------------------------------------------------------------------------- */
@@ -453,7 +583,8 @@ export async function writeFiles(files: { path: string; data: Blob }[]): Promise
     useFiles.getState().acknowledge(ack);
     return true;
   } catch (error) {
-    toast.add({ title: 'Upload failed', description: error instanceof Error ? error.message : String(error) });
+    if (lostAccess(error)) return false;
+    toast.add({ title: uiText('Upload failed'), description: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }
@@ -461,19 +592,20 @@ export async function writeFiles(files: { path: string; data: Blob }[]): Promise
 /** Apply folder moves and their index metadata in one publish, so a failed move leaves the group intact. */
 export async function publishAssetMove(moves: Map<string, string>, index: Record<string, unknown>): Promise<boolean> {
   const state = useFiles.getState();
-  if (state.readOnly || isDirty(state)) return false;
+  if (state.readOnly || state.preview !== null || isDirty(state)) return false;
   const indexText = JSON.stringify(index, null, 2) + '\n';
-  const batch: PublishBatch = { [artifactPath(INDEX)]: { content: indexText, ifMatch: state.listing[INDEX]!.hash } };
+  const batch: PublishBatch = { [artifactPath(INDEX)]: { content: indexText, ifMatch: state.listing[INDEX]?.hash ?? null } };
   try {
     for (const [from, to] of moves) {
-      if (!state.listing[from] || state.listing[to]) throw new Error(`Cannot move ${from} to ${to}.`);
+      if (!state.listing[from] || state.listing[to]) throw new Error(uiFormat`Cannot move ${from} to ${to}.`);
       const bytes = await session().artifact.readBytes(artifactPath(from));
       batch[artifactPath(to)] = { content: toBase64(bytes), encoding: 'base64', ifMatch: null };
       batch[artifactPath(from)] = null;
     }
     const latest = useFiles.getState();
-    if (latest.readOnly || isDirty(latest) || [...moves.keys()].some((from) => latest.listing[from]?.hash !== state.listing[from]?.hash)) {
-      throw new Error('Files changed during the move. Try again after they sync.');
+    if (latest.readOnly || latest.preview !== null || isDirty(latest) || latest.listing[INDEX]?.hash !== state.listing[INDEX]?.hash ||
+        [...moves].some(([from, to]) => latest.listing[to] || latest.listing[from]?.hash !== state.listing[from]?.hash)) {
+      throw new Error(uiText('Files changed during the move. Try again after they sync.'));
     }
     const { hashes } = await session().artifact.publish(batch);
     const ack: Record<string, AckFile> = { [INDEX]: { text: indexText, hash: hashes[artifactPath(INDEX)]! } };
@@ -485,7 +617,8 @@ export async function publishAssetMove(moves: Map<string, string>, index: Record
     useFiles.getState().acknowledge(ack);
     return true;
   } catch (error) {
-    toast.add({ title: 'Could not move the assets', description: error instanceof Error ? error.message : String(error) });
+    if (lostAccess(error)) return false;
+    toast.add({ title: uiText('Could not move the assets'), description: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }
@@ -509,7 +642,8 @@ export async function moveFile(from: string, to: string): Promise<boolean> {
     });
     return true;
   } catch (error) {
-    toast.add({ title: `Could not move ${from}`, description: error instanceof Error ? error.message : String(error) });
+    if (lostAccess(error)) return false;
+    toast.add({ title: uiFormat`Could not move ${from}`, description: error instanceof Error ? error.message : String(error) });
     return false;
   }
 }
@@ -536,7 +670,8 @@ export async function deleteFiles(paths: readonly string[]): Promise<string[]> {
     useFiles.setState({ texts });
     return doomed;
   } catch (error) {
-    toast.add({ title: 'Could not delete', description: error instanceof Error ? error.message : String(error) });
+    if (lostAccess(error)) return [];
+    toast.add({ title: uiText('Could not delete'), description: error instanceof Error ? error.message : String(error) });
     return [];
   }
 }

@@ -88,7 +88,7 @@ export function tweakEntries(props: PropsSpec | null): [string, PropSpec][] {
 export function defaultProps(props: PropsSpec | null): Record<string, unknown> {
   const values: Record<string, unknown> = {};
   for (const [key, entry] of Object.entries(props ?? {})) {
-    if (key === '$preview' || !entry || !('editor' in entry)) continue;
+    if (key === '$preview' || !entry) continue;
     if ('default' in entry) values[key] = entry.default;
   }
   return values;

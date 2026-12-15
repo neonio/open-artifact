@@ -24,8 +24,6 @@ import type {
   StreamedEdit,
   SyncState,
   SyncStateAnswer,
-  TableOfASheet,
-  TableWithColumns,
   TextThatNoCellShows,
   WentAlong,
   XlsxFileAnswer,
@@ -38,15 +36,7 @@ import type {
 import { createOwnRowOrderSession } from '../tables/own-row-order.ts';
 import { createPagedLoader, createTableFileLoader } from './paged-load.ts';
 import { errorKindOf, type ErrorKind } from '../model/refusals.ts';
-import {
-  createCoreUtilities,
-  createWorkbookReader,
-  readTableAtCell,
-  readTablesOfSheetFromCore,
-  readXlsxFile,
-  type CoreRead,
-  type WorkbookReader,
-} from '../engine/core-reads.ts';
+import { createCoreUtilities, createWorkbookReader, readXlsxFile, type CoreRead, type WorkbookReader } from '../engine/core-reads.ts';
 import { rememberLatestCausesOfError, editsOfQueued } from '../engine/cause-of-error-cache.ts';
 import { resolvePlaceArea } from '../agent/changes-by-agent.ts';
 import type { SessionAnswers, SheetsUtilities } from '../engine/wasm-bindings.ts';
@@ -92,16 +82,14 @@ export interface RestOfAct {
   editsThatGoAlong?: Edit[];
   /** The sheet whose columns are widened to show the numbers the edit gives a format. */
   makesRoomForNumbersIn?: SheetId;
+  /** The order the person sees the sheet's rows in, when they sorted them for themselves. */
+  ownRowOrder?: { sheetId: SheetId; rows: IdRun[] } | null;
 }
 
-/** Set when the edits of one act went to the server as more than one. */
-export interface SentAsSeveralEdits {
-  isSentAsSeveralEdits?: true;
-}
 export interface EditRefusedOutcome extends Refused {
   indexOfEditBefore?: number;
 }
-export interface EditQueuedOutcome extends SentAsSeveralEdits {
+export interface EditQueuedOutcome {
   kind: 'editQueued';
   placeChanged: PlaceAreaChanged | null;
   placesChangedBefore?: PlaceAreaChanged[];
@@ -111,7 +99,7 @@ export interface EditQueuedOutcome extends SentAsSeveralEdits {
 }
 /** How the workbook answered an edit the page queued. */
 export type EditOutcome = EditRefusedOutcome | NothingToChangeAnswer | OtherAnswerToAnEdit | EditQueuedOutcome;
-export interface StepReversedOutcome extends SentAsSeveralEdits {
+export interface StepReversedOutcome {
   kind: 'made';
   changed: PlaceAreaChanged | null;
   changedBefore?: PlaceAreaChanged[];
@@ -180,8 +168,6 @@ export interface SyncedWorkbook {
   undoOrRedo(which: 'undo' | 'redo', ofSitting?: OfSitting): UndoOrRedoOutcome;
   queueEditsThatTakeBack(builtOnRevision: number, edits: Iterable<EngineRecordedEdit>): TakeBackOutcome;
   seeRowsInOwnOrder(sheetId: SheetId, rows: readonly IdRun[] | null): void;
-  tableAt(cell: CellId): TableWithColumns | null;
-  tablesOf(sheetId: SheetId): TableOfASheet[] | null;
   xlsxFile(request: Omit<ReadXlsxFileRequest, 'kind'>): XlsxFileAnswer | null;
   onChanged(listener: (isOfCalculation: boolean) => void): () => void;
   saving(): SavingState;
@@ -381,22 +367,18 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
     <A extends unknown[], R>(read: (...args: A) => R) =>
     (...args: A): R | null =>
       isBroken ? null : callCore(() => read(...args));
-  let coreUtilities = createCoreUtilities(core, utilities, host.newIdCode, host.nowMs);
+  let coreUtilities = createCoreUtilities(core, utilities, host.nowMs);
   let workbookReader = createWorkbookReader(
     core,
     utilities,
     {
       dayTypedInLocaleAs: unlessBroken(coreUtilities.dayTypedInLocaleAs),
+      ask: (question) => (isBroken ? null : callCore(() => coreUtilities.ask(question))),
       cellsToCopy: unlessBroken(coreUtilities.cellsToCopy),
       shownInLocaleWithRoomForAll: unlessBroken(coreUtilities.shownInLocaleWithRoomForAll),
       patternReadInLocale: unlessBroken(coreUtilities.patternReadInLocale),
       formulaInLocale: unlessBroken(coreUtilities.formulaInLocale),
       patternsOfLocale: unlessBroken(coreUtilities.patternsOfLocale),
-      dropdownOptionsToOffer: unlessBroken(coreUtilities.dropdownOptionsToOffer),
-      cellsThatADropdownWouldClear: unlessBroken(coreUtilities.cellsThatADropdownWouldClear),
-      cellsOfTheDropdownAt: unlessBroken(coreUtilities.cellsOfTheDropdownAt),
-      defaultValueAndLimitsOf: unlessBroken(coreUtilities.defaultValueAndLimitsOf),
-      whatATableChanges: unlessBroken(coreUtilities.whatATableChanges),
       fitOfColumnReadingsInLocale: unlessBroken(coreUtilities.fitOfColumnReadingsInLocale),
       textsUnderAColumnReadingInLocale: unlessBroken(coreUtilities.textsUnderAColumnReadingInLocale),
       labelsOfADropdownColumn: unlessBroken(coreUtilities.labelsOfADropdownColumn),
@@ -404,22 +386,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       timeZones: unlessBroken(coreUtilities.timeZones),
       timeZoneNamed: unlessBroken(coreUtilities.timeZoneNamed),
       locales: unlessBroken(coreUtilities.locales),
-      formatsGivenAsIf: unlessBroken(coreUtilities.formatsGivenAsIf),
-      conditionalFormatSuggestions: unlessBroken(coreUtilities.conditionalFormatSuggestions),
-      tableAtCell: unlessBroken(coreUtilities.tableAtCell),
-      cellTableAt: unlessBroken(coreUtilities.cellTableAt),
-      cellTables: unlessBroken(coreUtilities.cellTables),
-      cellTableDeclaredAs: unlessBroken(coreUtilities.cellTableDeclaredAs),
-      conditionalFormatsAsAgentIsTold: unlessBroken(coreUtilities.conditionalFormatsAsAgentIsTold),
-      conditionalFormatsInIds: unlessBroken(coreUtilities.conditionalFormatsInIds),
-      conditionalFormatsByAddress: unlessBroken(coreUtilities.conditionalFormatsByAddress),
-      proposedFormulaValue: unlessBroken(coreUtilities.proposedFormulaValue),
-      filteredRows: unlessBroken(coreUtilities.filteredRows),
-      valuesOfFilteredColumn: unlessBroken(coreUtilities.valuesOfFilteredColumn),
-      rowsInSortedOrder: unlessBroken(coreUtilities.rowsInSortedOrder),
-      tablesOfSheet: unlessBroken(coreUtilities.tablesOfSheet),
-      pivotTableAt: unlessBroken(coreUtilities.pivotTableAt),
-      valuesToFilterPivotTableBy: unlessBroken(coreUtilities.valuesToFilterPivotTableBy),
       causeOfError: rememberLatestCausesOfError((cell: CellId, cellNow: string) => {
         if (isBroken) return 'neverToCome';
         if (areFormulasLeft) return 'yetToCome';
@@ -793,6 +759,7 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       editsBefore,
       editsThatGoAlong,
       makesRoomForNumbersIn,
+      ownRowOrder,
     } = restOfAct;
     let unconfirmedBefore = unconfirmedCount;
     let answer = callCore(
@@ -822,6 +789,9 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
           ...(makesRoomForNumbersIn !== undefined && {
             makesRoomForNumbersIn,
           }),
+          ...(ownRowOrder !== undefined && {
+            ownRowOrder,
+          }),
         }),
     );
     if (answer.kind === 'editBeforeRefused')
@@ -836,11 +806,10 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       edit,
       ...restOfAct,
     }).length;
-    let note = sentAsSeveralEditsNote(answer.syncState, unconfirmedBefore, editCount);
     if (
       answer.placeChanged !== null &&
       editCount === 1 &&
-      note.isSentAsSeveralEdits === undefined &&
+      !hasSyncFallenBehind(editCount, answer.syncState, unconfirmedBefore) &&
       EDITS_WITH_AFFECTED_RANGES.has(edit.kind)
     )
       placesOfEditsSent.set(request.opId, answer.placeChanged);
@@ -855,7 +824,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
         editsThatWentAlong: answer.editsThatWentAlong,
       }),
       step: request.opId,
-      ...note,
     };
   }
   /** `ofSitting` reverses a step of one sitting (an interactive's). */
@@ -880,7 +848,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
             sitting: ofSitting.sitting,
             reversal: which === 'undo' ? undoKind : 'redo',
           };
-    let unconfirmedBefore = unconfirmedCount;
     let answer = callCore(() => core.answer(request));
     if (answer.kind === 'nothingToReverse')
       return {
@@ -888,7 +855,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       };
     if (answer.kind === 'refused' || answer.kind === 'stepGivenUp') return answer;
     if (answer.kind !== 'editQueued') throw (stop(), Error(`sheets-core answered ${request.kind} with ${(answer as { kind: string }).kind}`));
-    let note = sentAsSeveralEditsNote(answer.syncState, unconfirmedBefore);
     applySyncState(answer.syncState);
     let { placeChanged, placesChangedBefore, stepReversed } = answer;
     return {
@@ -900,7 +866,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       ...(stepReversed !== undefined && {
         stepReversed,
       }),
-      ...note,
     };
   }
   function queueEditsThatTakeBack(builtOnRevision: number, edits: Iterable<EngineRecordedEdit>): TakeBackOutcome {
@@ -999,11 +964,6 @@ export async function openSyncedWorkbook(host: SyncedWorkbookOptions): Promise<S
       });
       notifyChanged(readPendingChanges(), false);
     },
-    tableAt: unlessBroken((cell: CellId) => {
-      let read = readTableAtCell(core, cell);
-      return read === 'nowhere' ? null : read;
-    }),
-    tablesOf: unlessBroken((sheetId: SheetId) => readTablesOfSheetFromCore(core, sheetId)),
     xlsxFile: unlessBroken((request: Omit<ReadXlsxFileRequest, 'kind'>) => readXlsxFile(core, request)),
     onChanged: syncListenerAdder(changeListeners),
     saving,
@@ -1118,6 +1078,8 @@ export const EDITS_WITH_AFFECTED_RANGES: ReadonlySet<Edit['kind']> = new Set<Edi
   'enterTextWithLooksInCells',
   'addUserToCell',
   'removeUserFromCell',
+  'addOptionToCell',
+  'removeOptionFromCell',
   'pasteTexts',
   'pasteRowsOfTexts',
   'pasteCopiedCells',
@@ -1129,13 +1091,9 @@ export const EDITS_WITH_AFFECTED_RANGES: ReadonlySet<Edit['kind']> = new Set<Edi
   'setBorders',
 ]);
 export const MAX_RANGES_IN_SYNC_NOTICE = 3;
-export const sentAsSeveralEditsNote = (
+/** The sync state took in more edits than were sent since `unconfirmedBefore`: others' went along. */
+export const hasSyncFallenBehind = (
+  editCount: number,
   { unconfirmedCount, confirmedOpIds, droppedOpIds }: Pick<SyncState, 'unconfirmedCount' | 'confirmedOpIds' | 'droppedOpIds'>,
   unconfirmedBefore: number,
-  editCount = 1,
-): SentAsSeveralEdits =>
-  unconfirmedCount + confirmedOpIds.length + droppedOpIds.length - unconfirmedBefore > editCount
-    ? {
-        isSentAsSeveralEdits: true,
-      }
-    : {};
+): boolean => unconfirmedCount + confirmedOpIds.length + droppedOpIds.length - unconfirmedBefore > editCount;

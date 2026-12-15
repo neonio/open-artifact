@@ -210,7 +210,9 @@ export function DetailsEditor({ only, rights, onClose, onDone }: { only: ShareDe
   const boot = useBoot();
   const current = useTitle();
   const { thumbnail, thumbnailPicked: picked } = useThumbnail();
-  const [title, setTitle] = useState(current);
+  // Follow a rename in another window until this person starts typing. A thumbnail alone leaves the title alone.
+  const [draft, setTitle] = useState<string>();
+  const title = draft ?? current;
   const [staged, setStaged] = useState<Staged | undefined>();
   const [busy, setBusy] = useState<'view' | 'file' | undefined>();
   const [saving, setSaving] = useState(false);
@@ -298,7 +300,7 @@ export function DetailsEditor({ only, rights, onClose, onDone }: { only: ShareDe
   }, [showsThumbnail]);
 
   const save = async (): Promise<void> => {
-    const words = showsTitle && title.trim() !== current.trim() ? title.trim() : undefined;
+    const words = showsTitle ? draft?.trim() : undefined;
     let picture = staged?.picture;
     if (staged?.source && staged.focus && !sameFocus(staged.focus, CENTER)) {
       setSaving(true);

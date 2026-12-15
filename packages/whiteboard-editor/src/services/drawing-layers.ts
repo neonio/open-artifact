@@ -53,7 +53,7 @@ import {
   drawingSlop,
   isLayeredStyle,
   layerEditWait,
-  layerHiddenMessage,
+  layerHiddenEndedMessage,
   layerMovedMessage,
   layerSelectedMessage,
   layerShownMessage,
@@ -89,7 +89,7 @@ function overlaps(a: LayerBox, b: LayerBox): boolean {
 }
 
 function readLayeredDrawing(element: ImageElement): LayeredDrawing | undefined {
-  if (!isLayeredStyle(imageDrawingLook(element))) return undefined;
+  if (element.sketch !== undefined || !isLayeredStyle(imageDrawingLook(element))) return undefined;
   const svg = decodeSvgDataUrl(element.src, true);
   const layers = svg === undefined ? undefined : drawingLayersOf(svg);
   const shapes = svg === undefined || layers === undefined ? undefined : drawingLayerShapesOf(svg);
@@ -168,6 +168,8 @@ export function usePickedLayer(): PickedDrawingLayer | undefined {
 let endedByPress: { id: ElementId; at: number } = { id: '', at: Number.NEGATIVE_INFINITY };
 /** A layer was just hidden: the next Delete only says the whole drawing is selected. */
 let justHid = false;
+/** What that Delete says. */
+let hidEnded: string = LAYER_MESSAGES.ended;
 
 function now(): number {
   return typeof performance === 'undefined' ? Date.now() : performance.now();
@@ -199,6 +201,12 @@ function topLayerAt(drawing: LayeredDrawing, point: Point, slop: number): Drawin
 function enterable(element: BoardElement | undefined): LayeredDrawing | undefined {
   if (element === undefined || !canEditBoard() || isElementLocked(element) || isAway(useTool.getState())) return undefined;
   return layeredDrawing(element);
+}
+
+/** Whether Enter on `element` would pick one of its layers (its key hint says so). */
+export function picksLayers(element: BoardElement | undefined): boolean {
+  const drawing = useSelection.getState().layer === null ? enterable(element) : undefined;
+  return drawing !== undefined && drawing.element.href === undefined;
 }
 
 /**
@@ -260,13 +268,21 @@ function selectedDrawing(): BoardElement | undefined {
   return ids.length === 1 ? useBoard.getState().byId.get(ids[0]!) : undefined;
 }
 
+/** A press on a drawing while one of its layers is picked. */
+export interface LayerPress {
+  /** Before a drag: picks the top layer there unless the picked one is there too (then that one is dragged). */
+  choose(): void;
+  /** A press that did not move: picks the top layer there. */
+  tap(): void;
+}
+
 /**
  * A press while a layer is picked (no modifiers, primary button). On the
- * drawing it picks the layer there and takes the press; with no layer
- * there, or elsewhere, picking ends and the press goes on as usual.
- * `true` when it took the press.
+ * drawing it takes the press, to drag a layer or pick another; with no
+ * layer there, or elsewhere, picking ends and the press goes on as usual
+ * (`false`).
  */
-export function pressWhilePicked(hit: BoardElement | undefined, point: Point, pointerType: string): boolean {
+export function pressWhilePicked(hit: BoardElement | undefined, point: Point, pointerType: string): LayerPress | false {
   const picked = pickedDrawingLayer();
   if (picked === undefined) return false;
   const drawing = picked.drawing;
@@ -278,8 +294,15 @@ export function pressWhilePicked(hit: BoardElement | undefined, point: Point, po
     leaveLayer();
     return false;
   }
-  if (top.n !== picked.layer.n) pick(drawing, top);
-  return true;
+  const pickedThere = under.some((layer) => layer.n === picked.layer.n);
+  return {
+    choose: () => {
+      if (!pickedThere) pick(drawing, top);
+    },
+    tap: () => {
+      if (top.n !== picked.layer.n) pick(drawing, top);
+    },
+  };
 }
 
 /** A right-click while a layer is picked picks the layer under it, or ends picking. */
@@ -316,10 +339,36 @@ export function setLayerHistory(next: LayerHistory | null): void {
 let wroteAt: number | undefined;
 let lastRefusal: { why: string; at: number } = { why: '', at: Number.NEGATIVE_INFINITY };
 
-function refuseLayer(why: LayerRefusal): false {
+function refuseLayer(why: LayerRefusal, message: string = LAYER_MESSAGES.refused[why]): false {
   if (lastRefusal.why === why && now() - lastRefusal.at < LAYER_REFUSAL_GAP_MS) return false;
   lastRefusal = { why, at: now() };
-  return refuse(LAYER_MESSAGES.refused[why]);
+  return refuse(message);
+}
+
+/** Says why a layer edit was refused (`message` in place of the usual one), at most once in a while. */
+export function refuseLayerEdit(why: LayerRefusal, message?: string): false {
+  return refuseLayer(why, message);
+}
+
+/** Ends earlier open steps before a layer edit of a screen writes. */
+export function beginLayerStep(): void {
+  layerHistory?.begin();
+}
+
+/** Records the undo step of a layer edit of a screen. */
+export function seedLayerStep(step: HistoryStep): void {
+  layerHistory?.seed(step);
+}
+
+/** Notes that a layer edit was just written (so a later one waits for it to be saved). */
+export function noteLayerWrite(): void {
+  wroteAt = now();
+}
+
+/** A layer of a screen was just hidden: the next Delete only says `ended` (the whole screen is selected). */
+export function noteLayerHidden(ended: string): void {
+  justHid = true;
+  hidEnded = ended;
 }
 
 function waitNow(): 'offline' | 'unsaved' | undefined {
@@ -349,7 +398,7 @@ function writeDrawing(id: ElementId, change: (svg: string) => string | LayerEdit
 }
 
 /** A layer edit may run now; says why not when it can't. */
-function layerEditAllowed(): boolean {
+export function layerEditAllowed(): boolean {
   const wait = waitNow();
   if (wait !== undefined) refuseLayer(wait);
   return wait === undefined;
@@ -366,6 +415,17 @@ function editDrawing(id: ElementId, label: string, edit: DrawingLayerEdit): stri
   const next = writeDrawing(id, (svg) => edit.apply(svg));
   if (next === false) return false;
   if (isLayerEditRefusal(next)) return refuseLayer(next);
+  seedDrawingEdit(id, label, edit);
+  return next;
+}
+
+/** Writes `change` of the drawing `id`'s SVG with no step of its own (a hand move in progress): the new SVG, `false` when unchanged, or why not. */
+export function writeLayeredDrawing(id: ElementId, change: (svg: string) => string | LayerEditRefusal): string | LayerEditRefusal | false {
+  return writeDrawing(id, change);
+}
+
+/** Records the undo step of a layer edit already written to the drawing `id`. */
+export function seedDrawingEdit(id: ElementId, label: string, edit: DrawingLayerEdit): void {
   const replay = (change: (svg: string) => string | LayerEditRefusal) => (): void => {
     const done = writeDrawing(id, change);
     if (done !== false && isLayerEditRefusal(done)) refuseLayer(done);
@@ -377,7 +437,6 @@ function editDrawing(id: ElementId, label: string, edit: DrawingLayerEdit): stri
     canDo: layerEditAllowed,
     canUndo: layerEditAllowed,
   });
-  return next;
 }
 
 /** Why each layer action cannot run on the picked layer now. */
@@ -409,7 +468,8 @@ export function runLayerAction(action: LayerAction): boolean {
     if (editDrawing(id, LAYER_EDIT_LABELS.hide, layerVisibilityEdit(layer, true)) === false) return false;
     useSelection.getState().pickLayer(null);
     justHid = true;
-    announce(layerHiddenMessage(layer.name));
+    hidEnded = LAYER_MESSAGES.ended;
+    announce(layerHiddenEndedMessage(layer.name, LAYER_MESSAGES.ended));
     // The hide button goes away with the pick: the keyboard goes back to the drawing.
     if (fromBar) focusBoardHome();
     return true;
@@ -465,7 +525,7 @@ export function deleteAfterHide(key: string, repeat: boolean): boolean {
   if (!justHid) return false;
   if (!repeat) {
     justHid = false;
-    announce(LAYER_MESSAGES.ended);
+    announce(hidEnded);
   }
   return true;
 }
@@ -484,6 +544,9 @@ export function startDrawingLayers(): () => void {
   const check = (): void => {
     const { layer, ids } = useSelection.getState();
     if (layer === null || isAway(useTool.getState()) || pickedDrawingLayer() !== undefined) return;
+    // A screen sketch's parts keep their own pick.
+    const element = useBoard.getState().byId.get(layer.el);
+    if (element?.type === 'image' && element.sketch !== undefined) return;
     useSelection.getState().pickLayer(null);
     if (ids.length === 1 && ids[0] === layer.el) announce(LAYER_MESSAGES.ended);
   };

@@ -54,7 +54,7 @@ describe('stepping an export down to fit the download limit', () => {
     const notes = new ExportNotes();
     notes.add('hidden', 2);
     notes.add('picturesReduced');
-    assert.deepEqual(notes.list(), ['Pictures were made smaller so the file fits the 200 MB download limit.', 'Hidden slides were left out (slide 2).']);
+    assert.deepEqual(notes.list(), ['Pictures were made smaller so the file fits the 200 MB download limit.', '1 skipped slide was left out of this file.']);
   });
 });
 

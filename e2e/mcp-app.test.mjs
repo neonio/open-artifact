@@ -196,6 +196,15 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
     return (await page.evaluateAll(`${IN_VIEW} ? document.getElementById('meta').textContent : undefined`)).find(v => v !== undefined);
   }
 
+  /** The Shell bar of artifact `id`: its home button, and whether it has a close button. */
+  async function shellBar(page, id) {
+    const expression = `${inShell(id)} && document.querySelector('header') ? { home: !!document.querySelector('header [data-shell-home]'), close: [...document.querySelectorAll('header button')].some(b => ['Close', '关闭'].includes(b.getAttribute('aria-label'))) } : undefined`;
+    return (await page.evaluateAll(expression)).find(v => v !== undefined) ?? null;
+  }
+
+  /** A row of the Shell's open menu, in either language. */
+  const menuRow = (...labels) => `[...document.querySelectorAll('[role=menuitem]')].find(i => ${JSON.stringify(labels)}.includes(i.textContent.trim()))`;
+
   before(async () => {
     const tmp = tmpDir('mcp-app');
     const type = path.join(tmp, 'types', 'linked');
@@ -364,7 +373,8 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
   it('shows the library page from a sidebar, opens an artifact in the view, goes back, and makes one from a type tile', { ...T, skip: LIBRARY_BUILT ? false : 'the library page is not built (npm run build)' }, async () => {
     assert.equal(ctx.library.view_url, `${ctx.daemon.origin}/_open-artifacts/home/library/`);
     await permit('granted');
-    const page = await openHost('ok', IN_LIBRARY, [], '', 'library');
+    // The title menu asks for the sharing state as it opens; a user type with no server of its own has none (409).
+    const page = await openHost('ok', IN_LIBRARY, [/HTTP 409: \S+artifact\.share\?/], '', 'library');
     try {
       let bar = await viewBar(page);
       assert.equal(bar.bar, false, 'the view draws its bar over the library');
@@ -377,15 +387,30 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
       await sleep(HELLO_MS + 500);
       assert.equal((await viewState(page)).notice, false, 'the view says the library did not show');
 
-      // A card opens its artifact in the view, under the bar, with a way back.
+      // A card opens its artifact in the view with no bar of the view's own: the Shell's bar starts with a home button
+      // in place of its close button, and its title menu opens the page in the browser through the host.
+      const [first] = ctx.ids;
       await page.evaluateAll(`${IN_LIBRARY} ? (document.querySelector('.oa-card[data-type=linked]').click(), true) : undefined`);
       assert.ok(await page.waitFor(IN_PAGE, 20000), `the artifact did not show in the view: ${page.problems.join('; ')}`);
+      assert.ok(await page.waitFor(`${inShell(first)} && !!document.querySelector('header [data-shell-home]')`, 10000), `the Shell drew no home button: ${JSON.stringify(await shellBar(page, first))}`);
+      assert.deepEqual(await shellBar(page, first), { home: true, close: false });
+      // Past the wait for the Shell's answer: the view's bar stays away.
+      await sleep(HELLO_MS + 500);
       bar = await viewBar(page);
-      assert.deepEqual([bar.bar, bar.title, bar.back], [true, 'Shown in the chat', true]);
+      assert.deepEqual([bar.bar, bar.title], [false, 'Shown in the chat'], 'the view draws its bar over the Shell');
       await assertFrameFills(page, 'an artifact opened from the library');
+      assert.equal((await viewState(page)).notice, false, 'the view says the page did not show');
 
-      await page.evaluateAll(`${IN_VIEW} ? (document.getElementById('back').click(), true) : undefined`);
-      assert.ok(await page.waitFor(IN_LIBRARY, 20000), 'Library did not go back to the library page');
+      await page.evaluateAll(`${inShell(first)} ? (document.querySelector('header button[aria-haspopup=menu]').click(), true) : undefined`);
+      assert.ok(await page.waitFor(`${inShell(first)} && !!${menuRow('Open in browser', '在浏览器中打开')}`, 5000), 'the title menu offers no Open in browser');
+      assert.equal((await page.evaluateAll(`${inShell(first)} ? !!${menuRow('Open in new tab', '在新标签页打开')} : undefined`)).includes(true), false, 'Open in new tab, which this view cannot open, is still offered');
+      await page.evaluateAll(`${inShell(first)} ? (${menuRow('Open in browser', '在浏览器中打开')}.click(), true) : undefined`);
+      assert.ok(await page.waitFor('window.opened.length === 1', 5000), 'Open in browser did not ask the host to open the page');
+      assert.deepEqual(await page.evaluate('window.opened'), [`${ctx.daemon.origin}/a/${first}`]);
+
+      // The home button goes back to the library.
+      await page.evaluateAll(`${inShell(first)} ? (document.querySelector('header [data-shell-home]').click(), true) : undefined`);
+      assert.ok(await page.waitFor(IN_LIBRARY, 20000), 'the home button did not go back to the library page');
       bar = await viewBar(page);
       assert.deepEqual([bar.bar, bar.back], [false, false]);
 
@@ -396,6 +421,7 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
       assert.equal(ctx.daemon.store.list().length, before + 1);
       bar = await viewBar(page);
       assert.match(bar.title, /^(Untitled|未命名)/);
+      assert.equal(bar.bar, false, 'the view draws its bar over the new artifact');
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();
@@ -436,15 +462,25 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
     }
   });
 
-  it('shows the bar for an artifact the library page opened in the frame, and hides it when the Shell closes back', { ...T, skip: LIBRARY_BUILT ? false : 'the library page is not built (npm run build)' }, async () => {
+  it('shows the bar for an artifact when the Shell takes no host (another app declared its hosts), and hides it when the Shell closes back', { ...T, skip: LIBRARY_BUILT ? false : 'the library page is not built (npm run build)' }, async () => {
     await permit('granted');
+    // Another app's adapter declared the origins it embeds the Shell from: the library page and the Shell take no
+    // host_hello from the view.
+    const { createHarness } = await import('../packages/harness-kit/src/index.ts');
+    const other = await createHarness({ harness: 'other-app', agentName: 'Other', home: process.env.OPEN_ARTIFACTS_HOME, autoStart: false, embed: { origins: ['https://other-app.example'], mode: 'frame' }, open: () => false });
     const page = await openHost('ok', IN_LIBRARY, [], '', 'library');
     try {
-      // As when the page took no host_hello (another app's adapter declared its hosts): a card navigates the frame.
+      const hosts = async () => (await (await fetch(`${ctx.daemon.origin}/api/open-artifacts.embed`)).json()).hosts;
+      for (let i = 0; i < 50 && (await hosts()).length === 0; i++) await sleep(100);
+      assert.deepEqual(await hosts(), ['https://other-app.example']);
+      // A card navigates the frame itself, as here.
       const [first] = ctx.ids;
       await page.evaluateAll(`${IN_LIBRARY} ? (location.href = '/a/${first}', true) : undefined`);
       assert.ok(await page.waitFor(IN_PAGE, 20000), 'the artifact did not show');
-      assert.ok(await page.waitFor(`${IN_VIEW} && !document.body.classList.contains('library')`, 5000), 'the view kept the library without its bar');
+      assert.ok(await page.waitFor(`${IN_VIEW} && !document.body.classList.contains('library')`, 5000), 'the view kept the library');
+      // The Shell keeps its close button and draws no home button; after the wait, the view's bar comes back.
+      assert.ok(await page.waitFor(`${IN_VIEW} && !document.body.classList.contains('bare')`, HELLO_MS + 3000), 'the view never drew its bar back');
+      assert.deepEqual(await shellBar(page, first), { home: false, close: true });
       let bar = await viewBar(page);
       assert.deepEqual([bar.bar, bar.title, bar.back], [true, 'Shown in the chat', true]);
 
@@ -456,6 +492,7 @@ describe('the MCP App view in a host on a public address', { skip: skip() }, () 
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();
+      other.close();
     }
   });
 });

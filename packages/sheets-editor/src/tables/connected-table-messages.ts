@@ -2,6 +2,7 @@ import { translateMessage, localeForSheetFormatting } from '../i18n/messages.ts'
 import type { MessagePart } from '../i18n/messages.ts';
 import type { ConnectedTableRefusalWhy } from './connected-table-host.ts';
 import type { ConnectedTableStands } from './connected-table-view.ts';
+import type { LinesOutOfSight } from '../state/initial-state.ts';
 export const AGGREGATE_FUNCTION_PLACEHOLDER = '\u0000';
 export const AGGREGATE_COLUMN_PLACEHOLDER = '\u0001';
 export function connectedTableRefusalWords(why: ConnectedTableRefusalWhy, connector: string): string {
@@ -161,6 +162,16 @@ export function connectedTableStandsWords(stands: ConnectedTableStands, connecto
         defaultMessage: 'Refreshing…',
         id: 'c3HcwiUelR',
       });
+    case 'waiting':
+      return translateMessage(
+        {
+          defaultMessage: 'Waiting for “{table}” to load…',
+          id: 'PubEx6OzxK',
+        },
+        {
+          table: stands.table,
+        },
+      );
     case 'loadingRows':
       return translateMessage({
         defaultMessage: 'Loading rows…',
@@ -308,6 +319,11 @@ export const connectedTableMessages = {
       defaultMessage: 'Connected table',
       id: '9jDTU23P1Z',
     }),
+  connectData: () =>
+    translateMessage({
+      defaultMessage: 'Connect data',
+      id: '2tkikcIYaW',
+    }),
   loadData: () =>
     translateMessage({
       defaultMessage: 'Load data',
@@ -423,27 +439,38 @@ export const connectedTableMessages = {
   connector: () =>
     translateMessage({
       defaultMessage: 'Connector',
-      id: 'pcALYpdmq4',
+      id: 'asEYlDM9vM',
     }),
   tool: () =>
     translateMessage({
       defaultMessage: 'Tool',
-      id: 'DMWUXFG93w',
+      id: 'IQAdQYL2dN',
     }),
   toolThatFollowsUp: () =>
     translateMessage({
       defaultMessage: 'Then',
       id: 'EGgnZRgcrR',
     }),
+  query: () =>
+    translateMessage({
+      defaultMessage: 'Query',
+      id: 'L+UCEKt38g',
+    }),
   transform: () =>
     translateMessage({
       defaultMessage: 'Transform',
-      id: 'ORq7Phh933',
+      id: '3N6gFWz+53',
     }),
   runWithYourAccess: () =>
     translateMessage({
       defaultMessage: 'Run with your access?',
       id: 'u1cI4e3oin',
+    }),
+  agentAsksToRefresh: () =>
+    translateMessage({
+      defaultMessage:
+        'Agent asks to refresh a connected table with your access. Nothing runs until you answer in the Sheet.',
+      id: 'BIS/Dmdohc',
     }),
   whoSees: () =>
     translateMessage({
@@ -459,6 +486,11 @@ export const connectedTableMessages = {
     translateMessage({
       defaultMessage: 'The first time you use a tool in this Sheet, it may run twice.',
       id: 'aHbEFuIzSU',
+    }),
+  mayRunManyTimes: () =>
+    translateMessage({
+      defaultMessage: 'This request may run a tool many times.',
+      id: 'XzNCQZDGCa',
     }),
   run: () =>
     translateMessage({
@@ -534,3 +566,26 @@ export const emptyConnectedTableMessages = {
       id: 'p2KiYMa93v',
     }),
 };
+
+export let agentNamedColumnLabel = (name: string): string =>
+  translateMessage(
+    {
+      defaultMessage: 'Agent named the column “{name}”',
+      id: 'IcW+hEqwMU',
+    },
+    {
+      name,
+    },
+  );
+
+export let csvIncludesHiddenWords = (lines: LinesOutOfSight): string =>
+  translateMessage(
+    {
+      defaultMessage:
+        '{lines, select, rows {The CSV includes the rows that are hidden or filtered out.} columns {The CSV includes the hidden columns.} other {The CSV includes the rows and columns that are hidden or filtered out.}}',
+      id: 'aA/u8TXT5s',
+    },
+    {
+      lines,
+    },
+  );

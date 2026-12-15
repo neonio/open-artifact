@@ -83,6 +83,11 @@ export const BAND_DRUMS = [
 ] as const;
 export type BandDrumName = (typeof BAND_DRUMS)[number];
 
+/** Short sounds for interactions, tuned as a set for the current score. */
+export const INTERFACE_SOUNDS = ['typing', 'toggle', 'swipe', 'page', 'notify', 'success', 'error'] as const;
+const interfaceSounds = new Set<string>(INTERFACE_SOUNDS);
+export const isInterfaceSound = (name: string): boolean => interfaceSounds.has(name.trim().toLowerCase());
+
 /** Effects: transitions, foley, nature, cartoon sounds. */
 export const BAND_EFFECTS = [
   'portal',
@@ -125,6 +130,7 @@ export const BAND_EFFECTS = [
   'buzz',
   'whistle',
   'foghorn',
+  ...INTERFACE_SOUNDS,
 ] as const;
 export type BandEffectName = (typeof BAND_EFFECTS)[number];
 

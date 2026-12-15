@@ -1,0 +1,1 @@
+{"kind":"css","text":"#stage {\n  --ground:#F9E2BD; --main:#B83227; --accent:#EF8C38; --second:#213F44;\n  --third:#8BAE96; --paper:#FFEFCD; --display: Georgia, serif; --heavy:700;\n}\n.park { position:absolute; inset:0; width:100%; height:100% }"}

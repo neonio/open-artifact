@@ -1,8 +1,9 @@
 /**
- * A table's chrome on the board: a resize edge on the right of each column
- * and buttons that add a row (below) or a column (on the right). They show
- * while the table can be changed and is the one thing selected or being
- * edited, and keep their screen size at any zoom (`--wb-ts` is 1 / zoom).
+ * A table's chrome on the board: a resize edge on the right of each column,
+ * row and column handles ({@link TableLineHandles}) and buttons that add a
+ * row (below) or a column (on the right). They show while the table can be
+ * changed and is the one thing selected or being edited, and keep their
+ * screen size at any zoom (`--wb-ts` is 1 / zoom).
  */
 
 import { useRef, type CSSProperties, type PointerEvent } from 'react';
@@ -10,13 +11,13 @@ import { Plus } from 'lucide-react';
 import { IconButton } from '@openartifactsai/ui';
 import { columnWidth, exceedsTableCellLimit, isElementLocked, tableColumnIds, tableRowIds, type ElementId, type TableElement } from '@openartifactsai/whiteboard-core';
 import { TABLE_MESSAGES, canEditBoard } from '../services/actions.ts';
+import { TABLE_PLUS } from '../lib/table-lines.ts';
 import { TABLE_ADD_LABELS, addTableLine, flushTableCell, tableEditor } from '../services/table-edits.ts';
 import { useCamera } from '../state/camera.ts';
 import { useSelection } from '../state/selection.ts';
 import { useTool } from '../state/tool.ts';
-
-/** Gap between the table and its add buttons, screen pixels. */
-export const TABLE_ADD_BUTTON_GAP = 20;
+import { useCoarsePointer } from '../ui/hooks.ts';
+import { TableLineHandles } from './TableLineHandles.tsx';
 
 /**
  * The scale of the table's controls (1 / zoom), or `undefined` when they
@@ -49,6 +50,8 @@ export function TableControls({ element, scale }: { element: TableElement; scale
   const rows = tableRowIds(element);
   const cols = tableColumnIds(element);
   const drag = useRef<ColumnDrag | undefined>(undefined);
+  const layer = useRef<HTMLDivElement>(null);
+  const coarse = useCoarsePointer();
 
   const edges: number[] = [];
   let right = 0;
@@ -93,9 +96,10 @@ export function TableControls({ element, scale }: { element: TableElement; scale
 
   return (
     <div
+      ref={layer}
       className="wb-table-controls"
       data-wb-chrome=""
-      style={{ '--wb-ts': String(scale), '--wb-table-gap': `${TABLE_ADD_BUTTON_GAP}px` } as CSSProperties}
+      style={{ '--wb-ts': String(scale), '--wb-table-gap': `${coarse ? TABLE_PLUS.far : TABLE_PLUS.pastCorner}px`, '--wb-table-plus': `${coarse ? TABLE_PLUS.coarse : TABLE_PLUS.fine}px` } as CSSProperties}
       onPointerDown={stop}
       onMouseDown={(event) => event.preventDefault()}
       onDoubleClick={stop}
@@ -109,6 +113,7 @@ export function TableControls({ element, scale }: { element: TableElement; scale
           {...edgeHandlers(col)}
         />
       ))}
+      <TableLineHandles element={element} scale={scale} controls={layer} />
       <IconButton
         size="sm"
         className="wb-table-add wb-table-add-col"

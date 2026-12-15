@@ -1,4 +1,4 @@
-import { filmSeconds } from '@openartifactsai/motion-core';
+import { MAX_CLIP_CAPTIONS, clearOfSpans, playSeconds, type PlayedLaidLine } from '@openartifactsai/motion-core';
 import type { NarrationReport } from '../protocol.ts';
 import { captionLayer } from './captions.ts';
 import type { CaptionLine } from './captions.ts';
@@ -6,27 +6,45 @@ import { clipCaptions } from './clips.ts';
 import { film } from './film.ts';
 import type { Cut } from './film.ts';
 import { fontFamilies } from './fonts.ts';
-import type { SceneClock } from './recut.ts';
+import { playedSpan, type SceneClock } from './recut.ts';
 
 const fields = (value: unknown): Record<string, unknown> | null =>
   value !== null && typeof value === 'object' ? (value as Record<string, unknown>) : null;
 
+/** What was laid by hand that says something: laid videos' and heard takes' lines on played time, and where the agent's lines go unshown. */
+export interface LaidCaptions {
+  lines: readonly PlayedLaidLine[];
+  hushed: ReadonlyArray<{ at: number; dur: number }>;
+}
+
 /**
- * Lays the clips' captions (kit.video's `captions`) on the film's caption layer with the narration's, one layer, so a
- * clip's words show in the player and in every export. The narration's `captions: false` turns them off too, and its
- * `{ style }` styles them alike. Their times move with the picture, as the clip does.
+ * Puts every line said on the film's one caption layer, so they show in the player and in every export: what the clips
+ * say (kit.video's `captions`) and the laid videos, then the narration's (it is heard over a clip, which dips under it),
+ * then the takes' (recorded over both). The narration's `captions: false` leaves out only its own lines; its
+ * `{ style }` styles them all. A clip's lines move with the picture, as the clip does.
  */
-export function addClipCaptions(cut: Cut, narration: NarrationReport | null, clock: SceneClock): void {
-  const said = clipCaptions(cut.duration);
-  if (said.length === 0) return;
-  const settings = fields(cut.narration)?.['captions'];
-  if (settings === false) return;
-  const style = fields(settings)?.['style'];
-  const lines: CaptionLine[] = said.map((line) => {
-    const at = clock.back(line.at);
-    return { at, dur: Math.max(0, clock.back(filmSeconds(line.at + line.dur)) - at), text: line.text, ...(line.lang !== undefined ? { lang: line.lang } : {}) };
-  });
+export function addClipCaptions(
+  cut: Cut,
+  narration: NarrationReport | null,
+  clock: SceneClock,
+  laid: LaidCaptions = { lines: [], hushed: [] },
+): void {
+  const clips: CaptionLine[] = clipCaptions(cut.duration)
+    .filter((line) => !clock.hides(line.at))
+    .map((line) => {
+      const at = clock.back(line.at);
+      return { at, dur: playedSpan(clock, line.at, line.dur), text: line.text, ...(line.lang !== undefined ? { lang: line.lang } : {}) };
+    });
+  if (clips.length === 0 && laid.lines.length === 0 && laid.hushed.length === 0) return;
+  const placed = laid.lines.map((line) => ({ ...line, at: playSeconds(line.at) }));
+  const said: Array<CaptionLine & { take?: true }> = [...clips, ...placed].sort((a, b) => a.at - b.at).slice(0, MAX_CLIP_CAPTIONS);
   // The narration's lines are on the layer only where it made one.
-  const spoken = film.captions !== null && narration !== null ? narration.lines : [];
-  film.captions = captionLayer([...spoken, ...lines], typeof style === 'string' ? style : undefined, Math.min(cut.width, cut.height), fontFamilies.sans);
+  const spoken = film.captions !== null && narration !== null ? clearOfSpans(narration.lines, laid.hushed) : [];
+  const shown = [...said.filter((line) => line.take !== true), ...spoken, ...said.filter((line) => line.take === true)];
+  if (shown.length === 0) {
+    film.captions = null;
+    return;
+  }
+  const style = fields(fields(cut.narration)?.['captions'])?.['style'];
+  film.captions = captionLayer(shown, typeof style === 'string' ? style : undefined, Math.min(cut.width, cut.height), fontFamilies.sans);
 }

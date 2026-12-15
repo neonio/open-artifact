@@ -67,13 +67,17 @@ function typeAbout(t: Translate, id: string, description?: string): string {
 function Preview({ artifact }: { artifact: PageArtifact }) {
   const { api } = usePageEnv();
   const url = artifact.thumbnail === null ? null : api.thumbnailUrl(artifact.id, artifact.thumbnail);
+  const dark = artifact.thumbnail !== null && artifact.darkThumbnail ? api.thumbnailUrl(artifact.id, artifact.thumbnail, 'dark') : null;
   const [broken, setBroken] = useState<string | null>(null);
   const shown = url !== null && broken !== url;
   return (
     <span className="oa-preview" data-stack={shown && artifact.type === 'docs'}>
       {shown ? (
         <span className="oa-sheet">
-          <img src={url} alt="" draggable={false} onError={() => setBroken(url)} />
+          <picture>
+            {dark && <source media="(prefers-color-scheme: dark)" srcSet={dark} />}
+            <img src={url} alt="" draggable={false} onError={() => setBroken(url)} />
+          </picture>
         </span>
       ) : (
         <Drawn type={artifact.type} title={artifact.title} />
@@ -414,7 +418,7 @@ function RenameDialog({ artifact, t, onClose, onSave, returnFocus }: { artifact:
     input.current?.select();
   }, []);
   const clean = title.trim();
-  const ready = clean !== '' && clean !== artifact.title;
+  const ready = clean !== '';
   return (
     <Dialog label={t('rename.title')} onClose={onClose} returnFocus={returnFocus}>
       <form
@@ -532,7 +536,7 @@ function ImportDialog({ t, returnFocus }: { t: Translate; returnFocus: HTMLEleme
         )}
         <div className="oa-dialog-actions">
           <button type="button" className="oa-btn" onClick={close}>
-            {t(done !== null ? 'dialog.close' : 'dialog.cancel')}
+            {t(busy || done !== null ? 'dialog.close' : 'dialog.cancel')}
           </button>
           <button ref={primary} type="submit" className="oa-btn" data-primary="true" disabled={done === null && (!valid || busy)}>
             {t(done !== null ? 'importLink.open' : busy ? 'importLink.copying' : 'importLink.copy')}
@@ -557,8 +561,9 @@ function ToastBar() {
   const toast = usePage((s) => s.toast);
   const dismiss = usePage((s) => s.dismissToast);
   const undo = usePage((s) => s.undo);
+  const open = usePage((s) => s.open);
   useEffect(() => {
-    if (toast === null) return;
+    if (toast === null || toast.imported) return;
     const timer = setTimeout(dismiss, toast.undo || toast.kind === 'error' ? 10_000 : 4_000);
     return () => clearTimeout(timer);
   }, [toast, dismiss]);
@@ -567,6 +572,16 @@ function ToastBar() {
     <div key={toast.id} className="oa-toast" role={toast.kind === 'error' ? 'alert' : 'status'} data-kind={toast.kind}>
       <Icon d={ICON.info} />
       <span className="oa-toast-text">{toast.message}</span>
+      {toast.retryMove && (
+        <button type="button" className="oa-toast-undo" data-testid="retry-import-move" onClick={() => void toast.retryMove!()}>
+          {t('importLink.retryMove')}
+        </button>
+      )}
+      {toast.imported && (
+        <button type="button" className="oa-toast-undo" data-testid="open-import" onClick={() => void open(toast.imported!)}>
+          {t('importLink.open')}
+        </button>
+      )}
       {toast.undo && (
         <button type="button" className="oa-toast-undo" onClick={() => void undo(toast.undo!)}>
           {t('toast.undo')}
@@ -663,6 +678,7 @@ function Card({ artifact, opening, conversation, now, t, onOpen, onPin, menuOpen
           <span className="oa-text">
             <span className="oa-name">{artifact.title}</span>
             <span className="oa-meta">
+              <SharedMarks artifact={artifact} t={t} />
               <FolderItemMark mark={mark} t={t} />
               {place ? <span className="oa-place">{place} · </span> : null}
               {artifact.project ? <span className="oa-project" data-project={artifact.project}>{projectName(artifact.project)} · </span> : null}
@@ -722,6 +738,9 @@ function SharedMarks({ artifact, t }: { artifact: PageArtifact; t: Translate }) 
       : t('card.webShared');
   return (
     <>
+      {artifact.shares?.some((share) => share.shared === null) && (
+        <span className="oa-shared" data-share-unknown="" title={t('card.shareUnknown')} aria-label={t('card.shareUnknown')}>?</span>
+      )}
       {sites.includes('local') && (
         <span className="oa-shared" data-shared-on="local" title={t('card.shared')} aria-label={t('card.shared')}>
           <Icon d={ICON.people} />
@@ -1643,7 +1662,7 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
           }}
         />
       )}
-      {canImport && importDialog !== null && <ImportDialog t={t} returnFocus={importAnchor.current} />}
+      {canImport && importDialog !== null && !moveConfirm?.imported && <ImportDialog t={t} returnFocus={importAnchor.current} />}
       {changelogOpen && (
         <Dialog label={t('changelog.title')} onClose={closeChangelog} wide initialFocus="panel">
           <ChangelogView />
@@ -1716,6 +1735,9 @@ export function ArtifactsPage({ canCreate, theme, platform, searchButton = true,
       {folderDialog?.kind === 'share' && dialogFolder && <FolderSharingDialog t={t} folder={dialogFolder} onClose={closeFolderDialog} />}
       {folderDialog?.kind === 'move' && (
         <MoveDialog
+          folders={folders}
+          artifacts={artifacts}
+          limits={limits}
           what={folderDialog.what}
           t={t}
           returnFocus={dialogAnchor.current}

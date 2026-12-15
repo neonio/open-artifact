@@ -522,8 +522,6 @@ fn write_sheet_pieces(
     workbook: &Workbook,
     pieces: &mut Vec<Piece>,
 ) {
-    use super::Input;
-
     if !sheet.merged_ranges.is_empty() {
         let mut entries = sheet.merged_ranges.clone();
         entries.sort_unstable();
@@ -551,20 +549,21 @@ fn write_sheet_pieces(
         .cells
         .iter()
         .filter(|&(&(r, c), _)| is_live(r, c))
-        .filter_map(|(_, cell)| match &cell.input {
-            Input::DropdownOption { option_id, .. } => Some(option_id),
-            _ => None,
-        })
+        .flat_map(|(_, cell)| crate::typing::option_ids(&cell.input))
         .collect();
     let mut dropdowns = Vec::new();
     let mut left_out = Vec::new();
-    for (id, options) in sheet.dropdowns.values() {
+    for (id, options, several) in sheet.dropdowns.values() {
         if used_dropdowns.contains(id.as_str())
             || options
                 .iter()
-                .any(|option| used_options.contains(&option.option_id))
+                .any(|option| used_options.contains(option.option_id.as_str()))
         {
-            dropdowns.push(json!({"dropdownId": id, "options": options}));
+            // One that allows several says so.
+            dropdowns.push(match several {
+                true => json!({"dropdownId": id, "options": options, "allowsSeveral": true}),
+                false => json!({"dropdownId": id, "options": options}),
+            });
         } else {
             left_out.push(id.clone());
         }

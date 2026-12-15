@@ -1,4 +1,5 @@
 import { readHtmlTags, decodeHtmlEntities, rowspanOf, colspanOf } from './html-reading.ts';
+import { isPasteBetterImported } from '../import/import-flow.ts';
 import type { HtmlAttributes } from './html-reading.ts';
 import { readCellsOfAnotherProgram } from './other-programs.ts';
 import type { CellsOfAnotherProgram } from './other-programs.ts';
@@ -6,15 +7,17 @@ import { isCopiedFromSheets, keepDaysReadAsOthersAsText, copiedCellsLocaleOf, ce
 import { encodeChartForClipboard, decodeChartFromClipboard } from './chart-marker.ts';
 import type { ChartOfSheet } from './chart-marker.ts';
 import { escapeClipboardCellText } from './text-escaping.ts';
+import { dropLastGrapheme } from '../chips/people-list.ts';
 import { programOfHtmlTag } from './css-looks.ts';
 import { isOverByteLimit } from '../agent/prompt-text.ts';
 import { EN_US_LOCALE } from '../format/number-signs.ts';
-import type { ClipboardContent, ValuesOfCopiedCells } from '../state/controller.ts';
+import type { ClipboardContent, SheetController, ValuesOfCopiedCells } from '../state/controller.ts';
 import type { PasteChosen } from '../state/event-reducer.ts';
 
 /** Clipboard data a paste is read from: the browser's, or what this page put on the clipboard last. */
 export interface ClipboardDataToRead {
   readonly types: readonly string[];
+  readonly files?: FileList;
   getData(mimeType: string): string;
 }
 
@@ -37,10 +40,37 @@ export interface KeptOfLastPut {
 /** A row of a plain HTML table: a cell's text at each column a cell starts at (none where a span covers it), in pieces split where a list item starts. */
 export type HtmlTableRow = (string[] | undefined)[];
 
+export interface ChartCopiedAsText {
+  written: string;
+  name: string;
+  text: string;
+}
+export interface PictureForClipboard {
+  png: Blob;
+  markup: string;
+}
+export interface KeysHeldInEarlyInput {
+  ctrlKey?: boolean;
+  metaKey?: boolean;
+  shiftKey?: boolean;
+  altKey?: boolean;
+}
+export interface EarlyInputAct {
+  key?: string;
+  keys?: KeysHeldInEarlyInput;
+  text?: string;
+  html?: string;
+  isWritten?: boolean;
+  at?: unknown;
+}
+export interface PagePasteEvent {
+  acts: EarlyInputAct[];
+  press(act: EarlyInputAct): Promise<void>;
+}
 /** The page's side of the clipboard: what it puts there on a copy, and what it reads back on a paste. */
 export interface SheetClipboard {
   putOnClipboard(copied: ClipboardContent): void;
-  putChartOnClipboard(chart: ChartOfSheet, chartTitle: string): void;
+  putChartOnClipboard(chart: ChartOfSheet, chartTitle: string, drawPicture?: () => Promise<Blob | null>): void;
   chartAtPasteOf(clipboardData: ClipboardDataToRead | null): ChartOfSheet | 'ofAnotherSheet' | null;
   keptOfLastPutAtPasteOf(clipboardData: ClipboardDataToRead | null): KeptOfLastPut | null;
   /** Lets `copy` put its forms on the clipboard data of a copy event. */
@@ -178,12 +208,19 @@ export function readCopiedCellsText(clipboardData: ClipboardDataToRead | null): 
   let cellsText = clipboardData?.getData(SHEETS_CELLS_MIME) ?? '';
   return cellsText === '' || isPastedTextTooLarge(cellsText) || CONTROL_OR_SURROGATE_CHAR_PATTERN.test(cellsText) ? null : cellsText;
 }
-export function readPasteOfAnotherProgram(clipboardData: ClipboardDataToRead | null): CellsOfAnotherProgram | null {
+export function readPasteOfAnotherProgram(
+  clipboardData: ClipboardDataToRead | null,
+  onTooLargeForFormatting?: () => void,
+): CellsOfAnotherProgram | null {
   let html = clipboardData?.getData('text/html') ?? '';
   let plainText = clipboardData?.getData('text/plain') ?? '';
-  if (html === '' || isPastedTextTooLarge(html) || isPastedTextTooLarge(plainText)) return null;
+  if (html === '') return null;
+  if (isPastedTextTooLarge(html) || isPastedTextTooLarge(plainText)) {
+    if (isPasteBetterImported(html, plainText)) onTooLargeForFormatting?.();
+    return null;
+  }
   let compactTable = clipboardData?.getData(GOOGLE_SHEETS_COMPACT_TABLE_MIME) ?? '';
-  return readCellsOfAnotherProgram(html, plainText, isPastedTextTooLarge(compactTable) ? '' : compactTable);
+  return readCellsOfAnotherProgram(html, plainText, isPastedTextTooLarge(compactTable) ? '' : compactTable, onTooLargeForFormatting);
 }
 export function readTextWrittenFromCells(clipboardData: ClipboardDataToRead | null): PastedText | null {
   let typedText = clipboardData?.getData(TYPED_WITH_NUMBER_FORMATS_MIME) ?? '';
@@ -226,6 +263,12 @@ export function pasteChosenFrom(clipboard: SheetClipboard, clipboardData: Clipbo
   let chosenData = plainOnly && clipboardData !== null ? plainTextPartOf(clipboardData) : clipboardData;
   let keptOfLastPut = clipboard.keptOfLastPutAtPasteOf(chosenData);
   let pasted = readPastedText(chosenData);
+  let formatting = {
+    isTooLarge: false,
+  };
+  let ofAnotherProgram = readPasteOfAnotherProgram(chosenData, () => {
+    formatting.isTooLarge = true;
+  });
   return {
     kind: 'pasteChosen',
     cutToken: readCutToken(chosenData),
@@ -233,7 +276,10 @@ export function pasteChosenFrom(clipboard: SheetClipboard, clipboardData: Clipbo
     ...((chosenData?.getData(FORMULAS_LEFT_OUT_MIME) ?? '') !== '' && {
       areFormulasLeftOut: true,
     }),
-    ofAnotherProgram: readPasteOfAnotherProgram(chosenData),
+    ofAnotherProgram,
+    ...(formatting.isTooLarge && {
+      isTooLargeForItsFormatting: true,
+    }),
     valuesOfCopiedCells: keptOfLastPut?.valuesOfCopiedCells ?? null,
     ...pasted,
     ...(keptOfLastPut !== null && {
@@ -245,6 +291,10 @@ export function pasteChosenFrom(clipboard: SheetClipboard, clipboardData: Clipbo
       pasted.text === (chosenData?.getData('text/plain') ?? '') && {
         markdownIs: plainOnly ? 'wordsAlone' : 'read',
       }),
+    ...(([...(clipboardData?.files ?? [])].some(({ type }) => type.startsWith('image/')) ||
+      clipboardData?.getData('text/html').includes('src="data:image/') === true) && {
+      bringsImage: true,
+    }),
     localeOfTexts: chosenData === clipboardData ? pasted.localeOfTexts : (readTextWrittenFromCells(clipboardData)?.localeOfTexts ?? null),
   };
 }
@@ -267,6 +317,7 @@ export function createSheetClipboard(ownerDocument: Document | null = null, char
   });
   let clipboardDataOfCopy: DataTransfer | null = null;
   let isBrowserAskedForCells = false;
+  let copiesMade = 0;
   let keptOfLastPut: KeptOfLastPut | null = null;
   let lastPutHere: Map<string, string> | null = null;
   const lastPutListeners = new Set<() => void>();
@@ -292,8 +343,8 @@ export function createSheetClipboard(ownerDocument: Document | null = null, char
       if (cutToken !== null) entries.set(CUT_TOKEN_MIME, cutToken);
       if (copiedCellsAsText !== null) entries.set(SHEETS_CELLS_MIME, copiedCellsAsText);
       if (copied.areFormulasLeftOut) entries.set(FORMULAS_LEFT_OUT_MIME, '-');
-      entries.set(TYPED_WITH_NUMBER_FORMATS_MIME, typed);
-      if (localeOfTexts !== null) entries.set(LOCALE_OF_TEXTS_MIME, localeOfTexts);
+      if ((entries.set(TYPED_WITH_NUMBER_FORMATS_MIME, typed), localeOfTexts !== null))
+        entries.set(LOCALE_OF_TEXTS_MIME, localeOfTexts);
       entries.set('text/plain', text);
       entries.set('text/html', html);
       let isNothingCopied = text === '' && html === '';
@@ -306,12 +357,25 @@ export function createSheetClipboard(ownerDocument: Document | null = null, char
       };
       setLastPutHere(isNothingCopied ? null : entries);
     },
-    putChartOnClipboard(chart, chartTitle) {
+    putChartOnClipboard(chart, chartTitle, drawPicture) {
       keptOfLastPut = null;
-      if (chartKey !== null) clipboardDataOfCopy?.setData(SHEETS_CHART_MIME, encodeChartForClipboard(chart, chartKey));
-      clipboardDataOfCopy?.setData('text/plain', cellsToTsv([[escapeClipboardCellText(chartTitle)]]));
+      let written = chartKey === null ? null : encodeChartForClipboard(chart, chartKey);
+      if (written !== null) clipboardDataOfCopy?.setData(SHEETS_CHART_MIME, written);
+      let text = cellsToTsv([[escapeClipboardCellText(chartTitle)]]);
+      clipboardDataOfCopy?.setData('text/plain', text);
+      let copiesAtPut = copiesMade;
+      if (drawPicture !== undefined && written !== null && clipboardDataOfCopy !== null)
+        writeChartToClipboard(
+          drawPicture,
+          {
+            written,
+            name: chartTitle,
+            text,
+          },
+          () => copiesMade === copiesAtPut,
+        );
     },
-    chartAtPasteOf: (clipboardData) => decodeChartFromClipboard(clipboardData?.getData(SHEETS_CHART_MIME) ?? '', chartKey),
+    chartAtPasteOf: (clipboardData) => decodeChartFromClipboard(chartCopiedOf(clipboardData), chartKey),
     keptOfLastPutAtPasteOf(clipboardData) {
       if (normalizeLineEnds(clipboardData?.getData('text/plain') ?? '') !== keptOfLastPut?.text) {
         keptOfLastPut = null;
@@ -321,6 +385,7 @@ export function createSheetClipboard(ownerDocument: Document | null = null, char
     },
     duringCopy(clipboardData, copy) {
       setLastPutHere(null);
+      copiesMade++;
       clipboardDataOfCopy = clipboardData;
       try {
         copy();
@@ -352,6 +417,7 @@ export function createSheetClipboard(ownerDocument: Document | null = null, char
     valuesOfLastPutHere: () => (lastPutHere === null ? null : (keptOfLastPut?.valuesOfCopiedCells ?? null)),
     forgetLastPutHere: () => setLastPutHere(null),
     somethingElseCopiedHere() {
+      copiesMade++;
       keptOfLastPut = null;
       setLastPutHere(null);
     },
@@ -366,6 +432,125 @@ export function parsePastedTableAlignedWithText(html: string, plainText: string)
   let htmlRows = /<table[\s>]/i.test(html) ? readPlainHtmlTable(html) : null;
   if (htmlRows === null) return null;
   return cellsOfPlainTextByHtmlTable(plainText, htmlRows, false) ?? cellsOfPlainTextByHtmlTable(plainText, htmlRows, true);
+}
+
+export function chartCopiedOf(clipboardData: ClipboardDataToRead | null): string {
+  let written = clipboardData?.getData(SHEETS_CHART_MIME) ?? '';
+  if (written !== '') return written;
+  let [, writtenInHtml = ''] = CHART_IMG_IN_HTML.exec(clipboardData?.getData('text/html') ?? '') ?? [];
+  try {
+    return decodeURIComponent(writtenInHtml);
+  } catch {
+    return '';
+  }
+}
+
+export function writeChartToClipboard(
+  drawPicture: () => Promise<Blob | null>,
+  chartCopied: ChartCopiedAsText,
+  isCopyStillLatest: () => boolean,
+): void {
+  if (typeof ClipboardItem !== 'function') return;
+  let startedAt = Date.now(),
+    writeBefore = lastClipboardWrite,
+    picture = (async (): Promise<PictureForClipboard> => {
+      await writeBefore;
+      let png = isCopyStillLatest() ? await drawPicture() : null,
+        dataUrl = png === null ? null : await blobAsDataUrl(png),
+        isInTime = isCopyStillLatest() && Date.now() - startedAt < CLIPBOARD_WAIT_MS[document.hasFocus() ? 'inPage' : 'onceLeft'];
+      if (png === null || !isInTime) throw Error('no picture to copy');
+      let markup = `<img ${CHART_IMG_ATTRIBUTE}="${encodeURIComponent(chartCopied.written)}" alt="${escapeHtmlChars(chartCopied.name)}" src="${String(dataUrl)}">`;
+      return {
+        png,
+        markup,
+      };
+    })();
+  lastClipboardWrite = Promise.race([
+    picture.catch(() => {}),
+    new Promise<void>((resolve) => void setTimeout(resolve, CLIPBOARD_WAIT_MS.inPage)),
+  ]);
+  let parts: Record<string, Promise<Blob>> = {
+    'image/png': picture.then(({ png }) => png),
+    'text/html': picture.then(({ markup }) => new Blob([markup], HTML_BLOB_TYPE)),
+    'text/plain': picture.then(() => new Blob([chartCopied.text], TEXT_BLOB_TYPE)),
+  };
+  for (let part of Object.values(parts)) part.catch(() => {});
+  let write = () => navigator.clipboard.write([new ClipboardItem(parts)]),
+    writeOrRetry = () =>
+      void write()
+        .catch(() => picture.then(write))
+        .catch(() => {});
+  if (navigator.vendor.toLowerCase().startsWith('apple')) setTimeout(writeOrRetry);
+  else writeOrRetry();
+}
+
+export function isEmptyDocsPaste(clipboardData: ClipboardDataToRead | null): boolean {
+  let html = clipboardData?.getData('text/html') ?? '';
+  return (
+    clipboardData?.getData('text/plain').trim() === '' &&
+    /docs-internal-guid-[\w-]{1,60}"[^<>]{0,1000}><span>(?:&nbsp;|\u00a0)<\/span>|data-clipservice-|\(figmeta\)/.test(html)
+  );
+}
+
+export function listPasteAsText(clipboardData: ClipboardDataToRead | null): ClipboardDataToRead | null {
+  let html = clipboardData?.getData('text/html') ?? '';
+  if (clipboardData === null || !/<li[\s>]/i.test(html) || /<table[\s>]/i.test(html)) return clipboardData;
+  let text = clipboardData
+    .getData('text/plain')
+    .replaceAll(/^\t+(\d{1,3})\t/gm, '$1. ')
+    .replaceAll(/^\t+([•◦▪⁃]|\d{1,3}[.)])\t/gm, '$1 ');
+  return {
+    types: clipboardData.types,
+    getData: (mimeType) => (mimeType === 'text/plain' ? text : clipboardData.getData(mimeType)),
+  };
+}
+
+export function listenToPagePaste(
+  pageWindow: Window,
+  controller: Pick<SheetController, 'getView' | 'dispatch' | 'onceEventsAreFinished'>,
+  clipboard: SheetClipboard,
+): () => void {
+  let takeAct = ({ key = '', keys = {}, text, html = '', isWritten }: EarlyInputAct) => {
+      let { mode } = controller.getView(),
+        entryText = mode.kind === 'editing' ? mode.text : null,
+        isModifierHeld = keys.ctrlKey === !0 || keys.metaKey === !0,
+        typeInCell = (typed: string) =>
+          controller.dispatch({
+            kind: 'editTextChanged',
+            typingIn: 'cell',
+            text: typed,
+            caretAt: typed.length,
+          });
+      if (text !== void 0 && isWritten !== !0 && entryText === null) {
+        let pasted = new DataTransfer();
+        if ((pasted.setData('text/plain', text), html !== '')) pasted.setData('text/html', html);
+        return controller.dispatch(pasteChosenFrom(clipboard, pasted, !1));
+      }
+      let typed = text ?? (!isModifierHeld && /^.$/u.test(key) ? key : null);
+      if (typed !== null) return typeInCell((entryText ?? '') + typed);
+      if (entryText !== null && key === 'Backspace') return typeInCell(dropLastGrapheme(entryText));
+      return controller.dispatch({
+        kind: 'keyPressed',
+        key,
+        isShiftHeld: keys.shiftKey === !0,
+        isModifierHeld,
+        isAltHeld: keys.altKey === !0,
+        isRepeat: !1,
+      });
+    },
+    actsTaken = Promise.resolve(),
+    onEarlyInput = (event: Event) => {
+      let detail: unknown = Reflect.get(event, 'detail');
+      if (!isPagePasteEvent(detail) || controller.getView().viewOnlyBecause === 'editingPaused') return;
+      event.preventDefault();
+      let takeActs = async (): Promise<void> => {
+        for (let act of detail.acts)
+          if (act.at !== void 0) await detail.press(act);
+          else controller.onceEventsAreFinished(() => takeAct(act));
+      };
+      actsTaken = actsTaken.then(takeActs).catch(() => {});
+    };
+  return (pageWindow.addEventListener('early-input', onEarlyInput), () => pageWindow.removeEventListener('early-input', onEarlyInput));
 }
 export const MAX_PASTED_HTML_TABLE_CELLS = 200000;
 export const MAX_PASTED_HTML_CELL_SPAN = 250000;
@@ -391,6 +576,32 @@ export const NOTHING_COPIED_MIME = 'application/x-sheets-nothing';
 export const CUT_TOKEN_MIME = 'application/x-sheets-cut-token';
 export const FORMULAS_LEFT_OUT_MIME = 'application/x-sheets-formulas-left-out';
 export const SHEETS_CHART_MIME = 'application/x-sheets-chart';
+
+export const CHART_IMG_ATTRIBUTE = 'data-sheets-chart';
+export const HTML_ATTRIBUTES_PATTERN = String.raw`(?:\s+[\w-]+="[^"]*"){0,8}`;
+export const CHART_IMG_IN_HTML = new RegExp(
+  `^(?:\\s*<(?:/?(?:html|head|body|meta)[^<>]*|!--StartFragment--)>){0,12}\\s*<img${HTML_ATTRIBUTES_PATTERN}\\s+${CHART_IMG_ATTRIBUTE}="([\\w%.-]{1,3000})"${HTML_ATTRIBUTES_PATTERN}\\s*/?>(?:\\s*<(?:/body|/html|!--EndFragment--)>){0,6}\\s*\\0?$`,
+);
+
+export const blobAsDataUrl = (blob: Blob): Promise<string> =>
+  new Promise((resolve, reject) => {
+    let reader = new FileReader();
+    (reader.addEventListener('load', () => resolve(typeof reader.result === 'string' ? reader.result : '')),
+      reader.addEventListener('error', reject),
+      reader.readAsDataURL(blob));
+  });
+export const escapeHtmlChars = (text: string): string => text.replaceAll(/[&<>"]/g, (char) => `&#${String(char.charCodeAt(0))};`);
+export const HTML_BLOB_TYPE: BlobPropertyBag = {
+  type: 'text/html',
+};
+export const TEXT_BLOB_TYPE: BlobPropertyBag = {
+  type: 'text/plain',
+};
+export const CLIPBOARD_WAIT_MS = {
+  inPage: 4000,
+  onceLeft: 2000,
+};
+export let lastClipboardWrite: Promise<unknown> = Promise.resolve();
 export const MAX_PASTED_TEXT_BYTES = 16777216;
 export const isPastedTextTooLarge = (text: string): boolean => isOverByteLimit(text, MAX_PASTED_TEXT_BYTES);
 export const CONTROL_OR_SURROGATE_CHAR_PATTERN = /[\p{Cc}\p{Cs}]/u;
@@ -402,3 +613,6 @@ export const plainTextPartOf = (clipboardData: ClipboardDataToRead): ClipboardDa
   types: clipboardData.types.filter((mimeType) => mimeType === 'text/plain'),
   getData: (mimeType: string) => (mimeType === 'text/plain' ? clipboardData.getData(mimeType) : ''),
 });
+
+export const isPagePasteEvent = (detail: unknown): detail is PagePasteEvent =>
+  typeof detail === 'object' && detail !== null && 'acts' in detail && 'press' in detail;

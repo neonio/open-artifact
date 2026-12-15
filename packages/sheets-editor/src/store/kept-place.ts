@@ -134,6 +134,7 @@ export function keepPlaceAcrossReloads(
   after: (run: () => void) => void,
   isTabsOwn: boolean,
   cellOpened: CellOpened | null = null,
+  onLeftPage: (listener: () => void) => () => void = () => () => {},
 ): () => void {
   let viewer = storages.viewer();
   let skipsSheetNote: boolean = isTabsOwn;
@@ -158,28 +159,33 @@ export function keepPlaceAcrossReloads(
     let placeJson = place === null ? null : JSON.stringify(place);
     return placeJson === lastWritten ? null : placeJson;
   };
+  let writePlace = () => {
+    let placeJson = isStopped ? null : placeJsonIfChanged();
+    if (placeJson === null) return;
+    lastWritten = placeJson;
+    let place = store.place();
+    if (place === null || cellOpenedFor === null || !isSameCell(place.activeCell, cellOpenedFor))
+      isOpenedCellGone = cellOpened !== null && cellOpenedFor !== null && !cellOpened.has(cellOpenedFor);
+    if (((cellOpenedFor = place?.activeCell ?? null), !isOpenedCellGone)) {
+      if ((tryOrNull(() => storages.findTabs().setItem(KEPT_PLACE_KEY, placeJson)), place !== null && !skipsSheetNote))
+        noteSheetForViewer(place!.sheetId);
+    }
+    skipsSheetNote = false;
+  };
   let unsubscribe = store.subscribe(() => {
     if (isWritePending || placeJsonIfChanged() === null) return;
     isWritePending = true;
     after(() => {
       isWritePending = false;
-      let placeJson = isStopped ? null : placeJsonIfChanged();
-      if (placeJson === null) return;
-      lastWritten = placeJson;
-      let place = store.place();
-      if (place === null || cellOpenedFor === null || !isSameCell(place.activeCell, cellOpenedFor))
-        isOpenedCellGone = cellOpened !== null && cellOpenedFor !== null && !cellOpened.has(cellOpenedFor);
-      cellOpenedFor = place?.activeCell ?? null;
-      if (!isOpenedCellGone) {
-        tryOrNull(() => storages.findTabs().setItem(KEPT_PLACE_KEY, placeJson));
-        if (place !== null && !skipsSheetNote) noteSheetForViewer(place.sheetId);
-      }
-      skipsSheetNote = false;
+      writePlace();
     });
   });
+  // The place is written at once when the page is left, not after the next paint.
+  let stopWritingOnLeave = onLeftPage(writePlace);
   return () => {
     isStopped = true;
     unsubscribe();
+    stopWritingOnLeave();
   };
 }
 /** Which interactive sheets were being started by pages that froze, kept for the tab across reloads. */

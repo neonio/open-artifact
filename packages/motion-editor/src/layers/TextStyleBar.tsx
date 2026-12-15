@@ -6,33 +6,37 @@
  */
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { ALargeSmall, Bold, ChevronDown, Italic, MoveHorizontal, RotateCcw, UnfoldVertical, X } from 'lucide-react';
+import { ALargeSmall, Bold, Check, ChevronDown, Italic, MoveHorizontal, RotateCcw, UnfoldVertical, X } from 'lucide-react';
 import { announce, isApplePlatform } from '@openartifactsai/editor-kit';
 import { ChromeButton, ChromeMenu, ChromeMenuItem, ChromePopover, FoldDivider, FoldGroup, FoldToolbar, TipButton, TipGroup, ToolButton, type FoldBand } from '@openartifactsai/editor-kit/react';
-import { ColorPicker, NumberInput, SelectInput, isComposingKey } from '@openartifactsai/ui';
-import { TEXT_ALIGNS, type TextBox } from '@openartifactsai/motion-core';
+import { ColorPicker, NumberInput, SelectInput, Tabs, isComposingKey } from '@openartifactsai/ui';
+import { LINE_FONT_WORDS, TEXT_ALIGNS, type TextBox } from '@openartifactsai/motion-core';
 import type { LayerRow } from '@openartifactsai/motion-stage/protocol';
 import type { StageOverlayContext } from '../player/overlays.ts';
 import { useComments } from '../comments/comments.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useUi } from '../stores/ui.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { useEditableWords } from '../text/text-store.ts';
 import { TWEAKS_PANEL } from '../tweaks/panel-id.ts';
 import { pickLayer } from './reader.ts';
 import { useLayers } from './store.ts';
 import { stretchTakesRetouch } from './stretch.ts';
 import { closeTextBar, useTextBar } from './text-bar.ts';
-import { boldItalicKey, placeTextBar, styleChipLabel, textBarApplies, textRowForWord, wordEdges, type Edges, type TextBarPlace } from './text-bar-place.ts';
-import { TEXT_KEYS, useTextStyles, type TextStyleModel } from './text-style-model.ts';
+import { alignKey, boldItalicKey, commonSizes, nextSizeStep, placeTextBar, sizeStepKey, styleChipLabel, textBarApplies, textRowForWord, wordEdges, type Edges, type TextBarPlace } from './text-bar-place.ts';
+import { LineFontMenu } from './LineFontMenu.tsx';
+import { loadBuiltinPreview, previewFontFamily, useFontPreviews } from '../style/font-previews.ts';
+import { sizeRowPreviewPx } from './text-size-styles.ts';
+import { TEXT_KEYS, useTextStyles, type TextStyleModel, type TypeNumberControl } from './text-style-model.ts';
 import { ALIGN_ICONS } from './TextStyleGroup.tsx';
+import { TextColorBox } from './TextColorBox.tsx';
 import * as words from './words.ts';
 
 /** Fields where typing is the field's own: Cmd+B and Cmd+I leave them alone, but for the words' own fields under Text. */
 const OTHER_FIELD = 'input:not([type="range"]), textarea, select, [contenteditable="true"], [contenteditable=""]';
 const WORD_FIELD = '[data-video-text]';
-const OPEN_OVERLAY = '[role="dialog"], [role="alertdialog"]';
+const OPEN_OVERLAY = '[role="dialog"]:not([data-toast]), [role="alertdialog"]:not([data-toast])';
 
 /** Whether the bar may show, as the stores have it now. */
 function useTextBarApplies(): boolean {
@@ -41,7 +45,7 @@ function useTextBarApplies(): boolean {
   const ready = useFilm((s) => s.stage === 'ready');
   const playing = usePlayback((s) => s.playing);
   const commenting = useComments((s) => s.on);
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   return textBarApplies({ fullscreen, tweaksOpen, ready, playing, commenting, readOnly });
 }
 
@@ -99,14 +103,24 @@ function TextStyleBar({ row, edges, view }: { row: LayerRow; edges: Edges; view:
   // Cmd+B and Cmd+I toggle Bold and Italic while the bar shows.
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
-      const key = boldItalicKey(event, isApplePlatform());
-      if (key === null || event.defaultPrevented || isComposingKey(event)) return;
+      const apple = isApplePlatform();
+      const key = boldItalicKey(event, apple);
+      const step = sizeStepKey(event, apple);
+      const side = alignKey(event, apple);
+      if ((key === null && step === null && side === null) || event.defaultPrevented || isComposingKey(event)) return;
       const target = event.target instanceof Element ? event.target : null;
       if ((target?.matches(OTHER_FIELD) === true && target.closest(WORD_FIELD) === null) || document.querySelector(OPEN_OVERLAY) !== null) return;
       const now = latest.current;
       if (now === null) return;
+      // Alignment keys are the words' own only while their field has the focus.
+      const aligns = side !== null && now.align !== null && target?.closest(WORD_FIELD) !== null && target?.matches('textarea') === true;
+      const px = now.px;
+      if (key === null && !aligns && (step === null || px === null || px.value === null)) return;
       event.preventDefault();
       if (event.repeat) return;
+      if (aligns && side !== null) return now.setAlign(side);
+      if (step !== null && px !== null && px.value !== null) return px.commit(nextSizeStep(px.value, step, px.min, px.max));
+      if (key === null) return;
       const toggle = key === 'b' ? boldPress(now) : italicPress(now);
       if (toggle !== null) toggle();
       else announce(key === 'b' ? boldNote(now) : italicNote(now));
@@ -140,6 +154,8 @@ function TextStyleBar({ row, edges, view }: { row: LayerRow; edges: Edges; view:
             <ColorPicker
               aria-label={words.TEXT_COLOR}
               value={model.ink.value}
+              mixed={model.ink.mixed.length > 0}
+              mixedColors={model.ink.mixed}
               alpha={false}
               swatches={model.swatches}
               side="top"
@@ -147,7 +163,7 @@ function TextStyleBar({ row, edges, view }: { row: LayerRow; edges: Edges; view:
               onCommit={model.ink.commit}
               trigger={
                 <ChromeButton square aria-label={words.TEXT_COLOR} title={words.TEXT_COLOR}>
-                  <span className="size-4 rounded-full border border-chrome-line" style={{ background: model.ink.value }} />
+                  <TextColorBox ink={model.ink.value} colors={model.ink.mixed} />
                 </ChromeButton>
               }
             />
@@ -194,7 +210,7 @@ function TextStyleBar({ row, edges, view }: { row: LayerRow; edges: Edges; view:
 }
 
 /** Whether the chip has fields to hold: weight, size, line height or letter spacing. */
-const hasStyleFields = (model: TextStyleModel): boolean => weightOffered(model) || model.px !== null || model.leading !== null || model.tracking !== null;
+const hasStyleFields = (model: TextStyleModel): boolean => model.font !== null || weightOffered(model) || model.px !== null || model.leading !== null || model.tracking !== null;
 
 const weightOffered = (model: TextStyleModel): boolean => model.weight !== null && model.weights.length > 0 && !model.owns('weight');
 
@@ -221,15 +237,26 @@ function italicNote(model: TextStyleModel): string {
   return model.italic === null ? words.ITALIC_FIXED : words.ITALIC;
 }
 
-/** The chip that shows the weight and size, and opens the fields that set them. */
+/** The chip that shows the style the words wear, and opens the film's own sizes and the fields that set them. */
 function StyleChip({ model }: { model: TextStyleModel }): ReactElement {
+  const [open, setOpen] = useState(false);
+  const [pane, setPane] = useState<'styles' | 'custom'>('styles');
   const weightText = weightOffered(model) && model.weight !== null ? (model.italic === true ? words.italicName(words.weightName(model.weight)) : words.weightName(model.weight)) : null;
-  const label = styleChipLabel(weightText, model.px?.value ?? null, words.SPACING);
+  const sizes = model.sizes;
+  const label =
+    model.mixedWeight || model.px?.mixed
+      ? words.MIXED
+      : sizes?.worn != null
+        ? words.SIZE_STYLE_NAMES[sizes.worn]
+        : styleChipLabel(weightText, model.px?.value ?? null, model.font !== null ? LINE_FONT_WORDS.label : words.SPACING);
+  const fields = <StyleFields model={model} />;
   return (
     <ChromePopover
       side="top"
       label={words.TEXT_STYLE}
-      className="w-60 p-3"
+      className={sizes === null ? 'w-60 p-3' : 'w-60 p-0'}
+      open={open}
+      onOpenChange={setOpen}
       trigger={
         <ChromeButton aria-label={`${words.TEXT_STYLE}: ${label}`} title={words.TEXT_STYLE} className="max-w-48">
           <span className="truncate">{label}</span>
@@ -237,44 +264,153 @@ function StyleChip({ model }: { model: TextStyleModel }): ReactElement {
         </ChromeButton>
       }
     >
-      <div className="grid grid-cols-2 gap-2" data-video-text-bar-fields="">
-        {weightOffered(model) && model.weight !== null ? (
-          <SelectInput
-            aria-label={words.WEIGHT}
-            className="col-span-2"
-            value={String(model.weight)}
-            options={model.weights.map((weight) => ({ value: String(weight), label: words.weightName(weight) }))}
-            onChange={(value) => model.setWeight(Number(value))}
-          />
-        ) : null}
-        {model.px !== null ? (
-          <NumberInput aria-label={words.FONT_SIZE} label={<ALargeSmall className="size-3.5" />} unit="px" value={model.px.value} min={model.px.min} max={model.px.max} step={model.px.step} onCommit={model.px.commit} />
-        ) : null}
-        {model.leading !== null ? (
-          <NumberInput
-            aria-label={words.LINE_HEIGHT}
-            label={<UnfoldVertical className="size-3.5" />}
-            placeholder={words.AUTO}
-            value={model.leading.value}
-            min={model.leading.min}
-            max={model.leading.max}
-            step={model.leading.step}
-            onCommit={model.leading.commit}
-          />
-        ) : null}
-        {model.tracking !== null ? (
-          <NumberInput
-            aria-label={words.LETTER_SPACING}
-            label={<MoveHorizontal className="size-3.5" />}
-            unit="px"
-            value={model.tracking.value}
-            min={model.tracking.min}
-            max={model.tracking.max}
-            step={model.tracking.step}
-            onCommit={model.tracking.commit}
-          />
-        ) : null}
-      </div>
+      {sizes === null ? (
+        fields
+      ) : (
+        <Tabs
+          label={words.STYLE_SOURCE}
+          value={pane}
+          onChange={setPane}
+          items={[
+            { value: 'styles', label: words.STYLES_PANE, content: <SizeStyleList model={model} close={() => setOpen(false)} /> },
+            { value: 'custom', label: words.CUSTOM_PANE, content: <div className="p-3">{fields}</div> },
+          ]}
+        />
+      )}
     </ChromePopover>
+  );
+}
+
+/** The film's own sizes, each drawn as it sets words, after the line's own style where it wears none of them. */
+function SizeStyleList({ model, close }: { model: TextStyleModel; close: () => void }): ReactElement | null {
+  const sizes = model.sizes;
+  const loaded = useFontPreviews((state) => state.loaded);
+  useEffect(() => {
+    for (const size of sizes?.rows ?? []) if (size.drawn !== null) loadBuiltinPreview(size.drawn);
+  }, [sizes?.rows]);
+  if (sizes === null) return null;
+  const px = model.px?.value ?? null;
+  const own = sizes.worn === null && !model.owns('px');
+  const row = (key: string, checked: boolean, name: ReactElement, hint: string | null, pick: () => void): ReactElement => (
+    <button
+      key={key}
+      type="button"
+      aria-pressed={checked}
+      className="flex h-8 w-full items-baseline gap-1 rounded-md px-2 text-left text-chrome-fg outline-none hover:bg-chrome-hover focus-visible:bg-chrome-hover aria-pressed:font-medium"
+      onClick={() => {
+        close();
+        pick();
+      }}
+    >
+      <span className="flex size-4 shrink-0 items-center justify-center self-center">{checked ? <Check className="size-3.5" /> : null}</span>
+      <span className="min-w-0 flex-1 truncate">{name}</span>
+      {hint !== null ? <span className="shrink-0 text-[11px] text-chrome-muted tabular-nums">{hint}</span> : null}
+    </button>
+  );
+  return (
+    <div role="group" aria-label={words.TEXT_STYLE} className="flex max-h-64 flex-col overflow-y-auto p-1" data-video-text-sizes="">
+      {own ? row('own', true, <span>{model.look.family || words.CUSTOM_PANE}</span>, px === null ? null : String(Math.round(px)), () => undefined) : null}
+      {sizes.rows.map((size) =>
+        row(
+          size.name,
+          sizes.worn === size.name,
+          <span
+            style={{
+              fontSize: sizeRowPreviewPx(size.px),
+              fontWeight: size.weight,
+              fontStyle: size.italic === 1 ? 'italic' : undefined,
+              fontFamily: size.drawn === null ? undefined : previewFontFamily(loaded, { face: size.drawn, google: false, name: size.drawn.name }),
+            }}
+          >
+            {words.SIZE_STYLE_NAMES[size.name]}
+          </span>,
+          String(Math.round(size.px)),
+          () => sizes.pick(size.name),
+        ),
+      )}
+    </div>
+  );
+}
+
+/** The fields of the Custom pane: font, weight, size, line height and letter spacing. */
+function StyleFields({ model }: { model: TextStyleModel }): ReactElement {
+  return (
+    <div className="grid grid-cols-2 gap-2" data-video-text-bar-fields="" aria-label={model.sizes === null ? undefined : words.CUSTOM_TEXT_STYLE}>
+      {model.font !== null ? (
+        <div className="col-span-2 flex">
+          <LineFontMenu font={model.font} />
+        </div>
+      ) : null}
+      {weightOffered(model) && model.weight !== null ? (
+        <SelectInput
+          aria-label={words.WEIGHT}
+          className="col-span-2"
+          value={model.mixedWeight ? '' : String(model.weight)}
+          placeholder={words.MIXED}
+          options={model.weights.map((weight) => ({ value: String(weight), label: words.weightName(weight) }))}
+          onChange={(value) => model.setWeight(Number(value))}
+        />
+      ) : null}
+      {model.px !== null ? (
+        <NumberInput
+          aria-label={words.FONT_SIZE}
+          label={<ALargeSmall className="size-3.5" />}
+          unit="px"
+          value={model.px.mixed ? null : model.px.value}
+          placeholder={model.px.mixed ? words.MIXED : undefined}
+          min={model.px.min}
+          max={model.px.max}
+          step={model.px.step}
+          onCommit={model.px.commit}
+          caret={<CommonSizes px={model.px} />}
+        />
+      ) : null}
+      {model.leading !== null ? (
+        <NumberInput
+          aria-label={words.LINE_HEIGHT}
+          label={<UnfoldVertical className="size-3.5" />}
+          placeholder={words.AUTO}
+          value={model.leading.value}
+          min={model.leading.min}
+          max={model.leading.max}
+          step={model.leading.step}
+          onCommit={model.leading.commit}
+        />
+      ) : null}
+      {model.tracking !== null ? (
+        <NumberInput
+          aria-label={words.LETTER_SPACING}
+          label={<MoveHorizontal className="size-3.5" />}
+          unit="px"
+          value={model.tracking.value}
+          min={model.tracking.min}
+          max={model.tracking.max}
+          step={model.tracking.step}
+          onCommit={model.tracking.commit}
+        />
+      ) : null}
+    </div>
+  );
+}
+
+/** The size field's caret: a menu of the common sizes, the line's own among them. */
+function CommonSizes({ px }: { px: TypeNumberControl }): ReactElement {
+  const current = px.value;
+  return (
+    <ChromeMenu
+      side="bottom"
+      align="end"
+      trigger={
+        <button type="button" tabIndex={-1} aria-label={words.COMMON_SIZES} title={words.COMMON_SIZES} className="flex h-full shrink-0 items-center pr-1.5 pl-0.5 text-fg-subtle outline-none hover:text-fg">
+          <ChevronDown className="size-3.5" />
+        </button>
+      }
+    >
+      {commonSizes(current, px.min, px.max).map((size) => (
+        <ChromeMenuItem key={size} checked={size === current} onSelect={() => (size === current ? undefined : px.commit(size))}>
+          {String(size)}
+        </ChromeMenuItem>
+      ))}
+    </ChromeMenu>
   );
 }

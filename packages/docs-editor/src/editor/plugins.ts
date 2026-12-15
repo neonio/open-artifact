@@ -2,7 +2,9 @@
 import { baseKeymap, chainCommands, createParagraphNear, liftEmptyBlock, newlineInCode } from 'prosemirror-commands';
 import { dropCursor } from 'prosemirror-dropcursor';
 import { gapCursor } from 'prosemirror-gapcursor';
-import { history, redo, undo } from 'prosemirror-history';
+import { announce } from '@openartifactsai/editor-kit';
+import { showNotice } from '../suggest/store.ts';
+import { editHistory, redo, undo } from './edit-history.ts';
 import { keymap } from 'prosemirror-keymap';
 import { splitListItem } from 'prosemirror-schema-list';
 import { type Command, NodeSelection, Plugin, type Transaction } from 'prosemirror-state';
@@ -13,6 +15,7 @@ import {
   hardBreak,
   indent,
   outdent,
+  outdentListItem,
   setBlockStyle,
   splitCodeBlock,
   toggleBold,
@@ -30,11 +33,23 @@ import {
   lineBelowPlaceholder,
   titleToBody,
 } from './commands.ts';
+import { maybeSession } from '../app/session.ts';
+import { suggestingNow } from '../suggest/mode.ts';
 import { leaveText } from './focus-keys.ts';
 import { foldPlugin, toggleFoldHere } from './fold.ts';
+import { FOOTNOTE_CHORD, footnoteCommand, footnotesPlugin } from './footnotes.ts';
+import { backspaceEmptyCaption, captionsPlugin } from '../images/captions.ts';
+import { flipToggleHere, keepInToggleBody, outdentInToggle, toggleEnter, togglesPlugin } from './toggles.ts';
 import { docInputRules } from './input-rules.ts';
 import { schema } from './schema.ts';
+import { STYLE_KEYS, paragraphIndentCommand } from './style-keys.ts';
+import { fullTableResizePlugin } from '../tables/full-resize.ts';
 import { FitTableView } from '../tables/view.ts';
+import { checkSaidPlugin } from './check-said.ts';
+import { outsideChangesPlugin } from './outside-plugin.ts';
+import { struckTypingPlugin } from '../suggest/struck-typing.ts';
+import { typedGonePlugin } from '../suggest/typed-gone.ts';
+import { typedOverPlugin } from '../suggest/typed-over-plugin.ts';
 
 const { nodes } = schema;
 
@@ -103,7 +118,8 @@ function emptyLineHint(text: string): Plugin {
         if (!empty || $from.parent.type !== nodes.paragraph || $from.parent.content.size || $from.parent.attrs.heading) return null;
         const doc = state.doc;
         const only = doc.childCount === 1;
-        const label = only ? 'Start writing, or type / for more' : text;
+        const draft = maybeSession()?.sample && !suggestingNow() && !$from.parent.attrs.suggestId;
+        const label = draft ? '/ to insert, Space to draft' : only ? 'Start writing, or type / for more' : text;
         return DecorationSet.create(doc, [Decoration.node($from.before(), $from.after(), { class: 'doc-empty-hint', 'data-hint': label })]);
       },
     },
@@ -111,7 +127,7 @@ function emptyLineHint(text: string): Plugin {
 }
 
 export function docPlugins(actions: EditorActions, options: { writable: boolean }): Plugin[] {
-  const enter = chainCommands(lineBelowPlaceholder, newlineInCode, splitListItem(nodes.listItem!), createParagraphNear, liftEmptyBlock, splitKeepingStyles);
+  const enter = chainCommands(lineBelowPlaceholder, newlineInCode, toggleEnter, splitListItem(nodes.listItem!), createParagraphNear, liftEmptyBlock, splitKeepingStyles);
   const keys: Record<string, Command> = {
     'Mod-z': undo,
     'Shift-Mod-z': redo,
@@ -132,20 +148,23 @@ export function docPlugins(actions: EditorActions, options: { writable: boolean 
     'Mod-Alt-4': setBlockStyle('h4'),
     'Mod-Alt-5': setBlockStyle('h5'),
     'Mod-Alt-6': setBlockStyle('h6'),
-    'Mod-Alt-Enter': toggleFoldHere,
+    'Mod-Alt-Enter': chainCommands(flipToggleHere, toggleFoldHere),
     'Mod-Shift-7': toggleList('ordered'),
     'Mod-Shift-8': toggleList('bullet'),
     'Mod-Shift-9': toggleList('check'),
     'Mod-Enter': chainCommands(toggleChecked, exitCodeBlock),
     'Mod-Shift-b': toggleQuote,
     'Mod-Alt-c': toggleCodeBlock,
+    [FOOTNOTE_CHORD]: footnoteCommand,
     'Mod-Shift-Enter': splitCodeBlock,
     'Shift-Enter': hardBreak,
     Enter: enter,
-    Tab: chainCommands(titleToBody, goToNextCell(1), indent, () => true),
-    'Shift-Tab': chainCommands(bodyToTitle, goToNextCell(-1), outdent, () => true),
-    'Mod-]': indent,
-    'Mod-[': outdent,
+    Backspace: backspaceEmptyCaption,
+    Tab: chainCommands(titleToBody, goToNextCell(1), keepInToggleBody, indent, paragraphIndentCommand(1), () => true),
+    'Shift-Tab': chainCommands(bodyToTitle, goToNextCell(-1), keepInToggleBody, outdentInToggle, outdentListItem, paragraphIndentCommand(-1), () => true),
+    'Mod-]': chainCommands(keepInToggleBody, indent, paragraphIndentCommand(1)),
+    'Mod-[': chainCommands(keepInToggleBody, outdentInToggle, outdent, paragraphIndentCommand(-1)),
+    ...STYLE_KEYS,
     'Mod-f': action(() => actions.find('find')),
     'Mod-Shift-h': action(() => actions.find('replace')),
     'Mod-/': action(actions.shortcuts),
@@ -154,20 +173,33 @@ export function docPlugins(actions: EditorActions, options: { writable: boolean 
     'Mod-Alt-l': action(actions.copyPlaceLink),
   };
   const plugins = [
+    footnotesPlugin(),
     docInputRules(),
     keymap(keys),
     keymap(baseKeymap),
     keymap({ Escape: (_state, _dispatch, view) => !!view && leaveText(view) }),
-    history(),
+    ...editHistory(text => {
+      showNotice(text);
+      announce(text);
+    }),
     dropCursor({ color: 'color-mix(in srgb, var(--doc-accent) 50%, transparent)', width: 4 }),
     gapCursor(),
     foldPlugin(),
+    togglesPlugin(),
     checkBoxes(),
+    checkSaidPlugin(),
     placeholderGuard(),
   ];
   if (options.writable) {
     plugins.unshift(columnResizing({ cellMinWidth: 48, defaultCellMinWidth: 48, View: FitTableView }));
+    // Use document pixels when dragging a divider. Full-width tables trade width between neighbours.
+    plugins.unshift(fullTableResizePlugin());
+    // A change no one typed is refused before any other plugin sees it.
+    plugins.unshift(outsideChangesPlugin());
     plugins.push(emptyLineHint('Type / for more'));
+    plugins.push(captionsPlugin());
+    plugins.push(typedGonePlugin(), struckTypingPlugin());
+    plugins.unshift(typedOverPlugin());
   }
   plugins.push(tableEditing({ allowTableNodeSelection: true }));
   return plugins;

@@ -1,11 +1,12 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { AgentCapability, AgentStatus } from '@openartifactsai/runtime';
-import { buildClock, filmSeconds, parseRecutRecord, type SceneBuildSummary } from '@openartifactsai/motion-core';
+import { buildClock, decodeFilm, filmSeconds, parseRecutRecord, type SceneBuildSummary } from '@openartifactsai/motion-core';
 import { watchAgentActivity } from '../src/host/agent-activity.ts';
 import { seemsStopped, workingBarView } from '../src/player/waiting.ts';
 import { advanceEstimate, pauseEstimate } from '../src/player/work-estimate.ts';
 import { handLengths, lapsedHandLengths } from '../src/recut/lapsed.ts';
+import { useFilm } from '../src/stores/film.ts';
 import { useWorking } from '../src/stores/working.ts';
 
 function fakeAgent(first: AgentStatus): { agent: AgentCapability; say(status: AgentStatus): void } {
@@ -36,6 +37,42 @@ test('an agent that waits on the person is working, and waits on them', async ()
   say({ available: false, busy: false, name: 'Codex', waitingForPerson: true });
   assert.equal(useWorking.getState().waitsOnYou, false, 'no agent, nothing to wait for');
   stop();
+});
+
+function showFilm(made: string[]): void {
+  const scenes = { v: 1, stage: 'final', width: 640, height: 360, fps: 24, background: '#ffffff', scenes: [{ id: 'one', name: 'One', dur: 2 }, { id: 'two', name: 'Two', dur: 2 }] };
+  const film = decodeFilm([
+    ['film/script', { code: 'window.CUT = kit.scenes();' }],
+    ['modules/scenes.json', { kind: 'json', text: JSON.stringify(scenes) }],
+    ...made.map((id): [string, unknown] => ['modules/scene-' + id + '.js', { kind: 'js', text: "kit.scene('" + id + "', { render() {} });" }]),
+  ]);
+  useFilm.setState({ film, scenes: film.scenes?.ok === true ? film.scenes.file : null });
+}
+
+test('a turn that made the film and now only waits on the person reads as finished; one that began on a whole film does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  showFilm(['one']);
+  const { agent, say } = fakeAgent({ available: true, busy: false, name: 'Codex' });
+  const stop = watchAgentActivity(agent);
+  await Promise.resolve();
+  say({ available: true, busy: true, name: 'Codex' });
+  assert.equal(useWorking.getState().activity, 'working');
+  showFilm(['one', 'two']);
+  say({ available: true, busy: false, name: 'Codex', waitingForPerson: true });
+  assert.equal(useWorking.getState().activity, 'working', 'a short pause first');
+  t.mock.timers.tick(2000);
+  assert.equal(useWorking.getState().activity, 'idle');
+  assert.equal(useWorking.getState().waitsOnYou, true);
+  say({ available: true, busy: true, name: 'Codex' });
+  assert.equal(useWorking.getState().activity, 'working', 'at work again');
+  say({ available: true, busy: false, name: 'Codex' });
+  t.mock.timers.tick(2000);
+  assert.equal(useWorking.getState().activity, 'idle');
+  say({ available: true, busy: false, name: 'Codex', waitingForPerson: true });
+  t.mock.timers.tick(2000);
+  assert.equal(useWorking.getState().activity, 'working', 'this turn began on a whole film');
+  stop();
+  useFilm.setState({ film: null, scenes: null });
 });
 
 test('waiting on the person: the bar says so, the agent has not stopped, and the estimate’s clock holds', () => {

@@ -87,6 +87,13 @@ describe('connector errors', () => {
       for (const [key, value] of Object.entries(expected)) assert.deepEqual((failure as unknown as Record<string, unknown>)[key], value, key);
     });
 
+  it('gives an actionable message for a removed tool and keeps ordinary connector errors', () => {
+    const failure = mcpErrorToLoadFailure('sales', { code: 'upstream_error', message: 'Unknown tool: totals' });
+    assert.deepEqual(failure.wording, { code: 'missingQueryTool', connector: 'sales' });
+    assert.match(failure.message, /Ask the agent to update/);
+    assert.equal(mcpErrorToLoadFailure('sales', { code: 'tool_error', message: 'Unknown tool parameter' }).message, 'Unknown tool parameter');
+  });
+
   it('names the connector to fix', () => {
     assert.match(mcpErrorToLoadFailure('sales', { code: 'not_in_manifest', message: '' }).message, /sales is turned off/);
     assert.equal(mcpErrorToLoadFailure('sales', { code: 'not_granted', message: '' }).message, 'Live data isn’t available in this view.');

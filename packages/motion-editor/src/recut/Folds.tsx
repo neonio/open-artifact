@@ -1,11 +1,15 @@
+import { uiText } from '../i18n/labels.ts';
 import { useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
-import { X } from 'lucide-react';
+import { hiddenScenesNow, showScene } from './actions.ts';
+import { partTrim, trimPart, isDrawnPart } from './trims.ts';
+import { hiddenFolds } from './folds.ts';
+import { EyeOff, X } from 'lucide-react';
 import { Button, Popover, cn } from '@openartifactsai/ui';
 import { clipTrimRange } from '@openartifactsai/motion-core';
 import { trimScene } from '../clips/edits.ts';
 import { sceneClip, useClipLengths, useFilmDocuments } from '../clips/scene-clip.ts';
 import { useFilm } from '../stores/film.ts';
-import { agentName, useWorking } from '../stores/working.ts';
+import { agentName, editingShown, useWorking } from '../stores/working.ts';
 import type { LaneContext } from '../timeline/lanes.ts';
 import { focusSceneCard } from '../timeline/move-scene.ts';
 import { foldLength, spreadFoldTabs, stackFolds, trimFolds, type Fold, type FoldClip } from './folds.ts';
@@ -59,8 +63,38 @@ function useFoldClips(): FoldClip[] {
   );
 }
 
+function useAllFolds(): Fold[] {
+  const clips = useFoldClips();
+  const parts = useFilm((state) => state.clock?.parts);
+  const record = useFilm((state) => state.records.recut);
+  return useMemo(() => {
+    if (!parts || !record) return trimFolds(clips);
+    const extra = parts.flatMap((p, index): Fold[] => {
+      if (!p.key || p.whole === undefined || !isDrawnPart(index)) return [];
+      const span = partTrim(index);
+      if (!span) return [];
+      const { from, to, whole, limits } = span;
+      return trimFolds([
+        {
+          scene: p.key,
+          index,
+          video: '',
+          from,
+          to,
+          length: whole,
+          startMin: limits.start[0],
+          endMax: limits.end[1],
+          at: p.playStart,
+          end: p.playStart + p.playDur,
+        },
+      ]).map((fold) => ({ ...fold, drawn: true }));
+    });
+    return [...trimFolds(clips), ...extra, ...hiddenFolds(parts, hiddenScenesNow())];
+  }, [parts, record, clips]);
+}
+
 /** The room (px) the strip leaves above itself for fold tabs: none while there are no folds. */
-export const useFoldRoom = (): number => (trimFolds(useFoldClips()).length > 0 ? ROOM_PX : 0);
+export const useFoldRoom = (): number => (useAllFolds().length > 0 ? ROOM_PX : 0);
 
 /**
  * Where a video scene leaves out footage at its start or end: a small tab in the room above the strip, with a line
@@ -68,9 +102,9 @@ export const useFoldRoom = (): number => (trimFolds(useFoldClips()).length > 0 ?
  * fold goes with focus on it, focus goes to its scene. Drawn in the strip: from the room's top to the strip's bottom.
  */
 export function Folds({ context }: { context: LaneContext }): ReactElement | null {
-  const folds = trimFolds(useFoldClips());
+  const folds = useAllFolds();
   const working = useWorking((s) => s.activity === 'working');
-  const writable = useWorking((s) => s.readOnlyReason === null);
+  const writable = useWorking(editingShown);
   const ready = useFilm((s) => s.stage === 'ready');
   const [open, setOpen] = useState<string | null>(null);
   const focused = useRef<{ id: string; index: number } | null>(null);
@@ -87,7 +121,9 @@ export function Folds({ context }: { context: LaneContext }): ReactElement | nul
   const toPx = (at: number): number => at * context.pxPerSecond;
   const stacked = stackFolds(folds);
   const crowded = (item: (typeof stacked)[number]): boolean => {
-    const gaps = stacked.filter((other) => Math.abs(other.fold.at - item.fold.at) > 1e-3).map((other) => Math.abs(toPx(other.fold.at) - toPx(item.fold.at)));
+    const gaps = stacked
+      .filter((other) => Math.abs(other.fold.at - item.fold.at) > 1e-3)
+      .map((other) => Math.abs(toPx(other.fold.at) - toPx(item.fold.at)));
     return Math.min(Number.POSITIVE_INFINITY, ...gaps) <= CROWD_PX * item.of;
   };
   const widths = stacked.map((item) => (crowded(item) ? NARROW_TAB_PX : TAB_PX));
@@ -102,17 +138,41 @@ export function Folds({ context }: { context: LaneContext }): ReactElement | nul
     context.width,
     GAP_PX,
   );
-  const sceneName = (fold: Fold): string => context.spans[fold.index]?.label ?? fold.scene;
-  const label = (fold: Fold): string => (fold.kind === 'start' ? words.foldStart : words.foldEnd)(foldLength(fold.secs), sceneName(fold));
-  const why = (fold: Fold): string | null => (working ? words.foldAgentBusy(agentName()) : !ready ? words.STILL_UPDATING : fold.back === null ? words.FOLD_TOO_LONG : null);
+  const sceneName = (fold: Fold): string => fold.name ?? context.spans[fold.index]?.label ?? fold.scene;
+  const label = (fold: Fold): string =>
+    fold.kind === 'hidden'
+      ? words.showNamed(sceneName(fold))
+      : (fold.kind === 'start' ? words.foldStart : words.foldEnd)(foldLength(fold.secs), sceneName(fold));
+  const why = (fold: Fold): string | null =>
+    working
+      ? words.foldAgentBusy(agentName())
+      : !ready
+        ? words.STILL_UPDATING
+        : fold.kind !== 'hidden' && fold.back === null
+          ? words.FOLD_TOO_LONG
+          : null;
   const putBack = (fold: Fold): void => {
-    if (why(fold) !== null || fold.back === null) return;
-    const done = trimScene(fold.scene, fold.back[0], fold.back[1], fold.index + 1);
+    if (why(fold) !== null) return;
+    if (fold.kind === 'hidden') {
+      showScene(fold.scene);
+      setOpen(null);
+      return;
+    }
+    if (!fold.back) return;
+    const done = fold.drawn
+      ? trimPart(fold.index, fold.back[0], fold.back[1])
+      : trimScene(fold.scene, fold.back[0], fold.back[1], fold.index + 1);
     setOpen(null);
     if (done) setTimeout(() => focusSceneCard(fold.index), 0);
   };
   return (
-    <div data-folds="" className="pointer-events-none absolute inset-x-0 bottom-0 z-20" style={{ top: -ROOM_PX }}>
+    <div
+      data-folds=""
+      role="group"
+      aria-label={uiText('What was cut')}
+      className="pointer-events-none absolute inset-x-0 bottom-0 z-20"
+      style={{ top: -ROOM_PX }}
+    >
       {stacked.map((item) => (
         <span
           key={`line:${item.fold.id}`}
@@ -140,6 +200,7 @@ export function Folds({ context }: { context: LaneContext }): ReactElement | nul
               <button
                 type="button"
                 data-fold={fold.kind}
+                data-hidden-mark={fold.kind === 'hidden' ? fold.scene : undefined}
                 data-fold-scene={fold.scene}
                 data-narrow={width === NARROW_TAB_PX || undefined}
                 aria-label={label(fold)}
@@ -154,20 +215,41 @@ export function Folds({ context }: { context: LaneContext }): ReactElement | nul
                   height: TAB_HEIGHT,
                   top: ROOM_PX - TAB_LIFT_PX - TAB_HEIGHT,
                 }}
+                onKeyDown={(event) => {
+                  const step = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+                  if (!step && event.key !== 'Home' && event.key !== 'End') return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  const buttons = event.currentTarget.closest('[data-folds]')?.querySelectorAll<HTMLButtonElement>('[data-fold]');
+                  const to =
+                    event.key === 'Home' ? 0 : event.key === 'End' ? stacked.length - 1 : (index + step + stacked.length) % stacked.length;
+                  buttons?.[to]?.focus();
+                }}
                 onFocus={() => {
                   focused.current = { id: fold.id, index: fold.index };
                 }}
               >
-                <svg width="9" height="7" viewBox="0 0 9 7" aria-hidden="true">
-                  <path d="M1 6 L2.75 1 L4.5 6 L6.25 1 L8 6" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" strokeLinecap="round" />
-                </svg>
-                {width === TAB_PX ? <span aria-hidden="true">{foldLength(fold.secs)}</span> : null}
+                {fold.kind === 'hidden' ? (
+                  <EyeOff size={12} aria-hidden />
+                ) : (
+                  <svg width="9" height="7" viewBox="0 0 9 7" aria-hidden="true">
+                    <path
+                      d="M1 6 L2.75 1 L4.5 6 L6.25 1 L8 6"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.2"
+                      strokeLinejoin="round"
+                      strokeLinecap="round"
+                    />
+                  </svg>
+                )}
+                {fold.kind !== 'hidden' && width === TAB_PX ? <span aria-hidden="true">{foldLength(fold.secs)}</span> : null}
               </button>
             }
           >
             <div data-fold-card={fold.kind} className="grid gap-2">
               <header className="flex items-center justify-between">
-                <b className="text-[13px]">{words.foldCut(foldLength(fold.secs))}</b>
+                <b className="text-[13px]">{fold.kind === 'hidden' ? uiText('Hidden scene') : words.foldCut(foldLength(fold.secs))}</b>
                 <button
                   type="button"
                   aria-label={words.CLOSE}
@@ -178,7 +260,9 @@ export function Folds({ context }: { context: LaneContext }): ReactElement | nul
                   <X className="size-3.5" aria-hidden />
                 </button>
               </header>
-              <p className="text-[12px] text-chrome-muted">{(fold.kind === 'start' ? words.foldFromStart : words.foldFromEnd)(sceneName(fold))}</p>
+              <p className="text-[12px] text-chrome-muted">
+                {fold.kind === 'hidden' ? sceneName(fold) : (fold.kind === 'start' ? words.foldFromStart : words.foldFromEnd)(sceneName(fold))}
+              </p>
               <Button
                 size="sm"
                 variant="primary"

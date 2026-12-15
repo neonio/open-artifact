@@ -1,22 +1,8 @@
 import type {
   CauseCell,
   CauseOfError,
-  CellContents,
-  CellsOfDropdownAnswer,
-  CellsThatADropdownWouldClearAnswer,
   CellsToCopyAnswer,
-  CellTableAtAnswer,
-  CellTableRead,
-  ColumnId,
   ColumnReading,
-  ConditionalFormatAsIf,
-  ConditionalFormatSuggestionsAnswer,
-  DropdownOptionsToOfferAnswer,
-  DropdownToPointAt,
-  EngineCellTable,
-  EngineWorkbookContents,
-  Filter,
-  FilteredRowsAnswer,
   FitOfAColumnReading,
   FormatsGivenAnswer,
   IdRun,
@@ -25,43 +11,39 @@ import type {
   LocalesAnswer,
   NumberFormatIn,
   NumberFormatKind,
-  PivotTableAtAnswer,
   ReadRowsWithCellsPackedRequest,
   ReadXlsxFileRequest,
   Refused,
   RoomIn,
   RowId,
-  RowsInSortedOrderAnswer,
-  RuleByAddress,
-  RuleInIds,
-  RulesRead,
   SessionRequest,
   SharedCodeDescription,
   SheetChanges,
   SheetId,
   ShownValue,
   SpilledCell,
-  TableInIds,
-  TableIntoSheet,
-  TableOfASheet,
-  TablesOfSheetAnswer,
   TableWithColumns,
   TextsUnderAColumnReadingAnswer,
   TimeZoneAnswer,
   ValueIn,
-  ValuesOfFilteredColumnAnswer,
-  WhatATableChangesAnswer,
   XlsxFileAnswer,
   CellChangedFromItsDefault,
-  DefaultValueAndLimitsAnswer,
 } from '@openartifactsai/sheets-core';
 import { someEntryHasDefaultValue, type KindOfPattern } from '../model/cell-format.ts';
-import { areaRefBetween, cellRefOf, readWorkbook, applyWorkbookChanges, createWorkbookAccessor, NO_CELLS_CHANGED_FROM_DEFAULTS } from '../model/workbook.ts';
+import {
+  areaRefBetween,
+  cellRefOf,
+  cellPlaceOf,
+  checkedEngineAnswer,
+  readWorkbook,
+  applyWorkbookChanges,
+  createWorkbookAccessor,
+  NO_CELLS_CHANGED_FROM_DEFAULTS,
+} from '../model/workbook.ts';
 import type {
   CauseOfErrorRead,
   CellId,
   CellsChangedFromDefaultsOfSheet,
-  CellTablesRead,
   ConnectedTableAnswer,
   ConnectedTableContents,
   FormatsGivenOfSheet,
@@ -69,7 +51,6 @@ import type {
   LocalePatterns,
   NamedRangeRead,
   PatternRead,
-  RowsToSort,
   SheetChangesRead,
   SheetLayoutToRead,
   SheetToRead,
@@ -100,31 +81,9 @@ export interface LocaleReaders {
 
 /** The engine's answers about the cells of a workbook; `null` where it refuses. */
 export interface WorkbookQueries {
+  /** One question to the engine, answered at once. */
+  ask: WorkbookServices['ask'];
   cellsToCopy(oneCorner: CellId, otherCorner: CellId, rowsOutOfView: readonly IdRun[]): CellsToCopyAnswer | null;
-  dropdownOptionsToOffer(oneCorner: CellId, otherCorner: CellId): DropdownOptionsToOfferAnswer['options'] | null;
-  cellsThatADropdownWouldClear(oneCorner: CellId, otherCorner: CellId, dropdown: DropdownToPointAt): CellsThatADropdownWouldClearAnswer | null;
-  cellsOfTheDropdownAt(cell: CellId): CellsOfDropdownAnswer | null;
-  defaultValueAndLimitsOf(cell: CellId): DefaultValueAndLimitsAnswer | null;
-  whatATableChanges(table: TableIntoSheet): WhatATableChangesAnswer | Refused;
-  formatsGivenAsIf(sheetId: SheetId, asIf: Iterable<ConditionalFormatAsIf>): FormatsGivenAnswer | null;
-  conditionalFormatSuggestions(oneCorner: CellId, otherCorner: CellId): ConditionalFormatSuggestionsAnswer | null;
-  /** `'nowhere'`: no table at the cell. */
-  tableAtCell(cell: CellId): TableWithColumns | 'nowhere' | null;
-  cellTableAt(cell: CellId): CellTableRead | null;
-  cellTables(sheetId: SheetId): CellTablesRead;
-  cellTableDeclaredAs(sheetId: SheetId, cellTable: EngineCellTable): CellTableRead | 'tookTooLong' | 'nowhere';
-  conditionalFormatsAsAgentIsTold(oneCorner: CellId, otherCorner: CellId): string | null;
-  conditionalFormatsInIds(sheetId: SheetId, written: unknown): RulesRead | null;
-  conditionalFormatsByAddress(sheetId: SheetId, rules: Iterable<RuleInIds>): (RuleByAddress | null)[] | null;
-  proposedFormulaValue(cell: CellId, text: string): { cell: CellContents | null } | null;
-  filteredRows(table: TableInIds, filter: Filter): FilteredRowsAnswer | Refused;
-  valuesOfFilteredColumn(table: TableInIds, filter: Filter | null, columnId: ColumnId): ValuesOfFilteredColumnAnswer | Refused;
-  rowsInSortedOrder(toSort: RowsToSort): RowsInSortedOrderAnswer | Refused;
-  tablesOfSheet: WorkbookServices['tablesOfSheet'] extends (...args: infer A) => unknown ? (...args: A) => TablesOfSheetAnswer | Refused : never;
-  pivotTableAt(cell: CellId): PivotTableAtAnswer | Refused;
-  valuesToFilterPivotTableBy: WorkbookServices['valuesToFilterPivotTableBy'] extends (...args: infer A) => unknown
-    ? (...args: A) => ValuesOfFilteredColumnAnswer | Refused
-    : never;
   causeOfError(cell: CellId, cellNow: string): CauseOfErrorRead;
 }
 
@@ -200,20 +159,6 @@ export function readTableAtCell(core: SessionAnswers, cell: CellId): TableWithCo
   if (answer.kind === 'table') return answer.read ?? 'nowhere';
   if (answer.kind === 'refused') return null;
   throw Error('sheets-core did not say where a table is');
-}
-export function readTablesOfSheetFromCore(core: SessionAnswers, sheetId: SheetId): TableOfASheet[] | null {
-  let answer = core.answer({
-    kind: 'readTablesOfSheet',
-    sheetId,
-  });
-  if (answer.kind === 'tablesOfSheet') return answer.tables;
-  if (answer.kind === 'refused') return null;
-  throw Error('sheets-core did not list the tables of a sheet');
-}
-export function cellTableOfAnswer(answer: CellTableAtAnswer | Refused): CellTableRead | null {
-  if (answer.kind === 'cellTableAt') return answer.cellTable;
-  if (answer.kind === 'refused') return null;
-  throw Error('sheets-core did not say where a cell table is');
 }
 export function readXlsxFile(core: SessionAnswers, request: Omit<ReadXlsxFileRequest, 'kind'>): XlsxFileAnswer | null {
   let answer = core.answer({
@@ -378,286 +323,58 @@ export function createLocaleReaders(core: SheetsUtilities): LocaleReaders {
     locales: () => readLocales(core).locales,
   };
 }
-export function createWorkbookQueries(core: SessionAnswers, makeIdCode: () => string, nowMs: () => number): WorkbookQueries {
-  let cellsToCopy: WorkbookQueries['cellsToCopy'] = (activeCell, selectionCorner, rowsOutOfView) => {
-    if (activeCell.sheetId !== selectionCorner.sheetId) return null;
-    let answer = core.answer({
-      kind: 'readCellsToCopy',
-      cells: areaRefBetween(activeCell, selectionCorner),
-      ...(rowsOutOfView.length > 0 && {
-        rowsOutOfView: [...rowsOutOfView],
-      }),
-    });
-    if (answer.kind === 'cellsToCopy') return answer;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not write cells for a copy');
-  };
-  let dropdownOptionsToOffer: WorkbookQueries['dropdownOptionsToOffer'] = (activeCell, selectionCorner) => {
-    if (activeCell.sheetId !== selectionCorner.sheetId) return null;
-    let answer = core.answer({
-      kind: 'readDropdownOptionsToOffer',
-      ...areaRefBetween(activeCell, selectionCorner),
-    });
-    if (answer.kind === 'dropdownOptionsToOffer') return answer.options;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say which options to offer');
-  };
-  let cellsThatADropdownWouldClear: WorkbookQueries['cellsThatADropdownWouldClear'] = (activeCell, selectionCorner, dropdown) => {
-    if (activeCell.sheetId !== selectionCorner.sheetId) return null;
-    let answer = core.answer({
-      kind: 'readCellsThatADropdownWouldClear',
-      cells: areaRefBetween(activeCell, selectionCorner),
-      dropdown,
-    });
-    if (answer.kind === 'cellsThatADropdownWouldClear') return answer;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say what a dropdown would clear');
-  };
-  /** The default value of a cell and the limits of what it takes. */
-  let defaultValueAndLimitsOf: WorkbookQueries['defaultValueAndLimitsOf'] = (cell) => {
-    let { sheetId } = cell;
-    let answer = core.answer({
-      kind: 'readDefaultValueAndLimits',
-      sheetId,
-      cell: cellRefOf(cell),
-    });
-    if (answer.kind === 'defaultValueAndLimits') return answer;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not read the default value and the limits of a cell');
-  };
-  let cellsOfTheDropdownAt: WorkbookQueries['cellsOfTheDropdownAt'] = (cell) => {
-    let answer = core.answer({
-      kind: 'readCellsOfTheDropdownAt',
-      sheetId: cell.sheetId,
-      cell: cellRefOf(cell),
-    });
-    if (answer.kind === 'cellsOfDropdown') return answer;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say where the cells of a dropdown are');
-  };
-  let whatATableChanges: WorkbookQueries['whatATableChanges'] = (table) => {
-    let answer = core.answer({
-      kind: 'readWhatATableChanges',
-      table,
-      newIdCode: makeIdCode(),
-    });
-    if (answer.kind === 'whatATableChanges' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say what a table changes in a sheet');
-  };
-  let formatsGivenAsIf: WorkbookQueries['formatsGivenAsIf'] = (sheetId, edits) => {
-    let answer = core.answer({
-      kind: 'readFormatsGiven',
-      sheetId,
-      asIf: [...edits],
-    });
-    if (answer.kind === 'formatsGiven') return answer.notWorkedOut === null ? answer : null;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say what conditional formats would give');
-  };
-  let conditionalFormatSuggestions: WorkbookQueries['conditionalFormatSuggestions'] = (activeCell, selectionCorner) => {
-    if (activeCell.sheetId !== selectionCorner.sheetId) return null;
-    let cells = areaRefBetween(activeCell, selectionCorner);
-    let answer = core.answer({
-      kind: 'readConditionalFormatSuggestions',
-      cells,
-    });
-    if (answer.kind === 'conditionalFormatSuggestions') return answer;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not suggest conditional formats');
-  };
-  let tableAtCell: WorkbookQueries['tableAtCell'] = (cell) => readTableAtCell(core, cell);
-  let cellTableAt: WorkbookQueries['cellTableAt'] = (cell) => {
-    let [{ sheetId }, cellAddress] = [cell, cellRefOf(cell)];
-    return cellTableOfAnswer(
-      core.answer({
-        kind: 'readCellTableAt',
-        sheetId,
-        cell: cellAddress,
-      }),
-    );
-  };
-  let cellTableDeclaredAs: WorkbookQueries['cellTableDeclaredAs'] = (sheetId, cellTable) => {
-    let answer = core.answer({
-      kind: 'readCellTableDeclaredAs',
-      sheetId,
-      cellTable,
-    });
-    if (answer.kind === 'refused' && answer.refusal === 'readTookTooLong') return 'tookTooLong';
-    return cellTableOfAnswer(answer) ?? 'nowhere';
-  };
-  let cellTables: WorkbookQueries['cellTables'] = (sheetId) => {
-    let answer = core.answer({
-      kind: 'readCellTables',
-      sheetId,
-    });
-    if (answer.kind === 'cellTables') return answer.cellTables;
-    if (answer.kind === 'refused') return answer.refusal === 'readTookTooLong' ? 'tookTooLong' : null;
-    throw Error('sheets-core did not list the cell tables of a sheet');
-  };
-  let conditionalFormatsAsAgentIsTold: WorkbookQueries['conditionalFormatsAsAgentIsTold'] = (activeCell, selectionCorner) => {
-    if (activeCell.sheetId !== selectionCorner.sheetId) return null;
-    let cells = areaRefBetween(activeCell, selectionCorner);
-    let answer = core.answer({
-      kind: 'readConditionalFormatsAsAgentIsTold',
-      cells,
-    });
-    if (answer.kind === 'conditionalFormatsAsAgentIsTold') return answer.told;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say what Agent is told of conditional formats');
-  };
-  let conditionalFormatsInIds: WorkbookQueries['conditionalFormatsInIds'] = (sheetId, written) => {
-    let answer = core.answer({
-      kind: 'readConditionalFormatsInIds',
-      sheetId,
-      written,
-    });
-    if (answer.kind === 'conditionalFormatsInIds') return answer.read;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not read conditional formats in ids');
-  };
-  let conditionalFormatsByAddress: WorkbookQueries['conditionalFormatsByAddress'] = (sheetId, rules) => {
-    let answer = core.answer({
-      kind: 'readConditionalFormatsByAddress',
-      sheetId,
-      rules: [...rules],
-    });
-    if (answer.kind === 'conditionalFormatsByAddress') return answer.rules;
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not read conditional formats by address');
-  };
-  let proposedFormulaValue: WorkbookQueries['proposedFormulaValue'] = (cell, text) => {
-    let answer = core.answer({
-      kind: 'readProposedFormulaValue',
-      sheetId: cell.sheetId,
-      cell: cellRefOf(cell),
-      text,
-    });
-    if (answer.kind === 'proposedFormulaValue')
-      return {
-        cell: answer.cell,
-      };
-    if (answer.kind === 'refused') return null;
-    throw Error('sheets-core did not say what an entry comes to');
-  };
-  let filteredRows: WorkbookQueries['filteredRows'] = (table, filter) => {
-    let answer = core.answer({
-      kind: 'readFilteredRows',
-      table,
-      filter,
-    });
-    if (answer.kind === 'filteredRows' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say which rows a filter takes out of view');
-  };
-  let valuesOfFilteredColumn: WorkbookQueries['valuesOfFilteredColumn'] = (table, filter, columnId) => {
-    let answer = core.answer({
-      kind: 'readValuesOfFilteredColumn',
-      table,
-      filter,
-      c: columnId,
-    });
-    if (answer.kind === 'valuesOfFilteredColumn' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say what a column of a filtered table holds');
-  };
-  let rowsInSortedOrder: WorkbookQueries['rowsInSortedOrder'] = (toSort) => {
-    let answer = core.answer({
-      kind: 'readRowsInSortedOrder',
-      ...toSort,
-    });
-    if (answer.kind === 'rowsInSortedOrder' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say in which order a sort would put rows');
-  };
-  let tablesOfSheet: WorkbookQueries['tablesOfSheet'] = (sheetId) => {
-    let answer = core.answer({
-      kind: 'readTablesOfSheet',
-      sheetId,
-    });
-    if (answer.kind === 'tablesOfSheet' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say which tables a sheet has');
-  };
-  let pivotTableAt: WorkbookQueries['pivotTableAt'] = (cell) => {
-    let [{ sheetId }, cellAddress] = [cell, cellRefOf(cell)];
-    let answer = core.answer({
-      kind: 'readPivotTableAt',
-      sheetId,
-      cell: cellAddress,
-    });
-    if (answer.kind === 'pivotTableAt' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say which pivot table a cell is part of');
-  };
-  let valuesToFilterPivotTableBy: WorkbookQueries['valuesToFilterPivotTableBy'] = (source, columnId, keeps, listed) => {
-    let answer = core.answer({
-      kind: 'readValuesToFilterPivotTableBy',
-      source,
-      c: columnId,
-      keeps,
-      listed: [...listed],
-    });
-    if (answer.kind === 'valuesOfFilteredColumn' || answer.kind === 'refused') return answer;
-    throw Error('sheets-core did not say what a pivot table can be filtered by');
-  };
-  let readCauseOfError = ({ sheetId, cell }: CauseCell): CauseOfError | null | undefined => {
-    let answer = core.answer({
-      kind: 'readCauseOfError',
-      sheetId,
-      cell,
-    });
-    if (answer.kind === 'causeOfError') return answer.cause;
-    if (answer.kind === 'refused') return;
-    throw Error('sheets-core did not say why a formula comes to an error');
-  };
-  return {
-    filteredRows,
-    valuesOfFilteredColumn,
-    rowsInSortedOrder,
-    tablesOfSheet,
-    pivotTableAt,
-    valuesToFilterPivotTableBy,
-    proposedFormulaValue,
-    causeOfError: (cell) => {
-      let cause = readCauseOfError({
-        sheetId: cell.sheetId,
-        cell: cellRefOf(cell),
+export function createWorkbookQueries(core: SessionAnswers, nowMs: () => number): WorkbookQueries {
+  let cellsToCopy = (activeCell: CellId, selectionCorner: CellId, rowsOutOfView: readonly IdRun[]): CellsToCopyAnswer | null => {
+      if (activeCell.sheetId !== selectionCorner.sheetId) return null;
+      let answer = core.answer({
+        kind: 'readCellsToCopy',
+        cells: areaRefBetween(activeCell, selectionCorner),
+        ...(rowsOutOfView.length > 0 && {
+          rowsOutOfView: [...rowsOutOfView],
+        }),
       });
-      if (cause === undefined)
+      if (answer.kind === 'cellsToCopy') return answer;
+      if (answer.kind === 'refused') return null;
+      throw Error('sheets-core did not write cells for a copy');
+    },
+    readCauseOfError = ({ sheetId, cell }: CauseCell): CauseOfError | null | undefined => {
+      let answer = core.answer({
+        kind: 'readCauseOfError',
+        sheetId,
+        cell,
+      });
+      if (answer.kind === 'causeOfError') return answer.cause;
+      if (answer.kind === 'refused') return;
+      throw Error('sheets-core did not say why a formula comes to an error');
+    };
+  return {
+    ask: (question) => checkedEngineAnswer(question, core.answer(question)),
+    cellsToCopy,
+    causeOfError: (cell) => {
+      let cause = readCauseOfError(cellPlaceOf(cell));
+      if (cause === void 0)
         return {
           said: NO_CAUSE_OF_ERROR,
-          isLatest: true,
+          isLatest: !0,
         };
-      let deadlineMs = nowMs() + ERROR_CHAIN_BUDGET_MS;
-      let passedOnFrom: CauseCell | null = null;
-      let step: CauseOfError | null | undefined = cause;
+      let deadlineMs = nowMs() + ERROR_CHAIN_BUDGET_MS,
+        passedOnFrom: CauseCell | null = null,
+        step: CauseOfError | null | undefined = cause;
       for (
         let stepsLeft: number = MAX_ERROR_CHAIN_STEPS;
         stepsLeft > 0 && step?.kind === 'showsTheSameError' && nowMs() < deadlineMs;
         stepsLeft -= 1
-      ) {
-        passedOnFrom = step.cell;
-        step = readCauseOfError(passedOnFrom);
-      }
+      )
+        ((passedOnFrom = step.cell), (step = readCauseOfError(passedOnFrom)));
       let isChainEnded = step?.kind !== 'showsTheSameError';
       return {
         said: {
           cause,
           passedOnFrom: isChainEnded ? passedOnFrom : null,
         },
-        isLatest: true,
+        isLatest: !0,
       };
     },
-    formatsGivenAsIf,
-    conditionalFormatSuggestions,
-    tableAtCell,
-    cellTableAt,
-    cellTables,
-    cellTableDeclaredAs,
-    conditionalFormatsAsAgentIsTold,
-    conditionalFormatsInIds,
-    conditionalFormatsByAddress,
-    cellsToCopy,
-    dropdownOptionsToOffer,
-    cellsThatADropdownWouldClear,
-    cellsOfTheDropdownAt,
-    defaultValueAndLimitsOf,
-    whatATableChanges,
   };
 }
 export function readFormatsGiven(core: SessionAnswers, sheetId: SheetId): FormatsGivenAnswer {
@@ -1017,11 +734,10 @@ export const ERROR_CHAIN_BUDGET_MS = 50;
 export const createCoreUtilities = (
   core: SessionAnswers,
   sharedCore: SheetsUtilities,
-  makeIdCode: () => string = newIdCode,
   nowMs: () => number = () => performance.now(),
 ): CoreUtilities => ({
   ...createLocaleReaders(sharedCore),
-  ...createWorkbookQueries(core, makeIdCode, nowMs),
+  ...createWorkbookQueries(core, nowMs),
 });
 export const withCellsTaken = (read: CoreRead, takeCells: () => CellsPacked[]): CoreRead =>
   read.kind === 'everything'

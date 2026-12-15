@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { Combobox as BaseCombobox } from '@base-ui/react/combobox';
+import type { BaseUIEvent } from '@base-ui/react/types';
 import { cn } from './cn.ts';
 import { Badge } from './badge.tsx';
 import { Icon, LeadingIcon, type IconName } from './icon.tsx';
@@ -168,6 +169,8 @@ const ComboboxEmpty = React.forwardRef<HTMLDivElement, ComboboxEmptyProps>(funct
 export interface ComboboxOption<V extends string = string> {
   value: V;
   label: string;
+  /** The label in English, matched by a search too when the page is in another language. */
+  labelInEnglish?: string;
   description?: React.ReactNode;
   /** A caption shown over this option, starting a group. */
   groupLabelBefore?: React.ReactNode;
@@ -302,9 +305,19 @@ const CHIP_REMOVE_CLASSES =
   'ui-reset -me-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full text-muted hover:text-primary cursor-default';
 const STATUS_CLASSES = 'empty:hidden px-md py-2 text-body text-muted';
 
-/** Enter held down does not pick and unpick the highlighted option again and again. */
-function preventRepeatedEnterKeydown(event: React.KeyboardEvent<HTMLInputElement>): void {
+/** Escape held down after the list has closed goes no further, so it does not close a dialog around the field too. */
+function preventRepeatedComboboxEscape(event: BaseUIEvent<React.KeyboardEvent<HTMLInputElement>>): void {
+  if (event.key === 'Escape' && event.repeat && event.currentTarget.getAttribute('aria-expanded') !== 'true') {
+    event.preventBaseUIHandler();
+    event.stopPropagation();
+    event.nativeEvent.stopImmediatePropagation();
+  }
+}
+
+/** Enter held down does not pick and unpick the highlighted option again and again; Escape held down stops at the field. */
+function preventRepeatedEnterKeydown(event: BaseUIEvent<React.KeyboardEvent<HTMLInputElement>>): void {
   if (event.key === 'Enter' && event.repeat) event.preventDefault();
+  preventRepeatedComboboxEscape(event);
 }
 
 export interface MultiComboboxProps<V extends string = string> {

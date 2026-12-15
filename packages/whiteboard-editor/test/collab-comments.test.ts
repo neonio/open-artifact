@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { NoteElement } from '@openartifactsai/whiteboard-core';
-import { anchorPlace, areaCommentDraft, elementCommentLabel, pointCommentDraft } from '../src/collab/comment-places.ts';
+import { anchorPlace, areaCommentDraft, elementCommentLabel, itemCommentDraft, pointCommentDraft } from '../src/collab/comment-places.ts';
 
 const note = (id: string, x: number, y: number, text = 'Q3 goals'): NoteElement => ({ type: 'note', id, x, y, w: 100, h: 100, color: 'yellow', text, tilt: 0 });
 
@@ -29,6 +29,20 @@ describe('pointCommentDraft', () => {
     assert.equal(moved?.id, 'a');
     assert.ok(Math.abs((moved?.point.x ?? 0) - 1025) < 0.05 && Math.abs((moved?.point.y ?? 0) - 575) < 0.05, JSON.stringify(moved));
     assert.equal(anchorPlace(draft.anchor, []), undefined);
+  });
+
+  it('anchors to the board, not the element there, when told to', () => {
+    const draft = pointCommentDraft({ x: 25, y: 75 }, [note('a', 0, 0)], undefined, undefined, false);
+    assert.equal(draft.label, 'Board');
+    assert.deepEqual(draft.location, { x: 25, y: 75 });
+  });
+
+  it('anchors a comment on an item to that item at the pin', () => {
+    const elements = [note('a', 0, 0), note('b', 50, 50)];
+    const draft = itemCommentDraft(elements[0]!, { x: 90, y: 10 }, elements);
+    assert.equal(draft.label, 'Note "Q3 goals"');
+    assert.deepEqual(draft.location, { x: 90, y: 10, ids: ['a'] });
+    assert.equal(anchorPlace(draft.anchor, elements)?.id, 'a');
   });
 
   it('anchors to the board on empty space', () => {

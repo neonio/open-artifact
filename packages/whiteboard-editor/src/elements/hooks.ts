@@ -8,18 +8,22 @@
  * - {@link useIsFeatured}: whether an element is hovered or the only one
  *   selected (where by-chips show);
  * - {@link useElementScreenRect}: an element's box on screen, for popovers
- *   other areas anchor to an element.
+ *   other areas anchor to an element;
+ * - {@link useDrawnPen}: the pen an image's drawing is drawn with.
  *
  * None of them re-render on pan or zoom except the screen rect.
  */
 
 import { useCallback, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
-import { elementBoundsWithTitle, type BoardElement, type ElementId, type ElementMeasures } from '@openartifactsai/whiteboard-core';
+import { elementBoundsWithTitle, type BoardElement, type Box, type ElementId, type ElementMeasures, type ImageElement } from '@openartifactsai/whiteboard-core';
+import { drawnImagePen, drawnImagePenFor, type DrawnPen } from '../export/drawn-svg.ts';
 import { boardToScreen, type Rect } from '../lib/camera.ts';
+import { overlapsAnyBox, styledDrawingBoxes } from '../lib/line-edges.ts';
 import { useBoard, type BoardState } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { reportMeasure, useMeasures } from '../state/measures.ts';
 import { useSelection } from '../state/selection.ts';
+import { useColorScheme } from '../state/theme.ts';
 import { shownBoardState, useShown } from '../state/shown.ts';
 import { effectiveTool, useTool } from '../state/tool.ts';
 
@@ -82,7 +86,7 @@ export function sameItems<T>(a: readonly T[], b: readonly T[]): boolean {
  * - `wh`: its width and height (free text);
  * - `title`: its full text width, even when clipped (section titles).
  */
-export type MeasureMode = 'h' | 'wh' | 'title';
+export type MeasureMode = 'h' | 'wh' | 'title' | 'table';
 
 /** Rounds a measured size to a quarter pixel (keeps reports stable). */
 function quarter(value: number): number {
@@ -91,7 +95,14 @@ function quarter(value: number): number {
 
 function measureNode(id: ElementId, node: HTMLElement, mode: MeasureMode): void {
   if (!node.isConnected) return;
-  if (mode === 'h') reportMeasure(id, { h: quarter(node.offsetHeight) });
+  if (mode === 'table') {
+    const rows = Object.create(null) as Record<string, number>;
+    for (const row of node.querySelectorAll('tr')) {
+      const rowId = row.querySelector<HTMLElement>('[data-wb-row]')?.dataset.wbRow;
+      if (rowId && row.offsetHeight > 0) rows[rowId] = quarter(row.offsetHeight);
+    }
+    reportMeasure(id, { h: quarter(node.offsetHeight), rows });
+  } else if (mode === 'h') reportMeasure(id, { h: quarter(node.offsetHeight) });
   else if (mode === 'wh') reportMeasure(id, { w: quarter(node.offsetWidth), h: quarter(node.offsetHeight) });
   else reportMeasure(id, { w: quarter(Math.max(node.offsetWidth, node.scrollWidth)) });
 }
@@ -183,4 +194,20 @@ export function useElementScreenRect(id: ElementId | null): Rect | undefined {
     `${id}|${zoomKey}`,
     sameRect,
   );
+}
+
+/* ------------------------------------------------------------------------ */
+/* Pens                                                                     */
+/* ------------------------------------------------------------------------ */
+
+/** The pen `image`'s drawing is drawn with on the board, for what lies under it (the board's pen without an image). */
+export function useDrawnPen(image: ImageElement | undefined): DrawnPen {
+  const scheme = useColorScheme();
+  return useBoard((state) => (image === undefined ? drawnImagePen(scheme) : drawnImagePenFor(image, state.board.content.elements, scheme)));
+}
+
+/** Whether a line lying in `box` gets a paper edge: it is on a dark board, over a styled drawing. */
+export function useLineEdged(box: Box | undefined): boolean {
+  const scheme = useColorScheme();
+  return useBoard((state) => box !== undefined && overlapsAnyBox(box, styledDrawingBoxes(state.board.content.elements, scheme)));
 }

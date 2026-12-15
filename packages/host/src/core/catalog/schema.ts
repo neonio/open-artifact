@@ -478,6 +478,17 @@ export const MIGRATIONS: readonly Migration[] = [
       'CREATE INDEX mcp_event_deliveries_due ON mcp_event_deliveries (due_at)',
     ],
   },
+  {
+    version: 18,
+    name: 'artifact titles',
+    // A name can change without its content changing (a page renamed in the Library), and vice versa.
+    statements: [
+      'ALTER TABLE artifacts ADD COLUMN title_version INTEGER NOT NULL DEFAULT 0',
+      'ALTER TABLE artifacts ADD COLUMN title_source TEXT',
+      'ALTER TABLE artifacts ADD COLUMN title_pending TEXT',
+      'ALTER TABLE artifacts ADD COLUMN title_until TEXT',
+    ],
+  },
 ];
 
 /** Applies the migrations not yet applied; returns the versions it applied. */

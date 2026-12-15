@@ -57,6 +57,19 @@ describe('app origin rules', () => {
     assert.ok((await signIn.text()).includes('<meta name="referrer" content="same-origin">'));
   });
 
+  // Issue #157: a worker takes its CSP from its own answer, and the plain one kept the events worker from opening the
+  // event stream, so the pages of a plain-http LAN site that share it through the worker heard nothing.
+  it("the events worker's script may connect to the site and nothing else; the other assets load nothing", async () => {
+    const worker = await app.fetch('/_open-artifacts/shell/assets/events-worker-0123456789ab.js');
+    assert.equal(worker.status, 200);
+    assertAppHeaders(worker);
+    assert.equal(worker.headers.get('content-security-policy'), "default-src 'none'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
+    assert.equal(worker.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+    assert.equal(await worker.text(), '/* events worker */');
+    const other = await app.fetch('/_open-artifacts/shell/assets/index-Ab12.js');
+    assert.equal(other.headers.get('content-security-policy'), PLAIN_CSP);
+  });
+
   it('a failed navigation on a page path is a page in the reader\'s language; API calls and fetches keep JSON', async () => {
     const navigate = { 'sec-fetch-mode': 'navigate', 'sec-fetch-site': 'cross-site', accept: 'text/html' };
     for (const [lang, words] of [['en', 'Not allowed'], ['zh-CN,zh;q=0.9', '不允许这样做']] as const) {

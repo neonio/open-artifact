@@ -1,15 +1,22 @@
 /**
- * Moving a video scene to another place (the scene menu, Alt+Shift+Left / Right, a drag on the strip), as one undo
+ * Moving a scene to another place (the scene menu, Alt+Shift+Left / Right, a drag on the strip), as one undo
  * step. Voiceover lines inside the scenes that shift go with them; a move that would pull a line or music timed to
  * the scenes apart from its pictures is refused with why. Once the film has the new order, the playhead goes to the
  * moved scene and, when focus was on the strip, so does focus.
  */
 
+import { videoFlags } from '../host/flags.ts';
 import { announce } from '@openartifactsai/editor-kit';
 import type { DocumentValue } from '@openartifactsai/live-store';
 import { toast } from '@openartifactsai/ui';
 import {
   SCENES_MODULE,
+  RECUT_MODULE,
+  placeScene,
+  sourcePieces,
+  serializeRecutRecord,
+  parseRecutRecord,
+  recordVersion,
   TIMELINE_SETTINGS,
   decodeFilm,
   isModuleDocument,
@@ -19,7 +26,6 @@ import {
   parseScenesFile,
   partSceneId,
   type ClockPart,
-  type ScoreData,
   type SceneMove,
 } from '@openartifactsai/motion-core';
 import { moduleDocuments, writeStep } from '../clips/edits.ts';
@@ -30,24 +36,14 @@ import { showToolbarNote } from '../edit-tools/notes.ts';
 import { useFilm, type FilmState } from '../stores/film.ts';
 import { agentName, useWorking } from '../stores/working.ts';
 import { hasNarrationCode, narrationAts, narrationAtsWrite } from '../voiceover/narration-code.ts';
-import { voiceAlongMove, type MovedScene } from './move-voice.ts';
+import { recutUpToDate } from '../recut/trims.ts';
+import { recordText } from '../tweaks/record-documents.ts';
+import { canPlaceWithVoice, voiceAlongMove, type MovedScene } from './move-voice.ts';
+import { musicHoldsMove, scoreCode } from './move-music.ts';
+import { laidNow } from '../laid/state.ts';
 import { listPlaceAfterMove } from './timeline-math.ts';
 import { focusedSceneCard } from './scene-focus.ts';
 import * as words from './words.ts';
-
-let latestScore: ScoreData | null = null;
-
-/** Keeps the score of each film the engine loads, for the music check. */
-export function watchScoreForMoves(): () => void {
-  const stop =
-    filmEngine()?.onSoundLoad((input) => {
-      latestScore = input.score;
-    }) ?? (() => undefined);
-  return () => {
-    stop();
-    latestScore = null;
-  };
-}
 
 const scenesText = (): string | null => {
   const document = filmSource.documents().get(moduleDocumentPath(SCENES_MODULE));
@@ -81,7 +77,7 @@ const sceneOrder = (text: string): string[] => {
 
 /** What a move of the scene at `index` to place `to` among the other parts would do, or why it cannot. */
 export function sceneMove(index: number, to: number): SceneMove | string {
-  if (!TIMELINE_SETTINGS.move) return words.SCENE_CANT_MOVE;
+  if (!videoFlags().moveScenes) return words.SCENE_CANT_MOVE;
   const parts = clockParts();
   const part = parts[index];
   const id = part?.key ?? null;
@@ -99,11 +95,11 @@ export function sceneMove(index: number, to: number): SceneMove | string {
 
 /** The documents a move writes: `scenes.json`, and the narration code when lines go along; else why it is refused. */
 function moveDocuments(move: SceneMove): Map<string, DocumentValue | null> | string {
-  const { start, end } = move.span;
-  const events = latestScore?.events ?? [];
-  if (events.some((event) => event.t >= start && event.t < end)) return words.MOVE_MUSIC;
   const film = decodeFilm(filmSource.documents());
-  const along = voiceAlongMove(playedScenes(clockParts()), sceneOrder(move.scenes), narrationAts(film), hasNarrationCode(film));
+  const before = playedScenes(clockParts());
+  const order = sceneOrder(move.scenes);
+  if (musicHoldsMove(scoreCode(film.modules), before, order, laidNow().items)) return words.MOVE_MUSIC;
+  const along = voiceAlongMove(before, order, narrationAts(film), hasNarrationCode(film));
   if ('why' in along) return along.why === 'voice' ? words.MOVE_VOICE_ACROSS : words.MOVE_VOICE_UNREAD;
   const documents = moduleDocuments(new Map([[SCENES_MODULE, move.scenes]]));
   if (along.changes.length === 0) return documents;
@@ -129,16 +125,18 @@ const LAND_WAIT_MS = 15_000;
 let stopLanding: (() => void) | null = null;
 
 /** Once the film plays the scenes in `order`, puts the playhead at the start of scene `id` and, when focus was on the strip or nowhere, focus on its card. */
-function landOn(id: string, order: readonly string[]): void {
+function landOn(id: string, order: readonly string[], placed = false): void {
   stopLanding?.();
   const wanted = order.join('\n');
   const settle = (state: FilmState): boolean => {
-    if (state.stage !== 'ready' || state.scenes === null || state.scenes.scenes.map((scene) => scene.id).join('\n') !== wanted) return false;
+    if (state.stage !== 'ready' || state.scenes === null || (!placed && state.scenes.scenes.map((scene) => scene.id).join('\n') !== wanted))
+      return false;
     const parts = state.clock?.parts ?? [];
     // The list changes as soon as it is written; the parts once the stage has loaded the film in the new order.
-    const played = [...new Set(parts.flatMap((part) => partSceneId(part) ?? []))];
+    const played = placed ? parts.map((p) => p.key ?? '') : [...new Set(parts.flatMap((part) => partSceneId(part) ?? []))];
+    if (placed && played.join('\n') !== wanted) return false;
     if (played.join('\n') !== order.filter((each) => played.includes(each)).join('\n')) return false;
-    const index = parts.findIndex((part) => partSceneId(part) === id);
+    const index = parts.findIndex((part) => (placed ? part.key : partSceneId(part)) === id);
     const part = parts[index];
     if (part === undefined) return true;
     seekTo(part.playStart);
@@ -159,6 +157,45 @@ function landOn(id: string, order: readonly string[]): void {
   stopLanding = stop;
 }
 
+interface OrderChange {
+  id: string;
+  was: string[];
+  now: string[];
+  documents: Map<string, DocumentValue | null>;
+  placed: boolean;
+}
+function planSceneMove(index: number, to: number): OrderChange | string {
+  const raw = scenesText(),
+    state = useFilm.getState(),
+    parts = clockParts();
+  const id = parts[index]?.key;
+  if (!videoFlags().moveScenes || !id || !raw || !state.scenes || state.film?.cut || index === to || to < 0 || to >= parts.length)
+    return words.SCENE_CANT_MOVE;
+  const text = recordText(RECUT_MODULE);
+  if (recordVersion(text, 'scenes') === 'later' || !recutUpToDate()) return words.SCENE_CANT_MOVE;
+  const recut = parseRecutRecord(text);
+  // A clip that can move along with all its cues still has a direct edit.
+  if (isVideoSceneId(id) && !parts[index]?.piece && !recut.scenes.some((row) => row.place)) {
+    const move = sceneMove(index, to);
+    if (typeof move !== 'string') {
+      const documents = moveDocuments(move);
+      if (typeof documents !== 'string') return { id, documents, was: sceneOrder(raw), now: sceneOrder(move.scenes), placed: false };
+      if (documents !== words.MOVE_MUSIC) return documents;
+    }
+  }
+  const was = parts.flatMap((p) => p.key ?? []);
+  if (was.length !== parts.length || new Set(was).size !== was.length) return words.SCENE_CANT_MOVE;
+  const now = was.toSpliced(index, 1).toSpliced(to, 0, id);
+  const film = decodeFilm(filmSource.documents());
+  const blocked = canPlaceWithVoice(parts, now, state.scenes.scenes, narrationAts(film), hasNarrationCode(film));
+  if (blocked) return blocked === 'voice' ? words.MOVE_VOICE_ACROSS : words.MOVE_VOICE_UNREAD;
+  const source = sourcePieces(state.scenes.scenes, recut).map((scene) => scene.id);
+  const update = placeScene(recut, source, id, now[to + 1] ?? null);
+  if (update === recut) return words.SCENE_CANT_MOVE;
+  const documents = moduleDocuments(new Map([[RECUT_MODULE, serializeRecutRecord(update)]]));
+  return { id, was, now, documents, placed: true };
+}
+
 /** Moves the scene at `index` one place earlier (-1) or later (1); `false` when it did not move, after saying why. */
 export const moveScene = (index: number, step: -1 | 1): boolean => moveSceneToPlace(index, index + step);
 
@@ -168,21 +205,13 @@ export function moveSceneToPlace(index: number, to: number): boolean {
     toast.add({ title: words.moveWhileWorking(agentName()) });
     return false;
   }
-  const before = scenesText();
-  const move = sceneMove(index, to);
-  if (typeof move === 'string') {
-    toast.add({ title: move });
+  const result = planSceneMove(index, to);
+  if (typeof result === 'string') {
+    toast.add({ title: result });
     return false;
   }
-  const documents = moveDocuments(move);
-  if (typeof documents === 'string') {
-    toast.add({ title: documents });
-    return false;
-  }
-  const id = clockParts()[index]?.key ?? null;
-  if (before === null || id === null) return false;
-  const was = sceneOrder(before);
-  const now = sceneOrder(move.scenes);
+  const { id, now, was, documents, placed } = result;
+  const before = now[now.indexOf(id) + 1] ?? null;
   // Undo and redo take turns: after an undo the scenes are as they were, after a redo as the move left them.
   let undone = false;
   const wrote = writeStep(documents, words.MOVE_SCENE, words.MOVE_STALE, {
@@ -190,14 +219,14 @@ export function moveSceneToPlace(index: number, to: number): boolean {
     redo: words.MOVE_REDONE,
     then: () => {
       undone = !undone;
-      landOn(id, undone ? was : now);
+      landOn(id, undone ? was : now, placed);
     },
   });
   if (!wrote) return false;
   const name = labelOf(id);
-  const said = move.before === null ? words.movedToEnd(name) : words.movedBefore(name, labelOf(move.before));
+  const said = before === null ? words.movedToEnd(name) : words.movedBefore(name, labelOf(before));
   announce(said);
   showToolbarNote({ key: `moved:${index}`, text: said });
-  landOn(id, now);
+  landOn(id, now, placed);
   return true;
 }

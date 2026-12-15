@@ -91,12 +91,12 @@ describe('flow direction', () => {
 
   it('moves one dash period per loop, negative towards the to end', () => {
     assert.equal(ARROW_FLOW.period, ARROW_STROKE.dash[0]! + ARROW_STROKE.dash[1]!);
-    assert.equal(ARROW_FLOW.period, 11);
+    assert.equal(ARROW_FLOW.period, 16);
     assert.equal(ARROW_FLOW.seconds, 0.5);
     assert.equal(arrowFlowDashOffset(0), 0);
     assert.equal(arrowFlowDashOffset(0, true), 0);
-    assert.ok(Math.abs(arrowFlowDashOffset(0.3) + 3.3) < 1e-9);
-    assert.ok(Math.abs(arrowFlowDashOffset(0.3, true) - 3.3) < 1e-9);
+    assert.ok(Math.abs(arrowFlowDashOffset(0.3) + 4.8) < 1e-9);
+    assert.ok(Math.abs(arrowFlowDashOffset(0.3, true) - 4.8) < 1e-9);
     assert.equal(arrowFlowDashOffset(1), 0, 'a whole period is back at the start');
   });
 });

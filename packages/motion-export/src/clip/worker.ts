@@ -17,7 +17,7 @@ const answer = (message: VideoJobAnswer, transfer: Transferable[] = []): void =>
 async function run(job: VideoJob): Promise<void> {
   try {
     if (job.job === 'read') {
-      answer({ kind: 'read', facts: await readVideoFile(job.file) });
+      answer({ kind: 'read', facts: await readVideoFile(job.file, job.longest === true) });
       return;
     }
     const part = await convertVideoPart(job.file, {

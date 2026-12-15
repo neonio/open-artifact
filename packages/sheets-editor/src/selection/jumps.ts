@@ -1,10 +1,12 @@
 import type { LineSizes } from '../model/line-sizes.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { KeyMove } from './keyboard.ts';
-import type { CellArea, CellPosition } from './model.ts';
+import type { AxesToShow, CellArea, CellPosition } from './model.ts';
+import type { CellId } from '../model/workbook.ts';
 import { layoutOfView } from '../grid/layout.ts';
-import { areaOfPosition, shownPositionInMerge, keyMoveOriginOf, isSameCell, moveActiveCellTo, selectedArea, isSameBoxOnGrid } from './model.ts';
+import { areaOfPosition, shownPositionInMerge, keyMoveOriginOf, isSameCell, moveActiveCellTo, selectedArea, isSameBoxOnGrid, BOTH_AXES, anchorCellOf } from './model.ts';
 import { stepOriginInMerge, skipHiddenLines, cellToLandOn, scrollAfterExtendingSelection } from './keyboard.ts';
+import { lowerBoundIndex } from '../model/line-ids.ts';
 import { isInSpan, cellsHeightAboveFloats, frozenRowsHeight, clampScrollKeepingReach } from '../grid/geometry.ts';
 import { tallestStickyHeaderOverColumn } from '../grid/sticky-headers.ts';
 import { shownLineAtOrBefore, shownLineAtOrAfter } from '../model/line-sizes.ts';
@@ -104,34 +106,37 @@ export function edgeOfDataFrom(state: PageState, reads: ReadsWithTextMeasurer, c
   return cellAt(walkToDataEdge(filledIndexes, startIndex, firstStep, stepVisible));
 }
 export function filledCellTester(state: PageState, reads: ReadsWithTextMeasurer): FilledCellTest {
-  let { sheetId } = state;
-  let { rowCount, columnCount } = layoutOfView(state, reads);
-  let wholeSheet = {
-    topRowIndex: 0,
-    leftColumnIndex: 0,
-    rowCount,
-    columnCount,
-  };
-  let filledKeys = new Set<number>();
-  let keyOf = (rowIndex: number, columnIndex: number) => rowIndex * columnCount + columnIndex;
-  for (let filledCell of reads.cellsOnShowIn(sheetId, wholeSheet)) {
-    let position = reads.positionOfCell(filledCell);
-    if (position === null) throw Error('a filled cell is not in the sheet');
-    filledKeys.add(keyOf(position.rowIndex, position.columnIndex));
-  }
+  let { sheetId } = state,
+    { rowCount, columnCount } = layoutOfView(state, reads),
+    wholeSheet = {
+      topRowIndex: 0,
+      leftColumnIndex: 0,
+      rowCount,
+      columnCount,
+    },
+    columnsOnShowByRow: number[][] = [],
+    hasCellOnShow = (rowIndex: number, columnIndex: number): boolean => {
+      let columnsOnShow = (columnsOnShowByRow[rowIndex] ??= reads.columnIndexesOnShowIn(sheetId, rowIndex));
+      return columnsOnShow[lowerBoundIndex(columnsOnShow, columnIndex)] === columnIndex;
+    },
+    keyOf = (rowIndex: number, columnIndex: number): number => rowIndex * columnCount + columnIndex,
+    /** Cells a merge makes filled or empty, unlike what they hold. */
+    turnedByMerge = new Set<number>();
   for (let mergedArea of reads.mergedAreasIn(sheetId, wholeSheet)) {
-    let isAnchorFilled = filledKeys.has(keyOf(mergedArea.topRowIndex, mergedArea.leftColumnIndex));
+    let [firstColumn, lastColumn] = [mergedArea.leftColumnIndex, mergedArea.leftColumnIndex + mergedArea.columnCount - 1],
+      isAnchorFilled = hasCellOnShow(mergedArea.topRowIndex, firstColumn);
     for (let rowIndex = mergedArea.topRowIndex; rowIndex < mergedArea.topRowIndex + mergedArea.rowCount; rowIndex += 1)
-      for (let columnIndex = mergedArea.leftColumnIndex; columnIndex < mergedArea.leftColumnIndex + mergedArea.columnCount; columnIndex += 1)
-        if (isAnchorFilled) filledKeys.add(keyOf(rowIndex, columnIndex));
-        else filledKeys.delete(keyOf(rowIndex, columnIndex));
+      for (let columnIndex = firstColumn; columnIndex <= lastColumn; columnIndex += 1)
+        if (hasCellOnShow(rowIndex, columnIndex) !== isAnchorFilled) turnedByMerge.add(keyOf(rowIndex, columnIndex));
   }
-  let isFilled = (rowIndex: number, columnIndex: number) =>
-    isInSpan(rowIndex, 0, rowCount) && isInSpan(columnIndex, 0, columnCount) && filledKeys.has(keyOf(rowIndex, columnIndex));
-  return (rowSpan: IndexEnds, columnSpan: IndexEnds) => {
+  let isFilled = (rowIndex: number, columnIndex: number): boolean =>
+    isInSpan(rowIndex, 0, rowCount) &&
+    isInSpan(columnIndex, 0, columnCount) &&
+    hasCellOnShow(rowIndex, columnIndex) !== turnedByMerge.has(keyOf(rowIndex, columnIndex));
+  return (rowSpan, columnSpan) => {
     for (let rowIndex = rowSpan[0]; rowIndex <= rowSpan[1]; rowIndex += 1)
-      for (let columnIndex = columnSpan[0]; columnIndex <= columnSpan[1]; columnIndex += 1) if (isFilled(rowIndex, columnIndex)) return true;
-    return false;
+      for (let columnIndex = columnSpan[0]; columnIndex <= columnSpan[1]; columnIndex += 1) if (isFilled(rowIndex, columnIndex)) return !0;
+    return !1;
   };
 }
 export function growToCurrentRegion(isFilledIn: FilledCellTest, area: CellArea): CellArea {
@@ -279,20 +284,24 @@ export function scrollForPage(state: PageState, reads: ReadsWithTextMeasurer, fr
     ),
   };
 }
-export function jumpSelection(state: PageState, reads: ReadsWithTextMeasurer, jump: Jump, isExtending: boolean): PageState | null {
+/** The selection after a jump, or the selection grown to its target; `scrollsToTarget` scrolls back over frozen lines the jump lands in. */
+export function jumpSelection(state: PageState, reads: ReadsWithTextMeasurer, jump: Jump, isExtending: boolean, scrollsToTarget: boolean): PageState | null {
   let startPosition = reads.positionOfCell(isExtending ? state.selectionCorner : keyMoveOriginOf(state));
   if (startPosition === null) return null;
   let visiblePosition = shownPositionInMerge(state, reads, startPosition);
   let from = jump.kind === 'page' ? pageStartRow(state, reads, visiblePosition, jump.by) : visiblePosition;
   let target = jumpTarget(state, reads, jump, from, isExtending);
-  let targetCell = isExtending ? reads.cellIdAt(state.sheetId, target.rowIndex, target.columnIndex) : cellToLandOn(state, reads, target);
+  let targetCell = isExtending
+    ? reads.cellIdAt(state.sheetId, target.rowIndex, target.columnIndex)
+    : cellToLandOn(state, reads, target);
   if (targetCell === null) return null;
   let scrolledState = jump.kind === 'page' ? scrollForPage(state, reads, from, target) : state;
-  if (!isExtending) return moveActiveCellTo(scrolledState, reads, targetCell);
+  let scrolledToTarget = scrollsToTarget ? scrollToJumpTarget(scrolledState, reads, jump, targetCell) : scrolledState;
+  if (!isExtending) return moveActiveCellTo(scrolledToTarget, reads, targetCell);
   if (isSameCell(targetCell, state.selectionCorner)) return null;
   return scrollAfterExtendingSelection(
     {
-      ...scrolledState,
+      ...scrolledToTarget,
       selectionCorner: targetCell,
     },
     reads,
@@ -303,17 +312,62 @@ export function jumpSelection(state: PageState, reads: ReadsWithTextMeasurer, ju
     },
   );
 }
-export function jumpOrExtendSelection(state: PageState, reads: ReadsWithTextMeasurer, jump: Jump, isExtending: boolean): PageState {
-  if (!isExtending) return jumpSelection(state, reads, jump, false) ?? state;
-  let selectedBefore = selectedArea(state, reads);
-  let layout = layoutOfView(state, reads);
-  let jumped: PageState | null = jumpSelection(state, reads, jump, true);
+export function jumpOrExtendSelection(
+  state: PageState,
+  reads: ReadsWithTextMeasurer,
+  jump: Jump,
+  isExtending: boolean,
+  scrollsToTarget: boolean = !1,
+): PageState {
+  if (!isExtending) return jumpSelection(state, reads, jump, !1, scrollsToTarget) ?? state;
+  let selectedBefore = selectedArea(state, reads),
+    layout = layoutOfView(state, reads),
+    jumped = jumpSelection(state, reads, jump, !0, scrollsToTarget);
   while (jumped !== null) {
     let selectedNow = selectedArea(jumped, reads);
-    if (selectedNow === null || selectedBefore === null || !isSameBoxOnGrid(layout, selectedNow, selectedBefore)) return jumped;
-    jumped = jumpSelection(jumped, reads, jump, true);
+    if (selectedNow === null || selectedBefore === null || !isSameBoxOnGrid(layout, selectedNow, selectedBefore))
+      return jumped;
+    jumped = jumpSelection(jumped, reads, jump, !0, scrollsToTarget);
   }
   return state;
+}
+
+/** The axes along which a jump goes back toward the sheet's start, where it may land under frozen lines. */
+export function axesOfJump(jump: Jump): AxesToShow {
+  switch (jump.kind) {
+    case 'startOfRow':
+      return {
+        rows: !1,
+        columns: !0,
+      };
+    case 'startOfSheet':
+      return BOTH_AXES;
+    case 'edgeOfData':
+      return {
+        rows: jump.rowDelta < 0,
+        columns: jump.columnDelta < 0,
+      };
+    case 'endOfRow':
+    case 'endOfSheet':
+    case 'page':
+      return {
+        rows: !1,
+        columns: !1,
+      };
+  }
+}
+
+/** Scrolls back to the start of an axis when the jump toward it lands among its frozen lines. */
+export function scrollToJumpTarget(state: PageState, reads: ReadsWithTextMeasurer, jump: Jump, targetCell: CellId): PageState {
+  let target = reads.positionOfCell(anchorCellOf(reads, targetCell));
+  if (target === null || state.mode.kind === 'editing') return state;
+  let { frozenRowCount, frozenColumnCount } = layoutOfView(state, reads),
+    { rows, columns } = axesOfJump(jump);
+  return {
+    ...state,
+    scrollLeft: columns && target.columnIndex < frozenColumnCount ? 0 : state.scrollLeft,
+    scrollTop: rows && target.rowIndex < frozenRowCount ? 0 : state.scrollTop,
+  };
 }
 export const visibleIndexStepper =
   (edges: LineSizes, count: number, direction: number) =>

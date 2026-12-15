@@ -3,12 +3,42 @@
  * which slides it pages through and where it stays when the deck changes.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { INLINE_VIEW_FRAGMENT } from '@openartifactsai/protocol';
 
 /** The page is framed by another and was opened at the inline fragment. */
 export function isInlineView(win: { parent: unknown; location: { hash: string } }): boolean {
   return win.parent !== win && win.location.hash === INLINE_VIEW_FRAGMENT;
 }
+
+export type DeckSurface = 'editor' | 'inline' | 'thumbnail';
+
+/** A plain iframe is a reader. A regular editor is also framed, but has a
+ * connection to its Shell. A card can remove rights, never grant them. */
+export function deckSurface(framed: boolean, hosted: boolean, hash: string, card: string | null, capture: boolean): DeckSurface {
+  if (capture || hash === '#view-thumbnail') return 'thumbnail';
+  if (!framed) return 'editor';
+  if (card === 'read' || hash === INLINE_VIEW_FRAGMENT || hash === '#view-pieces' || hash === '#watch') return 'inline';
+  return hosted ? 'editor' : 'inline';
+}
+
+export function editorInCard(): boolean {
+  if (typeof window === 'undefined' || window.parent === window) return false;
+  return window.parent !== window.top || new URLSearchParams(location.search).get('open_artifacts_card') === 'edit';
+}
+
+/** A card's hover/focus treatment is local to its window. */
+export function watchCardFocus(): void {
+  if (!editorInCard()) return;
+  const root = document.documentElement;
+  const refresh = () => {
+    root.dataset.slideCard = document.hasFocus() || root.matches(':hover') ? 'active' : 'away';
+  };
+  refresh();
+  for (const name of ['focus', 'blur']) window.addEventListener(name, refresh);
+  for (const name of ['pointerenter', 'pointerleave']) root.addEventListener(name, refresh);
+}
+
 
 /** The slides to page through: the ones that are not skipped, or all of them when every slide is. */
 export function inlineSlides(order: readonly string[], skipped: (id: string) => boolean): string[] {
@@ -29,7 +59,7 @@ export function slideAfterChange(slides: readonly string[], current: string | nu
 /** What the pager says, and what screen readers hear when the slide changes. */
 export function pagerText(index: number, count: number, title: string | undefined): { counter: string; announcement: string } {
   const counter = `${index + 1} / ${count}`;
-  const place = `Slide ${index + 1} of ${count}`;
+  const place = uiFormat`Slide ${index + 1} of ${count}`;
   return { counter, announcement: title ? `${place}: ${title}` : place };
 }
 

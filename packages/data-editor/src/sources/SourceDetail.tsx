@@ -1,14 +1,16 @@
+import { uiText } from '../i18n/locale.ts';
 import { useMemo, useState, type ReactElement } from 'react';
-import { BadgeCheck, Pencil, SquareArrowOutUpRight } from 'lucide-react';
+import { BadgeCheck, Clock, Pencil, SquareArrowOutUpRight } from 'lucide-react';
 import { IconButton, Tooltip } from '@openartifactsai/ui';
-import { getDatasetQuery, getLinkHost, type Dataset, type DatasetRun, type GetRun, type Parameters } from '@openartifactsai/data-core';
+import { getDatasetQuery, getLinkHost, getUnquotedQueryParameters, type Dataset, type DatasetRun, type GetRun, type Parameters } from '@openartifactsai/data-core';
 import { getCalculationWaits } from '../data/calculations.ts';
 import { getLastSuccessfulRun, isFailedDatasetRun } from '../data/query-store.ts';
-import { getDatasetNotice } from '../data/status.ts';
+import { formatUpdatedAgo, getDatasetNotice, getDatasetUpdatedAt } from '../data/status.ts';
 import type { SourcePick } from '../state/sources-ui.ts';
 import { OPEN_CERTIFICATION_TEXT, getCertificationWords, type CertificationWords } from './certified.ts';
+import { FilterCount, FilterScope, QueryFilters, useSharedQuery } from './QueryFilters.tsx';
 import { ExpandableDescription } from './code.tsx';
-import { getSettledRun, getShownCalls, getSourceRowStatus, type ConnectionStates } from './grouping.ts';
+import { getSettledRun, getShownCalls, getSourceRowStatus, isDatasetLoading, type ConnectionStates } from './grouping.ts';
 import {
   CalculationFormula,
   CalculationWaits,
@@ -21,7 +23,7 @@ import {
   ToolCallsDetails,
   type DetailSection,
 } from './parts.tsx';
-import { describeDatasetResult, getFocusedNumber, getResultHighlightTarget, getShownDatasetResult } from './result.ts';
+import { describeDatasetResult, getFocusedNumber, getResultFreshness, getResultHighlightTarget, getShownDatasetResult } from './result.ts';
 import { DatasetResult, RecordView, ResultMetadata } from './ResultView.tsx';
 import { SourceStatusReason, type ConnectSource } from './SourceRow.tsx';
 import {
@@ -35,7 +37,6 @@ import {
   RESULT_LABEL,
   TRANSFORM_LABEL,
   UNUSED_SOURCE_DESCRIPTION,
-  UNUSED_SOURCE_LABEL,
   connectorSaidLabel,
   editFileOfLabel,
   editSourceLabel,
@@ -131,6 +132,8 @@ export function SourceDetail({
   const { source } = ds;
   const title = ds.title || ds.id;
   const query = getDatasetQuery(ds);
+  const names = useMemo(() => query === undefined ? [] : getUnquotedQueryParameters(query), [query]);
+  const shared = useSharedQuery(ds);
   const editable = query !== undefined && canEdit;
   const shown = useMemo(() => getShownDatasetResult(ds, run), [ds, run]);
   const settled = getSettledRun(run);
@@ -145,8 +148,11 @@ export function SourceDetail({
   const cell = pick !== null && pick.id === ds.id && (pick.row !== undefined || pick.field !== undefined) ? pick : null;
   const target = useMemo(() => (shown === null || cell === null ? null : getResultHighlightTarget(shown, cell)), [shown, cell]);
   const focusedNumber = useMemo(() => (cell === null ? null : getFocusedNumber(shown, cell)), [shown, cell]);
+  const lastUpdate = getDatasetUpdatedAt(ds, run);
+  const awaitingFirst = shown === null && notice === null && isDatasetLoading(ds, settled);
+  const age = !running && isDatasetLoading(ds, run) ? { text: LOADING_LABEL, heard: LOADING_LABEL, title: undefined } : getResultFreshness(ds, run, now);
   const isFile = source.kind === 'file';
-  const resultId = isFile ? 'File' : 'Result';
+  const resultId = isFile ? uiText('File') : uiText('Result');
   const [open, setOpen] = useState<string | null>(cell !== null && focusedNumber === null && shown !== null ? resultId : null);
   const [seenPick, setSeenPick] = useState(cell);
   if (seenPick !== cell) {
@@ -161,11 +167,14 @@ export function SourceDetail({
   const sections: DetailSection[] = [];
   if (query !== undefined)
     sections.push({
-      id: 'Query',
-      title: QUERY_LABEL,
+      id: uiText('Query'),
+      title: <span className="inline-flex items-center">{QUERY_LABEL}<FilterCount count={names.length} /></span>,
       body: (
         <>
-          <QueryArgumentFields call={query} {...(ds.langs === undefined ? {} : { langs: ds.langs })} params={params} />
+          <FilterScope key={ds.id}>
+            <QueryArgumentFields call={query} {...(ds.langs === undefined ? {} : { langs: ds.langs })} params={params} />
+            <QueryFilters call={query} params={params} names={names} shared={shared} />
+          </FilterScope>
           {calls !== undefined && calls.length > 0 ? <ToolCallsDetails calls={calls} /> : null}
           <p className="text-xs text-fg-muted [overflow-wrap:anywhere]">{[query.connector, query.tool].filter((part) => part !== '').join(' · ')}</p>
           {failed && settled.meta !== undefined && settled.meta.length > 0 ? (
@@ -179,11 +188,11 @@ export function SourceDetail({
     });
   const lastMeta = getLastSuccessfulRun(run)?.table?.meta ?? [];
   const showsCode = isFile && lastMeta.some((entry) => entry.type === 'code');
-  if (showsCode) sections.push({ id: 'Code', title: CODE_LABEL, body: <ResultMetadata meta={lastMeta} /> });
-  if (ds.loader !== undefined) sections.push({ id: 'Transform', title: TRANSFORM_LABEL, body: <LoaderDetails loader={ds.loader} /> });
+  if (showsCode) sections.push({ id: uiText('Code'), title: CODE_LABEL, body: <ResultMetadata meta={lastMeta} /> });
+  if (ds.loader !== undefined) sections.push({ id: uiText('Transform'), title: TRANSFORM_LABEL, body: <LoaderDetails loader={ds.loader} /> });
   if (source.kind === 'calc' && source.code !== undefined && source.code !== '')
     sections.push({
-      id: 'Formula',
+      id: uiText('Formula'),
       title: FORMULA_LABEL,
       body: (
         <CalculationFormula
@@ -225,12 +234,11 @@ export function SourceDetail({
     });
 
   return (
-    <div className="flex min-w-0 flex-col gap-3" aria-label={title}>
+    <div className="flex min-w-0 flex-col gap-3 outline-none" data-source-detail="" role="group" tabIndex={-1} aria-label={title}>
       <div className="flex flex-col gap-1">
         <div className="flex items-start gap-1">
           <h2 className="m-0 flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-[15px] font-semibold text-fg [overflow-wrap:anywhere]">
             {title}
-            {unused ? <span className="rounded-full bg-surface-2 px-1.5 py-0.5 text-[11px] font-medium text-fg-muted">{UNUSED_SOURCE_LABEL}</span> : null}
             {failed ? null : <SourceStatusReason status={status} />}
           </h2>
           {linkHost === '' && !editable ? null : (
@@ -249,6 +257,13 @@ export function SourceDetail({
         {certified === null ? null : <CertifiedLine certified={certified} />}
         {ds.description === '' ? null : <ExpandableDescription text={ds.description} />}
         {unused ? <p className="text-[13px] text-fg-muted">{UNUSED_SOURCE_DESCRIPTION}</p> : null}
+        {age.text && (lastUpdate !== null || awaitingFirst) && (
+          <p data-source-updated="" title={age.title} className="flex items-center gap-1 text-xs text-fg-muted">
+            <Clock aria-hidden className="size-3.5" />
+            <span aria-hidden>{lastUpdate !== null && !isFile && !running && age.text !== LOADING_LABEL ? formatUpdatedAgo(lastUpdate, now) : age.text}</span>
+            <span className="sr-only">{age.heard}</span>
+          </p>
+        )}
       </div>
       {focusedNumber === null ? null : <FocusedSourceNumber number={focusedNumber} />}
       {notice === null ? null : (

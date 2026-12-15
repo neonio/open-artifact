@@ -8,6 +8,7 @@
  * and the deck's typefaces are copied into it.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, Pause, Play, RotateCcw } from 'lucide-react';
@@ -21,6 +22,7 @@ import { COPIED_HEAD, openPopup, popupRoot } from '../../services/popups.ts';
 import { resetClock, toggleClock } from '../../lib/present-controls.ts';
 import { SlideView, type RenderOptions } from '../../render/SlideView.tsx';
 import { NotesEditor } from '../NotesPane.tsx';
+import { NotesSizeControl, useNotesSize } from './NotesSize.tsx';
 import type { ShowPosition } from './Presenter.tsx';
 
 /** The show's clock: running since `startedAt`, frozen at `pausedAt` while paused. */
@@ -34,7 +36,7 @@ export interface ShowClock {
  * null when the browser blocked it.
  */
 export function openSpeakerPopup(): Window | null {
-  return openPopup({ name: 'open-artifacts-slides-speaker', features: 'popup,width=1100,height=720', title: 'Speaker notes', bodyClass: 'm-0 bg-canvas text-fg antialiased' });
+  return openPopup({ name: 'open-artifacts-slides-speaker', features: 'popup,width=1100,height=720', title: uiText('Speaker notes'), bodyClass: 'm-0 bg-canvas text-fg antialiased' });
 }
 
 /** Keeps a pop-up's typefaces in step with the deck, and copies styles the editor adds later (lazy CSS) into it. */
@@ -123,12 +125,14 @@ export function SpeakerWindow({ popup, onClosed, ...props }: SpeakerWindowProps)
   return createPortal(<SpeakerView popup={popup} {...props} />, container);
 }
 
+const NOTES_BASE_PX = 18;
+
 function SpeakerView({ popup, position, index, count, steps, nextId, clock, onClock, onNext, onPrevious }: Omit<SpeakerWindowProps, 'onClosed'>): ReactNode {
   const slide = useDeck((s) => s.slides[position.id]?.slide);
   const nextSlide = useDeck((s) => (nextId ? s.slides[nextId]?.slide : undefined));
   const [now, setNow] = useState(Date.now());
   const [width, setWidth] = useState(popup.innerWidth);
-  const [notesSize, setNotesSize] = useState(20);
+  const [notesSize, setNotesSize] = useNotesSize();
 
   useEffect(() => {
     const tick = setInterval(() => setNow(Date.now()), 500);
@@ -144,7 +148,7 @@ function SpeakerView({ popup, position, index, count, steps, nextId, clock, onCl
   const paused = clock.pausedAt !== null;
   const elapsed = (clock.pausedAt ?? now) - clock.startedAt;
   const moreBuilds = position.done < steps;
-  const nextLabel = moreBuilds ? `Next: build ${position.done + 1} of ${steps}` : nextSlide ? `Next: slide ${index + 2}` : 'End of presentation';
+  const nextLabel = moreBuilds ? uiFormat`Next: build ${position.done + 1} of ${steps}` : nextSlide ? uiFormat`Next: slide ${index + 2}` : uiText('End of presentation');
   const currentW = Math.max(240, Math.floor(width * 0.56) - 32);
   const nextW = Math.max(160, width - currentW - 72);
 
@@ -152,20 +156,20 @@ function SpeakerView({ popup, position, index, count, steps, nextId, clock, onCl
     <div className="flex h-full flex-col gap-3 p-4">
       <header className="flex items-center gap-3">
         <span className="text-sm font-medium tabular-nums">
-          Slide {index + 1} of {count}
+          {uiFormat`Slide ${index + 1} of ${count}`}
         </span>
         <span className="flex-1" />
-        <span className={cn('font-mono text-2xl tabular-nums', paused && 'text-fg-muted')} aria-label="Elapsed time">
+        <span className={cn('font-mono text-2xl tabular-nums', paused && 'text-fg-muted')} aria-label={uiText('Elapsed time')}>
           {formatElapsed(elapsed)}
         </span>
         {/* Tooltips would open in the main window: the popup's buttons go without. */}
         <IconButton
           noTooltip
-          label={paused ? 'Resume timer' : 'Pause timer'}
+          label={paused ? uiText('Resume timer') : uiText('Pause timer')}
           icon={paused ? <Play className="size-4" /> : <Pause className="size-4" />}
           onClick={() => onClock(toggleClock(clock, Date.now()))}
         />
-        <IconButton noTooltip label="Reset timer" icon={<RotateCcw className="size-4" />} onClick={() => onClock(resetClock(clock, Date.now()))} />
+        <IconButton noTooltip label={uiText('Reset timer')} icon={<RotateCcw className="size-4" />} onClick={() => onClock(resetClock(clock, Date.now()))} />
       </header>
 
       <div className="flex min-h-0 flex-1 gap-6">
@@ -173,16 +177,11 @@ function SpeakerView({ popup, position, index, count, steps, nextId, clock, onCl
           <Preview slide={slide} done={position.done} width={currentW} />
           <div className="flex min-h-0 flex-1 flex-col rounded-md border border-line bg-surface">
             <div className="flex items-center gap-1 border-b border-line px-3 py-1 text-xs text-fg-muted">
-              <span className="flex-1">Speaker notes</span>
-              <Button size="sm" variant="ghost" aria-label="Smaller notes" onClick={() => setNotesSize((n) => Math.max(12, n - 2))}>
-                A−
-              </Button>
-              <Button size="sm" variant="ghost" aria-label="Larger notes" onClick={() => setNotesSize((n) => Math.min(48, n + 2))}>
-                A+
-              </Button>
+              <span className="flex-1">{uiText('Speaker notes')}</span>
+              <NotesSizeControl size={notesSize} onSize={setNotesSize} />
             </div>
-            <div className="min-h-0 flex-1" style={{ fontSize: notesSize }}>
-              <NotesEditor key={position.id} slideId={position.id} className="h-full w-full resize-none bg-transparent px-3 py-2 leading-relaxed text-fg outline-none placeholder:text-fg-subtle [font-size:inherit]" />
+            <div className="min-h-0 flex-1" style={{ fontSize: NOTES_BASE_PX * notesSize }}>
+              <NotesEditor key={position.id} slideId={position.id} label={uiText('Speaker notes')} className="h-full w-full resize-none bg-transparent px-3 py-2 leading-relaxed text-fg outline-none placeholder:text-fg-subtle [font-size:inherit]" />
             </div>
           </div>
         </div>
@@ -194,15 +193,15 @@ function SpeakerView({ popup, position, index, count, steps, nextId, clock, onCl
             <Preview slide={nextSlide} done={0} width={nextW} />
           ) : (
             <div className="flex items-center justify-center rounded-md border border-dashed border-line text-xs text-fg-subtle" style={{ width: nextW, height: (nextW * 9) / 16 }}>
-              End of presentation
+              {uiText('End of presentation')}
             </div>
           )}
           <div className="mt-2 flex gap-2">
             <Button icon={<ChevronLeft className="size-4" />} disabled={index === 0 && position.done === 0} onClick={onPrevious}>
-              Previous
+              {uiText('Previous')}
             </Button>
             <Button variant="primary" disabled={!moreBuilds && !nextSlide} onClick={onNext}>
-              Next
+              {uiText('Next')}
               <ChevronRight className="size-4" />
             </Button>
           </div>

@@ -9,10 +9,10 @@
  * would leave out whoever sets it).
  */
 
-import { blockA1, columnLetters } from './addresses.ts';
+import { type Block, blockA1, columnLetters } from './addresses.ts';
 import { type EngineMessage, isObject } from './engine.ts';
 import { AgentError } from './errors.ts';
-import { type CellsOrLines, checkKeys, type SheetProtection, type SheetView, type WorkbookContents } from './workbook.ts';
+import { type CellsOrLines, checkKeys, pickSheet, type SheetProtection, type SheetView, type WorkbookContents } from './workbook.ts';
 
 /** The most open ranges one protection lists. */
 const MOST_OPEN_RANGES = 1000;
@@ -60,33 +60,33 @@ export function cellsOrLinesText(view: SheetView, range: CellsOrLines): string |
 // ---------- reads ----------
 
 /**
- * A protection as readSheets lists it. A whole sheet: `protects: "sheet"` and the ranges left `open` to everyone. One
- * range: `protects` is its A1 text (null once its cells are gone). Either way `editors`, the person ids who may edit.
+ * A protection as readSheets lists it, in setProtection's words: `range`, its A1 text (null for the whole sheet, with
+ * the `openRanges` anyone may still edit), and `editors`, the person ids who may edit there.
  */
 export function protectionListing(view: SheetView, protectionId: string, protection: SheetProtection): EngineMessage {
   const { protects, editors } = protection;
-  if (protects.kind === 'range') return { protectionId, protects: cellsOrLinesText(view, protects.range), editors };
-  const open = protects.openRanges.flatMap((range) => {
+  if (protects.kind === 'range') return { protectionId, range: cellsOrLinesText(view, protects.range), editors };
+  const openRanges = protects.openRanges.flatMap((range) => {
     const text = cellsOrLinesText(view, range);
     return text === null ? [] : [text];
   });
-  return { protectionId, protects: 'sheet', open, editors };
+  return { protectionId, range: null, ...(openRanges.length > 0 ? { openRanges } : {}), editors };
 }
 
 /**
- * The named ranges by name and the address each names now ("Sheet1!A2:A9", null once its cells are gone), as the
- * session reads them. A workbook with none is not asked.
+ * The named ranges by name and the range each names now, as a formula writes it ("Q1!B2:B9", null once its cells are
+ * gone), as the session reads them. A workbook with none is not asked.
  */
-export function namedRangesListing(workbook: WorkbookContents, answer: (request: EngineMessage) => EngineMessage): EngineMessage[] {
+export function namedRangesListing(workbook: WorkbookContents, answer: (request: EngineMessage) => EngineMessage): { name: string; range: string | null }[] {
   if (!workbook.namedRanges?.length) return [];
   const read = answer({ kind: 'readNamedRanges' });
   const listed: unknown[] = Array.isArray(read.namedRanges) ? read.namedRanges : [];
-  const out: EngineMessage[] = [];
+  const out: { name: string; range: string | null }[] = [];
   for (const entry of listed) {
     if (!isObject(entry) || !isObject(entry.namedRange) || typeof entry.namedRange.name !== 'string') continue;
     // The engine reads a name whose cells are gone as `#REF!` with no live cells: that is no address.
     const isGone = entry.liveCells === null || entry.address === '#REF!';
-    out.push({ name: entry.namedRange.name, address: typeof entry.address === 'string' && !isGone ? entry.address : null });
+    out.push({ name: entry.namedRange.name, range: typeof entry.address === 'string' && !isGone ? entry.address : null });
   }
   return out;
 }
@@ -117,85 +117,77 @@ export function withHiddenProtectedAndNamed(
   return { revision, sheets, ...(namedRanges.length > 0 ? { namedRanges } : {}), ...rest };
 }
 
-/** The cells of a sheet that hold something else than their default value: each cell, what it holds, its default. */
-export function cellsChangedFromTheirDefaults(view: SheetView, answer: (request: EngineMessage) => EngineMessage): EngineMessage[] {
+/** How many cells of a sheet hold something other than their default (what resetToDefaults would put back). */
+export function cellsChangedFromDefaults(view: SheetView, answer: (request: EngineMessage) => EngineMessage): number {
   const read = answer({ kind: 'readCellsChangedFromTheirDefaults', sheetId: view.sheetId });
-  const listed: unknown[] = Array.isArray(read.cells) ? read.cells : [];
-  return listed.flatMap((cell) => (isObject(cell) ? [{ cell: cell.address, holds: cell.held, defaultValue: cell.defaultValue }] : []));
+  return Array.isArray(read.cells) ? read.cells.length : 0;
 }
 
 // ---------- edits ----------
 
 /** The id of the range named `name`, capitals and the spaces around it aside; namedRangeIsGone when none is. */
 export function namedRangeIdOf(workbook: WorkbookContents, name: unknown): string {
-  const named = workbook.namedRanges ?? [];
-  const wanted = typeof name === 'string' ? name.trim().toLowerCase() : null;
-  const found = wanted === null ? undefined : named.find((entry) => entry.namedRange.name.toLowerCase() === wanted);
-  if (found) return found.namedRangeId;
-  const names = named.map((entry) => entry.namedRange.name);
+  const found = typeof name === 'string' ? namedRangeIdIfAny(workbook, name) : null;
+  if (found !== null) return found;
+  const names = (workbook.namedRanges ?? []).map((entry) => entry.namedRange.name);
   throw new AgentError('namedRangeIsGone', `No range has the name ${JSON.stringify(name)}${names.length ? `; the workbook names ${names.join(', ')}` : ''}.`);
 }
 
-/** saveNamedRange {name, sheet, range, inPlaceOf?}: a new name, or (inPlaceOf) a name moved to other cells or renamed. */
-export function saveNamedRangeEdit(edit: EngineMessage, view: SheetView, workbook: WorkbookContents): EngineMessage {
-  checkKeys(edit, ['name', 'sheet', 'range'], ['inPlaceOf']);
-  const { name, range } = edit;
-  if (typeof name !== 'string' || name.trim() === '') throw new AgentError('nameOfNamedRangeNotAllowed', 'name is what the cells are called in formulas, such as "Prices".');
-  if (typeof range !== 'string') throw new AgentError('rangeNotReadable', 'range is the cells the name stands for, without a sheet name: "A2:A9", columns "A:B" or rows "2:3".');
-  cellsOrLinesOf(view, range, 'range');
-  const replaced = edit.inPlaceOf === undefined ? null : namedRangeIdOf(workbook, edit.inPlaceOf);
-  return { kind: 'saveNamedRange', namedRangeId: replaced, name, sheetId: view.sheetId, address: range };
+function namedRangeIdIfAny(workbook: WorkbookContents, name: string): string | null {
+  const wanted = name.trim().toLowerCase();
+  return (workbook.namedRanges ?? []).find((entry) => entry.namedRange.name.toLowerCase() === wanted)?.namedRangeId ?? null;
 }
 
-/** removeNamedRange {name}. */
-export function removeNamedRangeEdit(edit: EngineMessage, workbook: WorkbookContents): EngineMessage {
+/**
+ * The cells a name stands for, written as a formula refers to them, sheet first: "Q1!B2:B9", "'Q1 plan'!B:B". The
+ * engine reads the whole text; the sheet and its cells are checked here.
+ */
+export function namedRangeTarget(sheets: readonly SheetView[], range: unknown): { view: SheetView; address: string } {
+  const help = 'range is the cells the name stands for as a formula writes them, with their sheet: "Q1!B2:B9", "\'Q1 plan\'!B:B".';
+  if (typeof range !== 'string') throw new AgentError('rangeNotReadable', help);
+  const bang = range.lastIndexOf('!');
+  if (bang < 1) throw new AgentError('rangeNotReadable', help);
+  const quoted = range.slice(0, bang);
+  const sheetName = /^'.*'$/.test(quoted) ? quoted.slice(1, -1).replaceAll("''", "'") : quoted;
+  const view = pickSheet([...sheets], sheetName, 'range');
+  cellsOrLinesOf(view, range.slice(bang + 1).replaceAll('$', ''), 'range');
+  return { view, address: range };
+}
+
+/** setNamedRange {name, range, inPlaceOf?}: gives the cells a name, or a name already there other cells; inPlaceOf renames a name. */
+export function setNamedRangeEdit(edit: EngineMessage, sheets: readonly SheetView[], workbook: WorkbookContents): EngineMessage {
+  checkKeys(edit, ['name', 'range'], ['inPlaceOf']);
+  const { name } = edit;
+  if (typeof name !== 'string' || name.trim() === '') throw new AgentError('nameOfNamedRangeNotAllowed', 'name is what the cells are called in formulas, such as "Sales".');
+  const { view, address } = namedRangeTarget(sheets, edit.range);
+  const replaced = edit.inPlaceOf === undefined ? namedRangeIdIfAny(workbook, name) : namedRangeIdOf(workbook, edit.inPlaceOf);
+  return { kind: 'saveNamedRange', namedRangeId: replaced, name: name.trim(), sheetId: view.sheetId, address };
+}
+
+/** deleteNamedRange {name}. */
+export function deleteNamedRangeEdit(edit: EngineMessage, workbook: WorkbookContents): EngineMessage {
   checkKeys(edit, ['name']);
   return { kind: 'removeNamedRange', namedRangeId: namedRangeIdOf(workbook, edit.name) };
 }
 
-/** A default value or a limit as the engine takes it: the text typed in a cell, "" for none. */
-export function typedOrNone(given: unknown, key: string): string {
-  if (given === null || given === '') return '';
-  if (typeof given === 'string') return given;
-  if (typeof given === 'number' && Number.isFinite(given)) return String(given);
-  throw new AgentError('unreadableEdit', `${key} is a number, or text as one would type it in the cell; null for none.`);
-}
-
 /**
- * setDefaultValues {sheet, range, defaultValue?, limits?}: what the cells go back to on a reset, and the least and
- * most number they take ({minimum, maximum}, either null). Only what is given changes; null takes it away.
+ * A limit as the engine reads it, typed in the range's first cell: a number as the cell holds it (in a percent cell
+ * 0.08 is typed 8%), a date or a time as written, "" for none.
  */
-export function defaultValuesEdit(edit: EngineMessage, view: SheetView): EngineMessage {
-  checkKeys(edit, ['sheet', 'range'], ['defaultValue', 'limits']);
-  const hasDefault = 'defaultValue' in edit;
-  const hasLimits = 'limits' in edit;
-  if (!hasDefault && !hasLimits) throw new AgentError('unreadableEdit', 'setDefaultValues changes defaultValue, limits, or both: give at least one.');
-  const block = view.range(edit.range);
-  const request: EngineMessage = { kind: 'setDefaultValuesAndLimits', cells: view.engineBlock(block) };
-  if (hasDefault) {
-    const text = typedOrNone(edit.defaultValue, 'defaultValue');
-    request.defaultValue = text === '' ? { kind: 'none' } : { kind: 'typed', text };
+export function limitText(given: unknown, key: string, kind: string | null): string {
+  const help = `${key} is a number as the cell holds it (8% is 0.08), {"date": "2026-03-15"}, {"time": "09:00"}, or null for no limit.`;
+  if (given === null) return '';
+  if (typeof given === 'number') {
+    if (!Number.isFinite(given)) throw new AgentError('unreadableEdit', help);
+    return kind === 'percent' ? `${Number((given * 100).toPrecision(15))}%` : String(given);
   }
-  if (hasLimits) {
-    const { limits } = edit;
-    if (limits !== null && !isObject(limits)) throw new AgentError('unreadableEdit', 'limits is {"minimum": 0, "maximum": 100}, either of them null, or null for no limits.');
-    const given: EngineMessage = limits ?? {};
-    checkKeys({ ...given, kind: 'limits' }, [], ['minimum', 'maximum']);
-    // The limits are read as typed in the range's top-left cell (a date, a percent, in its format).
-    request.limits = {
-      typedIn: { r: view.rowIds[block.top], c: view.columnIds[block.left] },
-      minimum: typedOrNone(given.minimum ?? null, 'minimum'),
-      maximum: typedOrNone(given.maximum ?? null, 'maximum'),
-    };
+  if (isObject(given)) {
+    const keys = Object.keys(given).join();
+    if (keys === 'date' && typeof given.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(given.date)) return given.date;
+    if (keys === 'time' && typeof given.time === 'string' && /^\d{1,2}:\d{2}(:\d{2})?$/.test(given.time)) return given.time;
+    if (keys === 'dateTime' && typeof given.dateTime === 'string' && /^\d{4}-\d{2}-\d{2}T\d{1,2}:\d{2}(:\d{2})?$/.test(given.dateTime)) return given.dateTime.replace('T', ' ');
   }
-  return request;
-}
-
-/** resetToDefaultValues {sheet, range?}: the cells, or every cell of the sheet, back to their default values. */
-export function resetToDefaultValuesEdit(edit: EngineMessage, view: SheetView): EngineMessage {
-  checkKeys(edit, ['sheet'], ['range']);
-  if (edit.range === undefined) return { kind: 'resetSheetsToDefaultValues', sheetIds: [view.sheetId] };
-  return { kind: 'resetCellsToDefaultValues', cells: view.engineBlock(view.range(edit.range)) };
+  throw new AgentError('unreadableEdit', help);
 }
 
 function existingProtection(view: SheetView, protectionId: unknown): string {
@@ -205,49 +197,78 @@ function existingProtection(view: SheetView, protectionId: unknown): string {
 }
 
 /**
- * saveProtection {sheet, protectionId?, range?, open?, editors?}: `range` alone, or the whole sheet but its `open`
- * ranges; only `editors` (person ids) may edit there, whoever makes the edits when none are named. With protectionId,
- * that protection is changed.
+ * setProtection {sheet, protection, protectionId?}: `protection` is {range} for one range, or {range: null,
+ * openRanges?} for the whole sheet but those; only its `editors` (person ids) may edit there, whoever sets it when none
+ * are named. With protectionId it says that protection anew, or (`protection: null`) takes it away.
  */
-export function saveProtectionEdit(edit: EngineMessage, view: SheetView, person: string | undefined): EngineMessage {
-  checkKeys(edit, ['sheet'], ['protectionId', 'range', 'open', 'editors']);
-  const { range, open } = edit;
-  if (range !== undefined && open !== undefined) throw new AgentError('unreadableEdit', 'A protection keeps one range, or the whole sheet with some ranges left open: give range or open, not both.');
-  if (open !== undefined && (!Array.isArray(open) || open.length > MOST_OPEN_RANGES)) throw new AgentError('unreadableEdit', `open lists the ranges anyone may still edit, at most ${MOST_OPEN_RANGES}: ["B2:C9", "5:6"].`);
-  const editors = edit.editors ?? (person === undefined ? [] : [person]);
-  if (!Array.isArray(editors) || editors.some((editor) => typeof editor !== 'string')) throw new AgentError('unreadableEdit', 'editors lists person ids, as readSheets gives them.');
+export function setProtectionEdit(edit: EngineMessage, view: SheetView, person: string | undefined): EngineMessage {
+  checkKeys(edit, ['sheet', 'protection'], ['protectionId']);
   const protectionId = edit.protectionId === undefined ? null : existingProtection(view, edit.protectionId);
+  const given = edit.protection;
+  if (given === null) {
+    if (protectionId === null) throw new AgentError('unreadableEdit', '"protection": null takes away the protection protectionId names; readSheets lists them.');
+    return { kind: 'removeProtection', sheetId: view.sheetId, protectionId };
+  }
+  if (!isObject(given)) throw new AgentError('unreadableEdit', 'protection is {"range": "B2:D9"}, {"range": null, "openRanges": ["B2:C9"]} for the whole sheet but those, or null to take one away.');
+  checkKeys({ ...given, kind: 'protection' }, ['range'], ['openRanges', 'editors']);
+  const { range, openRanges } = given;
+  if (range !== null && openRanges !== undefined) throw new AgentError('unreadableEdit', 'openRanges goes with "range": null, a protection of the whole sheet but those ranges.');
+  if (openRanges !== undefined && (!Array.isArray(openRanges) || openRanges.length > MOST_OPEN_RANGES)) throw new AgentError('unreadableEdit', `openRanges lists the ranges anyone may still edit, at most ${MOST_OPEN_RANGES}: ["B2:C9", "5:6"].`);
+  const editors = given.editors ?? (person === undefined ? [] : [person]);
+  if (!Array.isArray(editors) || editors.some((editor) => typeof editor !== 'string')) throw new AgentError('unreadableEdit', 'editors lists person ids, as readSheets gives them.');
   const protects =
-    range === undefined
-      ? { kind: 'sheet', openRanges: (Array.isArray(open) ? open : []).map((each) => cellsOrLinesOf(view, each, 'each of open')) }
+    range === null
+      ? { kind: 'sheet', openRanges: (Array.isArray(openRanges) ? openRanges : []).map((each) => cellsOrLinesOf(view, each, 'each of openRanges')) }
       : { kind: 'range', range: cellsOrLinesOf(view, range, 'range') };
   return { kind: 'saveProtection', sheetId: view.sheetId, protectionId, protection: { protects, editors } };
 }
 
-/** removeProtection {sheet, protectionId}. */
-export function removeProtectionEdit(edit: EngineMessage, view: SheetView): EngineMessage {
-  checkKeys(edit, ['sheet', 'protectionId']);
-  return { kind: 'removeProtection', sheetId: view.sheetId, protectionId: existingProtection(view, edit.protectionId) };
-}
-
-/** What an edit of this module needs of the edit it is in: its sheet, the workbook now, and who edits. */
+/** What an edit of this module needs of the applyEdits it is in. */
 export interface KeptEditContext {
   sheet: () => SheetView;
+  sheets: () => SheetView[];
   workbook: () => WorkbookContents;
   person: string | undefined;
+  /** An edit's `ranges`, as blocks of the sheet. */
+  ranges: (view: SheetView, given: unknown) => Block[];
+  /** The kind of number format a cell shows (date, percent…), or null. */
+  kindAt: (view: SheetView, row: number, column: number) => string | null;
 }
 
-const KEPT_EDITS: Readonly<Record<string, (edit: EngineMessage, context: KeptEditContext) => EngineMessage>> = {
-  saveNamedRange: (edit, { sheet, workbook }) => saveNamedRangeEdit(edit, sheet(), workbook()),
-  removeNamedRange: (edit, { workbook }) => removeNamedRangeEdit(edit, workbook()),
-  setDefaultValues: (edit, { sheet }) => defaultValuesEdit(edit, sheet()),
-  resetToDefaultValues: (edit, { sheet }) => resetToDefaultValuesEdit(edit, sheet()),
-  saveProtection: (edit, { sheet, person }) => saveProtectionEdit(edit, sheet(), person),
-  removeProtection: (edit, { sheet }) => removeProtectionEdit(edit, sheet()),
+const KEPT_EDITS: Readonly<Record<string, (edit: EngineMessage, context: KeptEditContext) => EngineMessage[]>> = {
+  setNamedRange: (edit, { sheets, workbook }) => [setNamedRangeEdit(edit, sheets(), workbook())],
+  deleteNamedRange: (edit, { workbook }) => [deleteNamedRangeEdit(edit, workbook())],
+  saveAsDefaults: (edit, { sheet, ranges }) => {
+    checkKeys(edit, ['sheet', 'ranges']);
+    const view = sheet();
+    return ranges(view, edit.ranges).map((block) => ({ kind: 'setDefaultValuesAndLimits', cells: view.engineBlock(block), defaultValue: { kind: 'whatEachCellHolds' } }));
+  },
+  removeDefaults: (edit, { sheet, ranges }) => {
+    checkKeys(edit, ['sheet', 'ranges']);
+    const view = sheet();
+    return ranges(view, edit.ranges).map((block) => ({ kind: 'setDefaultValuesAndLimits', cells: view.engineBlock(block), defaultValue: { kind: 'none' } }));
+  },
+  resetToDefaults: (edit, { sheet, ranges }) => {
+    checkKeys(edit, ['sheet', 'ranges']);
+    const view = sheet();
+    return ranges(view, edit.ranges).map((block) => ({ kind: 'resetCellsToDefaultValues', cells: view.engineBlock(block) }));
+  },
+  setLimits: (edit, { sheet, ranges, kindAt }) => {
+    checkKeys(edit, ['sheet', 'ranges', 'minimum', 'maximum']);
+    const view = sheet();
+    return ranges(view, edit.ranges).map((block) => {
+      const kind = kindAt(view, block.top, block.left);
+      const limits = { typedIn: { r: view.rowIds[block.top], c: view.columnIds[block.left] }, minimum: limitText(edit.minimum, 'minimum', kind), maximum: limitText(edit.maximum, 'maximum', kind) };
+      return { kind: 'setDefaultValuesAndLimits', cells: view.engineBlock(block), limits };
+    });
+  },
+  setProtection: (edit, { sheet, person }) => [setProtectionEdit(edit, sheet(), person)],
 };
 
-/** The engine edit for one of the agent's named range, default value or protection edits; null for any other kind. */
-export function namesAndProtectionsEdit(edit: EngineMessage, context: KeptEditContext): EngineMessage | null {
+export const KEPT_EDIT_KINDS = Object.keys(KEPT_EDITS);
+
+/** The engine edits for one of the agent's named range, default or protection edits; null for any other kind. */
+export function namesAndProtectionsEdit(edit: EngineMessage, context: KeptEditContext): EngineMessage[] | null {
   const make = typeof edit.kind === 'string' && Object.hasOwn(KEPT_EDITS, edit.kind) ? KEPT_EDITS[edit.kind] : undefined;
   return make ? make(edit, context) : null;
 }

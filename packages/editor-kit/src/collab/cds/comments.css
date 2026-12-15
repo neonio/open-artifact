@@ -502,3 +502,42 @@
     color: var(--cds-on-accent);
   }
 }
+
+/* ---------- annotation toolbar (annotate/AnnotateToolbar.tsx) ---------- */
+
+/* A 4px rim round 28px controls (34px under a finger), 13px corners, a hairline ring and soft shadows. */
+[data-annotate-tools] {
+  padding: calc(0.25rem * var(--cds-rem-scale, 1));
+  border-radius: calc(0.8125rem * var(--cds-rem-scale, 1));
+  box-shadow:
+    0 0 0 1px rgb(20 19 17 / 0.1),
+    0 1px 4px rgb(0 0 0 / 0.03),
+    0 2px 12px rgb(0 0 0 / 0.03);
+  transition: opacity 120ms ease;
+}
+[data-mode="dark"] [data-annotate-tools] {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.1),
+    0 1px 4px rgb(0 0 0 / 0.2),
+    0 2px 12px rgb(0 0 0 / 0.24);
+}
+[data-annotate-tools] [data-annotate-button] {
+  height: calc(1.75rem * var(--cds-rem-scale, 1));
+  border-radius: calc(0.5rem * var(--cds-rem-scale, 1));
+}
+[data-annotate-tools] [data-annotate-button][data-cds-icon-only] {
+  width: calc(1.75rem * var(--cds-rem-scale, 1));
+}
+@media (pointer: coarse) {
+  [data-annotate-tools] [data-annotate-button] {
+    height: calc(2.125rem * var(--cds-rem-scale, 1));
+  }
+  [data-annotate-tools] [data-annotate-button][data-cds-icon-only] {
+    width: calc(2.125rem * var(--cds-rem-scale, 1));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  [data-annotate-tools] {
+    transition: none;
+  }
+}

@@ -1,4 +1,4 @@
-import type { CauseCell, CauseOfError, CellAt, ErrorValue, SpillContents } from '@openartifactsai/sheets-core';
+import type { CauseCell, CauseOfError, CellAt, ColumnId, ErrorValue, Reference, SheetId, SpillContents } from '@openartifactsai/sheets-core';
 import type { ErrorTell } from '../messages/formula-errors.ts';
 import type { CauseOfErrorSaid, CellId, CellOnShow, ConnectedTableRead } from '../model/workbook.ts';
 import type { CellPosition } from '../selection/model.ts';
@@ -247,25 +247,7 @@ export function explainCauseOfError(
     case 'recordsAreNotHere': {
       let input = reads.cellOf(formulaCell)?.input;
       let references = input?.kind === 'formula' ? input.formula.references : [];
-      let tableNotHeld = reads
-        .listSheets()
-        .filter(({ sheetId: sheetId }) => references.some((reference) => isTableReference(reference) && reference.sheetId === sheetId))
-        .find(({ sheetId: sheetId }) => {
-          let { rows, snapshot }: Partial<ConnectedTableRead> = reads.connectedTableIn(sheetId) ?? {};
-          return rows?.kind !== 'held' || rows.rowCount !== snapshot?.rowCount;
-        });
-      if (tableNotHeld === undefined) return null;
-      let { name: table, sheetId } = tableNotHeld;
-      return reads.connectedTableIn(sheetId)?.snapshot === null
-        ? {
-            cause: 'tableIsYetToBeLoaded',
-            table,
-            sheetId,
-          }
-        : {
-            cause: cause.kind,
-            table,
-          };
+      return connectedTableOfError(reads, references);
     }
     case 'noSuchFunction':
     case 'unknownName':
@@ -448,6 +430,17 @@ export function explainCellError(readsSeen: WorkbookReads, cell: CellId): ErrorE
         tell = explainErrorPassedOn(reads, cell, causeSaid.said) ?? explainCauseOfError(reads, cell, errorCode, causeSaid.said.cause);
     }
   }
+  if (tell === null && errorCode === '#N/A') {
+    let { sheetId, columnId } = cell;
+    let sources = formulaSourcesOfColumn(reads, {
+      sheetId,
+      c: columnId,
+    });
+    tell = connectedTableOfError(
+      reads,
+      sources.filter((reference) => isTableReference(reference) && reference.sheetId !== sheetId),
+    );
+  }
   if (tell?.cause === 'cellsAreGone' && isGoneOnlyByNamedRange(reads, shown)) tell = null;
   let explained = {
     code: errorCode,
@@ -455,6 +448,42 @@ export function explainCellError(readsSeen: WorkbookReads, cell: CellId): ErrorE
   };
   if (!isTellStale) cacheOfReads.set(cellKeyOf(cell), explained);
   return explained;
+}
+
+export function connectedTableOfError(reads: WorkbookReads, references: readonly Reference[]): ErrorTell | null {
+  let tableNotHeld = reads
+    .listSheets()
+    .filter(({ sheetId }) => references.some((reference) => isTableReference(reference) && reference.sheetId === sheetId))
+    .find(({ sheetId }) => {
+      let { rows, snapshot }: Partial<ConnectedTableRead> = reads.connectedTableIn(sheetId) ?? {};
+      return rows?.kind !== 'held' || rows.rowCount !== snapshot?.rowCount;
+    });
+  if (tableNotHeld === void 0) return null;
+  let { name: table, sheetId } = tableNotHeld;
+  return reads.connectedTableIn(sheetId)?.snapshot === null
+    ? {
+        cause: 'tableIsYetToBeLoaded',
+        table,
+        sheetId,
+      }
+    : {
+        cause: 'recordsAreNotHere',
+        table,
+      };
+}
+
+export function formulaSourcesOfColumn(
+  reads: WorkbookReads,
+  { sheetId, c }: { sheetId: SheetId; c: ColumnId },
+  seen = new Set<string>(),
+): Reference[] {
+  if (seen.has(`${sheetId}/${c}`)) return [];
+  seen.add(`${sheetId}/${c}`);
+  let from = reads.connectedTableIn(sheetId)?.columns.find((column) => column.c === c)?.column.from;
+  if (from?.kind !== 'formula') return [];
+  return from.formula.references.flatMap((reference) =>
+    reference.kind === 'tableColumn' ? formulaSourcesOfColumn(reads, reference, seen).concat(reference) : reference,
+  );
 }
 export const MAX_TELL_TEXT_LENGTH = 32;
 export const UNTELLABLE_CHAR_PATTERN = /["“”„‟«»＂″‶〝〞〟\p{C}\p{Zl}\p{Zp}]/u;

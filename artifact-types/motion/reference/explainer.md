@@ -188,7 +188,7 @@ what is now known. No list of points.
 ## 6. One place for what is drawn
 
 Whatever the film counts or places is written down once, in `W.facts` in a shared module of its own
-(`modules/shared-2-facts.js`, say; `shared.js` keeps only the plan and its runner), each fact with where it came from
+(`modules/shared-2-facts.js`, say; `shared.js` keeps only the plan), each fact with where it came from
 in a comment, and every scene draws from it. Say 20, draw 20. A line that states a number is still one whole
 string literal (rough-cut.md), so it can't be built from `W`: hold each such line against the facts as you write its
 scene.

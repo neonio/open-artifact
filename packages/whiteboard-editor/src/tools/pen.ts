@@ -1,36 +1,51 @@
 /**
- * The Pen tool: freehand strokes. Samples are collected in board units and
- * previewed straight into the overlay's SVG path (no React render per
- * sample); Shift straightens the stroke's tail onto the nearest 45° line.
- * The stroke is written once, on release. The pen stays armed.
+ * The Pen tool: whatever the drawing tools have in hand. A pen, crayon,
+ * marker or brush draws freehand strokes; the eraser rubs out or takes whole
+ * lines (`eraser.ts`). Samples are collected in board units and previewed
+ * straight into the overlay (the pen's outline path without a React render
+ * per sample, a brush's paint as it grows); Shift straightens the stroke's
+ * tail onto the nearest 45-degree line. The stroke is written once, on release,
+ * with its brush. The pen stays armed. Zoomed in, ink is thinned so it
+ * looks as wide on screen.
  *
- * A stylus records a width factor per point from its pressure and tilt
- * (`widths`, see core `stroke-widths.ts`); the stroke is then drawn as a
- * filled outline. Predicted samples only lengthen the preview.
+ * The plain pen records a width factor per point (`widths`, see core
+ * `stroke-widths.ts`): from a stylus's pressure and tilt, else from how the
+ * mouse or finger moves (`pen-swell.ts`); the stroke is then drawn as a
+ * filled outline. Predicted samples only lengthen a stylus's preview.
  */
 
 import {
-  DEFAULT_STROKE_WIDTH,
   MAX_STROKE_POINTS,
   appendPenPoint,
+  brushKeepsReplay,
   createElementId,
   encodeStrokeWidths,
   encodeWidthFactor,
   normalizeStrokePoints,
   pressureStrokeOutline,
+  recordStrokeReplay,
   straightenPenTail,
-  strokePointsToPath,
+  wetStrokeSeed,
   type StrokeElement,
 } from '@openartifactsai/whiteboard-core';
+import { SIZE_NAMES, SLOT_ACTIONS, nibAtZoom, penNib, steppedSize, stepsSize } from '../lib/pen-kit.ts';
+import { SWELL, startSwell, steadySwell, swellTo, taperedEnd, type Swell } from '../lib/pen-swell.ts';
+import { smoothedHighlightPoint } from '../lib/highlight-snap.ts';
 import { addElements } from '../services/actions.ts';
+import { announce } from '../services/announce.ts';
 import { useCamera } from '../state/camera.ts';
+import { settleHighlight } from '../state/highlight-settle.ts';
 import { useTool } from '../state/tool.ts';
 import { drawInkPreview, reportInkTrail, useInteraction } from '../selection/store.ts';
+import { rubOutPress, wholeLinePress } from './eraser.ts';
 import type { Gesture, PointerSample } from './gesture.ts';
+import { highlightOnLine } from './highlight.ts';
 import { snapEndToFortyFiveDegrees } from './hit.ts';
 import { notePenStroke } from './pen-input.ts';
 import { ensureRoom } from './place.ts';
 import { forgetTap } from './select.ts';
+import { useDrawingPaint } from '../state/drawing-paint.ts';
+import { paintPress, stepPaintSize } from '../services/drawing-paint.ts';
 
 /** Samples closer than this (screen pixels) to the last one are skipped as jitter on touch. */
 export const POINTER_JITTER_PX = 4;
@@ -91,37 +106,75 @@ export function strokeFromSamples(samples: readonly number[], color: StrokeEleme
   return { type: 'stroke', id: createElementId(), x: normalized.x, y: normalized.y, points: normalized.points, color, width, ...(fits ? { widths } : {}) };
 }
 
+/** Steps the pen in hand's size (`1`: thicker), saying the size it is at; `false` when it has none (the eraser taking whole lines). */
+export function stepPenSize(direction: 1 | -1): boolean {
+  if (stepPaintSize(direction)) return true;
+  const { kit } = useTool.getState();
+  if (!stepsSize(kit)) return false;
+  const next = steppedSize(kit, direction);
+  useTool.getState().setKit(next);
+  announce(SIZE_NAMES[next.size[next.pen]]);
+  return true;
+}
+
 /** The Pen tool's press. */
 export function penPress(sample: PointerSample): Gesture | null {
   forgetTap();
+  if (useDrawingPaint.getState().on !== null) return paintPress(sample);
+  const { kit } = useTool.getState();
+  const startZoom = useCamera.getState().camera.zoom;
+  const nib = nibAtZoom(penNib(kit), startZoom);
+  if (nib.kind === 'rub') return rubOutPress(sample, nib.px);
+  if (nib.kind === 'erase') return wholeLinePress(sample, nib.px);
   if (!ensureRoom()) return null;
-  const color = useTool.getState().ink;
-  const width = DEFAULT_STROKE_WIDTH;
-  const pressure = sample.event.pointerType === 'pen';
+  const { color, width, brush } = nib;
+  const label = SLOT_ACTIONS[kit.pen];
+  const pressure = brush === undefined && sample.event.pointerType === 'pen';
+  /** The plain pen with a mouse or a finger: the line swells with how it moves. */
+  const swell: Swell | undefined = brush === undefined && !pressure ? startSwell(sample.event.clientX, sample.event.clientY, sample.event.timeStamp, width) : undefined;
   const samples: number[] = [sample.board.x, sample.board.y];
-  /** One width factor per sample, with a stylus. */
+  /** One width factor per sample, for the plain pen. */
   const factors: number[] = [];
   let share: number | undefined;
   const shareOf = (event: PointerEvent): number => (share = smoothPenShare(share, penWidthShare(event.pressure, event.tiltX ?? 0, event.tiltY ?? 0)));
   if (pressure) factors.push(shareOf(sample.event));
+  if (swell) factors.push(1);
   /** Predicted samples past the last one: drawn, never kept. */
   let ahead: number[] = [];
   /** Where the straightened tail starts while Shift is held. */
   let lock: number | null = null;
   let frame = 0;
   const interaction = useInteraction.getState();
-  interaction.setInk({ color, width, filled: pressure });
+  const id = createElementId();
+  const contact: number[] = [];
+  const recording = brushKeepsReplay(brush)
+    ? { size: width, seed: wetStrokeSeed(id), zoom: startZoom, ...(sample.event.pointerType === 'pen' ? { pen: true as const } : {}) }
+    : undefined;
+  function remember(event: PointerEvent): void {
+    if (!recording) return;
+    // A snapped tail replaces all its old points, including any old pressure values.
+    if (lock !== null) contact.length = lock * 2;
+    while (contact.length < samples.length * 2) contact.push(event.pressure ?? 0.5, event.timeStamp ?? 0, event.tiltX ?? 0, event.tiltY ?? 0);
+  }
+  function recipe(points: readonly number[]) {
+    if (!recording) return {};
+    const input = contact.length === 4 && points.length === 4 ? [...contact, ...contact] : contact;
+    const wet = recordStrokeReplay(points, input, recording);
+    return wet ? { wet } : {};
+  }
+  remember(sample.event);
+  interaction.setInk({ color, width, filled: brush === undefined, ...(brush !== undefined ? { brush, points: [...samples], id, ...recipe(samples) } : {}) });
   interaction.setTransform('draw');
   const paint = (): void => {
     frame = 0;
-    if (pressure) {
-      const tip = factors.at(-1) ?? 1;
-      drawInkPreview(pressureStrokeOutline([...samples, ...ahead], [...factors, ...ahead.filter((_, index) => index % 2 === 0).map(() => tip)], width));
-      reportInkTrail(samples, encodeStrokeWidths(factors));
-    } else {
-      drawInkPreview(strokePointsToPath([...samples, ...ahead]));
+    if (brush !== undefined) {
+      useInteraction.getState().setInk({ color, width, brush, points: [...samples], id, ...recipe(samples) });
       reportInkTrail(samples);
+      return;
     }
+    const tip = factors.at(-1) ?? 1;
+    drawInkPreview(pressureStrokeOutline([...samples, ...ahead], [...factors, ...ahead.filter((_, index) => index % 2 === 0).map(() => tip)], width));
+    reportInkTrail(samples, encodeStrokeWidths(factors));
   };
   const schedule = (): void => {
     if (frame !== 0) return;
@@ -146,7 +199,9 @@ export function penPress(sample: PointerSample): Gesture | null {
         const from = { x: samples[lock - 2] ?? x, y: samples[lock - 1] ?? y };
         const to = snapEndToFortyFiveDegrees(from, { x, y });
         straightenPenTail(samples, lock, to.x, to.y);
+        if (swell) steadySwell(swell);
         if (pressure) matchFactors(factors, samples.length / 2, factors[lock / 2 - 1] ?? shareOf(next.event));
+        else if (swell) matchFactors(factors, samples.length / 2, 1);
       } else {
         lock = null;
         const zoom = useCamera.getState().camera.zoom;
@@ -158,21 +213,34 @@ export function penPress(sample: PointerSample): Gesture | null {
             const lastY = samples[samples.length - 1]!;
             if (Math.hypot(x - lastX, y - lastY) * zoom < POINTER_JITTER_PX) return;
           }
-          if (!appendPenPoint(samples, x, y)) return;
+          const factor = swell ? swellTo(swell, next.event.clientX, next.event.clientY, next.event.timeStamp, zoom) : undefined;
+          if (swell && factors.length === 1 && swell.gone > 0) factors[0] = SWELL.tip;
+          const at = brush === 'highlighter' ? smoothedHighlightPoint(samples, { x, y }) : { x, y };
+          if (!appendPenPoint(samples, at.x, at.y)) return;
+          if (factor !== undefined) factors.push(factor);
         }
       }
+      remember(next.event);
       schedule();
     },
     predict(predicted) {
-      if (lock !== null) return;
+      if (lock !== null || !pressure) return;
       ahead = predicted.flatMap((each) => [each.board.x, each.board.y]);
       schedule();
     },
-    up() {
+    up(end) {
       finish();
       if (pressure) notePenStroke();
-      const stroke = strokeFromSamples(samples, color, width, pressure ? factors : undefined);
-      if (stroke) addElements([stroke], 'Draw', { select: false });
+      // A highlight ends where it was let go, and is laid onto the line of text it ran along.
+      if (brush === 'highlighter' && lock === null) appendPenPoint(samples, end.board.x, end.board.y);
+      const full = penNib(kit);
+      const laid = brush === 'highlighter' ? highlightOnLine(samples, width, full.kind === 'ink' ? full.width : width) : undefined;
+      const stroke = strokeFromSamples(laid?.points ?? samples, color, laid?.width ?? width, pressure ? factors : swell ? taperedEnd(factors, samples, swell) : undefined);
+      if (stroke) {
+        const placed = brush !== undefined ? { ...stroke, id, brush, ...recipe(stroke.points) } : stroke;
+        if (addElements([placed], label, { select: false }) && laid !== undefined)
+          settleHighlight(placed.id, samples.map((value, index) => value - (index % 2 === 0 ? stroke.x : stroke.y)));
+      }
     },
     cancel() {
       finish();

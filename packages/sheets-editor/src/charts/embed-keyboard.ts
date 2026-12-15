@@ -30,10 +30,13 @@ export interface EmbedKeyboardOptions {
   onPressOutside(): void;
   onLeft(owner: string, to: HTMLElement | SVGElement): void;
   onOwner?(owner: string | null, isPressed: boolean): void;
+  /** An embed that took the keyboard from the page was made to give it back. */
+  onTakenBack?(id: string): void;
 }
 
 export interface EmbedKeyboard {
-  mount(id: string, frame: HTMLIFrameElement, onEnterByKey?: () => void): () => void;
+  /** `onFocusNotTaken` is called when the frame is focused but the keyboard has not gone into it yet. */
+  mount(id: string, frame: HTMLIFrameElement, onEnterByKey?: () => void, onFocusNotTaken?: () => void): () => void;
   owner(): string | null;
   holder(): string | null;
   enter(id: string, keyAt?: number): void;
@@ -183,9 +186,11 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
   let frames = new Map<string, HTMLIFrameElement>();
   let idsOfFrames = new Map<Element, string>();
   let onEnteredByKey = new Map<string, () => void>();
+  let onFocusNotTakenOf = new Map<string, () => void>();
   let windowsOfFrames = new Map<string, Window | null>();
   let holder = (): string | null => {
     let active = document.activeElement;
+    if (active?.matches('.al-live:not([inert])>*') === true) return null;
     if (
       active !== null &&
       active !== document.body &&
@@ -208,22 +213,13 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
     options.home()?.focus({
       preventScroll: true,
     });
-  let noteWindow = (id: string): void =>
-    void windowsOfFrames.set(id, frames.get(id)?.contentWindow ?? null);
-  let [ownerTold, wasPressTold, wasPressed, depth]: [string | null, boolean, boolean, number] = [
-    null,
-    false,
-    false,
-    0,
-  ];
+  let noteWindow = (id: string): void => void windowsOfFrames.set(id, frames.get(id)?.contentWindow ?? null);
+  let [ownerTold, wasPressTold, wasPressed, depth]: [string | null, boolean, boolean, number] = [null, false, false, 0];
   let tellOwner = (): void => {
     depth++;
     try {
       for (let round = 0; round < 3; round++) {
-        let [nextOwner, isPressed] = [
-          turns.owner(),
-          turns.owner() !== null && wasPressed,
-        ];
+        let [nextOwner, isPressed] = [turns.owner(), turns.owner() !== null && wasPressed];
         if (nextOwner === ownerTold && isPressed === wasPressTold) return;
         [ownerTold, wasPressTold] = [nextOwner, isPressed];
         try {
@@ -246,47 +242,35 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
         if (--depth === 0) tellOwner();
       }
     };
-  let watch: EmbedKeyboardWatch | null = null;
+  let refocusing = 0;
+  let watching: EmbedKeyboardWatch | null = null;
   let startWatching = (): EmbedKeyboardWatch => {
     let decoy = addKeyboardDecoyFrame();
     let leftFrom: Element | null = null;
     let isPageFocused = document.hasFocus();
     let waits = new Map<Timer, FocusWait>();
     let blurWaits = new Map<string, Timer>();
-    let takeBack = (
-      id: string | null,
-      from: Element | null,
-      wasInPage: boolean,
-    ): void => {
+    let takeBack = (id: string | null, from: Element | null, wasInPage: boolean): void => {
       turns.released();
-      let isUnnamedFrameOut =
-        id === '' && document.activeElement?.tagName !== 'IFRAME';
+      let isUnnamedFrameOut = id === '' && document.activeElement?.tagName !== 'IFRAME';
       if (
         wasInPage &&
         !isUnnamedFrameOut &&
         (from instanceof HTMLElement || from instanceof SVGElement) &&
         from.isConnected
       ) {
-        options.giveBack(from);
-        if (holder() === null && document.activeElement?.tagName !== 'IFRAME')
-          return;
+        if ((options.giveBack(from), holder() === null && document.activeElement?.tagName !== 'IFRAME')) return;
       }
-      options.onAdrift();
-      if (!wasInPage && window.top !== null && window.top !== window) {
-        window.top.focus();
+      if ((options.onAdrift(), !wasInPage && window.top !== null && window.top !== window)) {
+        window.top?.focus();
         isPageFocused = false;
         for (let wait of waits.values()) wait.inPage = false;
       } else {
-        if (id === '' && document.activeElement instanceof HTMLElement)
-          document.activeElement.blur();
+        if (id === '' && document.activeElement instanceof HTMLElement) document.activeElement.blur();
         goHome();
       }
     };
-    let settle = (
-      id: string,
-      from: Element | null,
-      wasInPage: boolean,
-    ): void => {
+    let settle = (id: string, from: Element | null, wasInPage: boolean): void => {
       let outcome = turns.settle(id, performance.now());
       if (outcome === 'nothing') return;
       let holderNow = holder();
@@ -295,58 +279,33 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
         options.onStop(id);
         frames.get(id)?.remove();
       }
-      if (
-        holderNow !== null
-          ? holderNow === turns.owner()
-          : !wasInPage || document.hasFocus()
-      )
-        return;
-      takeBack(holderNow, from, wasInPage);
+      if (holderNow !== null ? holderNow === turns.owner() : !wasInPage || document.hasFocus()) return;
+      if ((takeBack(holderNow, from, wasInPage), outcome === 'take-back' && id !== '' && wasInPage))
+        options.onTakenBack?.(id);
     };
     let check = (): void => {
       let holderNow = holder();
+      if (refocusing > 0 && holderNow === null) return;
       let active = document.activeElement;
-      let frameWindow =
-        holderNow !== null && holderNow !== ''
-          ? frames.get(holderNow)?.contentWindow
-          : undefined;
-      if (
-        holderNow !== null &&
-        frameWindow !== undefined &&
-        windowsOfFrames.get(holderNow) !== frameWindow
-      ) {
+      let frameWindow = holderNow !== null && holderNow !== '' ? frames.get(holderNow)?.contentWindow : undefined;
+      if (holderNow !== null && frameWindow !== undefined && windowsOfFrames.get(holderNow) !== frameWindow) {
         windowsOfFrames.set(holderNow, frameWindow);
         turns.forget(holderNow);
       }
-      if (
-        holderNow === null &&
-        turns.owner() !== null &&
-        active === document.body &&
-        document.hasFocus()
-      )
+      if (holderNow === null && turns.owner() !== null && active === document.body && document.hasFocus())
         options.onAdrift();
-      if (
-        turns.look(holderNow, performance.now()) === 'wait' &&
-        holderNow !== null
-      ) {
+      if (turns.look(holderNow, performance.now()) === 'wait' && holderNow !== null) {
         let wait: FocusWait = {
           from: leftFrom,
           inPage: isPageFocused,
         };
         let timer = setTimeout(
-          batched(
-            () => (
-              waits.delete(timer),
-              settle(holderNow, wait.from, wait.inPage)
-            ),
-          ),
+          batched(() => (waits.delete(timer), settle(holderNow, wait.from, wait.inPage))),
           50,
         );
         waits.set(timer, wait);
-      } else if (leftFrom !== null)
-        for (let wait of waits.values()) wait.from = leftFrom;
-      leftFrom = null;
-      if (waits.size === 0) isPageFocused = document.hasFocus();
+      } else if (leftFrom !== null) for (let wait of waits.values()) wait.from = leftFrom;
+      if (((leftFrom = null), waits.size === 0)) isPageFocused = document.hasFocus();
     };
     let checkBatched = batched(check);
     let pollTimer = setTimeout(function poll() {
@@ -355,9 +314,7 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
     }, 0);
     let blurTimer: Timer | undefined;
     let onWindowBlur = (): void => {
-      isPageFocused = true;
-      clearTimeout(blurTimer);
-      if (holder() !== null) checkBatched();
+      if (((isPageFocused = true), clearTimeout(blurTimer), holder() !== null)) checkBatched();
       else blurTimer = setTimeout(checkBatched, 0);
     };
     let onPointerDown = batched((event: PointerEvent) => {
@@ -371,10 +328,7 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
       let ownerNow = turns.owner();
       if (
         ownerNow === null ||
-        !(
-          event.target instanceof HTMLElement ||
-          event.target instanceof SVGElement
-        ) ||
+        !(event.target instanceof HTMLElement || event.target instanceof SVGElement) ||
         event.target.tagName === 'IFRAME'
       )
         return;
@@ -387,10 +341,7 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
       blurWaits.clear();
     };
     let onFocusOut = (event: FocusEvent): void =>
-      void (leftFrom =
-        event.target instanceof Element && event.target.tagName !== 'IFRAME'
-          ? event.target
-          : null);
+      void (leftFrom = event.target instanceof Element && event.target.tagName !== 'IFRAME' ? event.target : null);
     window.addEventListener('blur', onWindowBlur);
     window.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('focusout', onFocusOut, true);
@@ -398,15 +349,9 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
     document.addEventListener('visibilitychange', onVisibilityChange);
     return {
       ownerBlurred(id) {
-        if (blurWaits.has(id) || document.visibilityState === 'hidden')
-          return;
+        if (blurWaits.has(id) || document.visibilityState === 'hidden') return;
         let afterBlur = (): void => {
-          blurWaits.delete(id);
-          if (
-            turns.owner() !== id ||
-            turns.justPressed(id, performance.now())
-          )
-            return;
+          if ((blurWaits.delete(id), turns.owner() !== id || turns.justPressed(id, performance.now()))) return;
           let holderNow = holder();
           if (holderNow === id && !document.hasFocus()) return;
           if (holderNow === id) return takeBack(id, null, false);
@@ -417,26 +362,19 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
       },
       stop(frame) {
         let waiting = [...waits.values()];
-        let last = waiting.findLast(
-          (wait) => wait.from !== null,
-        ) ??
+        let last = waiting.findLast((wait) => wait.from !== null) ??
           waiting.at(-1) ?? {
             from: leftFrom,
             inPage: isPageFocused,
           };
         if (document.activeElement?.tagName === 'IFRAME') {
-          if (
-            (waiting.length > 0 && document.activeElement === frame) ||
-            holder() === ''
-          )
+          if ((waiting.length > 0 && document.activeElement === frame) || holder() === '')
             takeBack('', last.from, last.inPage);
-        } else if (waiting.length > 0 && last.inPage && !document.hasFocus())
-          takeBack(null, last.from, true);
+        } else if (waiting.length > 0 && last.inPage && !document.hasFocus()) takeBack(null, last.from, true);
         decoy.remove();
         clearTimeout(pollTimer);
         clearTimeout(blurTimer);
-        for (let timer of [...waits.keys(), ...blurWaits.values()])
-          clearTimeout(timer);
+        for (let timer of [...waits.keys(), ...blurWaits.values()]) clearTimeout(timer);
         turns.reset();
         windowsOfFrames.clear();
         window.removeEventListener('blur', onWindowBlur);
@@ -448,25 +386,26 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
     };
   };
   return {
-    mount(id, frame, onEnterByKey) {
+    mount(id, frame, onEnterByKey, onFocusNotTaken) {
       if (id === '')
         throw Error(
           "Give this embed an id that is not empty: under the keyboard rule, '' means a frame that holder() cannot name.",
         );
-      frames.set(id, frame);
-      if (onEnterByKey) onEnteredByKey.set(id, onEnterByKey);
+      if ((frames.set(id, frame), onEnterByKey)) onEnteredByKey.set(id, onEnterByKey);
       else onEnteredByKey.delete(id);
+      if (onFocusNotTaken) onFocusNotTakenOf.set(id, onFocusNotTaken);
+      else onFocusNotTakenOf.delete(id);
       idsOfFrames.set(frame, id);
-      watch ??= startWatching();
+      watching ??= startWatching();
       return batched(() => {
-        idsOfFrames.delete(frame);
-        if (frames.get(id) === frame) {
+        if ((idsOfFrames.delete(frame), frames.get(id) === frame)) {
           frames.delete(id);
           onEnteredByKey.delete(id);
+          onFocusNotTakenOf.delete(id);
         }
         if (idsOfFrames.size === 0) {
-          watch?.stop(frame);
-          watch = null;
+          watching?.stop(frame);
+          watching = null;
         }
       });
     },
@@ -478,11 +417,24 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
         turns.heard(id, keyAt, 0, performance.now());
         onEnteredByKey.get(id)?.();
       }
-      if (keyAt !== undefined || turns.owner() !== id)
-        wasPressed = keyAt !== undefined;
-      turns.pressed(id);
-      noteWindow(id);
-      if (frame && holder() !== id) focusEmbedFrame(frame);
+      if (keyAt !== undefined || turns.owner() !== id) wasPressed = keyAt !== undefined;
+      if ((turns.pressed(id), noteWindow(id), !frame || holder() === id)) return;
+      // Past the line above there is a frame; the comma keeps it from being narrowed.
+      if ((focusEmbedFrame(frame as HTMLIFrameElement), holder() === id)) return;
+      onFocusNotTakenOf.get(id)?.();
+      refocusing++;
+      let isFocusStillOwed = (): boolean =>
+        turns.owner() === id && frames.get(id) === frame && holder() !== id && document.hasFocus();
+      let giveUpAtMs = performance.now() + 200;
+      let keepTrying = (): void =>
+        void (isFocusStillOwed() && performance.now() < giveUpAtMs ? setTimeout(batched(keepTrying), 10) : refocusing--);
+      setTimeout(
+        batched(() => {
+          if (isFocusStillOwed()) focusEmbedFrame(frame as HTMLIFrameElement);
+          keepTrying();
+        }),
+        0,
+      );
     }),
     release: batched(turns.released),
     reported(id, at, ageMs) {
@@ -490,10 +442,9 @@ export function createEmbedKeyboard(options: EmbedKeyboardOptions): EmbedKeyboar
       return turns.heard(id, at, ageMs, performance.now());
     },
     keyed: turns.keyed,
-    pressedElsewhere: (at) =>
-      void turns.heard(null, at, 0, performance.now()),
+    pressedElsewhere: (at: number) => void turns.heard(null, at, 0, performance.now()),
     blurred(id) {
-      if (turns.owner() === id) watch?.ownerBlurred(id);
+      if (turns.owner() === id) watching?.ownerBlurred(id);
     },
   };
 }

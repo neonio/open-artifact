@@ -46,15 +46,15 @@ interface Answer {
   body: string;
 }
 
-function call(port: number, path: string, headers: Record<string, string>): Promise<Answer> {
+function call(port: number, path: string, headers: Record<string, string>, body?: string): Promise<Answer> {
   return new Promise((done, reject) => {
-    const req = request({ host: '127.0.0.1', port, path, headers }, (res) => {
+    const req = request({ host: '127.0.0.1', port, path, headers, method: body ? 'POST' : 'GET' }, (res) => {
       const chunks: Buffer[] = [];
       res.on('data', (c: Buffer) => chunks.push(c));
       res.on('end', () => done({ status: res.statusCode ?? 0, headers: res.headers, body: Buffer.concat(chunks).toString('utf8') }));
     });
     req.on('error', reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -326,6 +326,68 @@ describe('page artifacts on the site', () => {
     assert.equal(hosts.size, 4, 'one page host per principal');
   });
 
+  it('reads current Page sharing permissions and distinguishes queueing a comment from taking it', async () => {
+    const test = await catalog.createArtifact({ type: 'page', title: 'Review', ownerUser: ada.id });
+    const marker = JSON.stringify({ type: 'page', id: test.id, capabilities: { downloads: true, comments: true, room: true } });
+    for (const [who, role] of [[bob, 'viewer'], [cam, 'commenter'], [eve, 'editor']] as const) {
+      await catalog.upsertGrant({ artifactId: test.id, subjectKind: 'user', subject: who.id, role, createdBy: ada.id });
+    }
+    const root = rooms.rootOf(test.id);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, 'index.html'), '<title>Review</title>');
+    await writeFile(join(root, '.artifact.json'), marker);
+    const refresh = () => rooms.refresh(test.id);
+    const host = contentHost(test.id);
+    const editor = await shellPath(test, user(eve), 'editor');
+    const viewer = await shellPath(test, user(bob), 'viewer');
+    const headers = { host, origin: 'http://' + host, 'content-type': 'application/json' };
+    const api = async (base: string, cap: string, method: string, args: object = {}) => {
+      const path = base + 'api/frame/cap';
+      const body = JSON.stringify({ cap, method, args: [args], shell: true });
+      const answer = await call(port, path, headers, body);
+      assert.equal(answer.status, 200, answer.body);
+      return JSON.parse(answer.body);
+    };
+    const ask = { text: 'Please review', operation: 'send-once-00000001' };
+    assert.equal((await sessionOf(test, user(eve), 'editor')).agent.available, false);
+    assert.equal((await api(editor, 'comments', 'canSendToAgent')).result, 'off');
+    assert.equal((await api(editor, 'comments', 'sendToAgent', ask)).error.code, 'forbidden');
+    assert.deepEqual((await api(editor, 'comments', 'list')).result.threads, []);
+    assert.equal((await api(viewer, 'downloads', 'check')).result, true);
+    const events = stream(port, viewer + 'api/frame/events?c=viewer-00001', { host });
+    try {
+      await until(() => events.text().includes('"hello"'));
+      await catalog.setArtifactSettings(test.id, { editorsCanAskAgent: true, viewersCanExport: false });
+      await refresh();
+      await until(() => events.text().includes('"permissions"'));
+    } finally {
+      events.close();
+    }
+    assert.equal((await sessionOf(test, user(eve), 'editor')).agent.available, true);
+    assert.equal((await sessionOf(test, user(cam), 'commenter')).canExport, true);
+    assert.equal((await sessionOf(test, user(bob), 'viewer')).canExport, false);
+    assert.equal((await api(viewer, 'downloads', 'check')).error.code, 'not_writer');
+    assert.equal((await api(editor, 'comments', 'canSendToAgent')).result, 'available');
+    assert.equal((await api(editor, 'room', 'canSendToAgentSession')).result, false, 'no live session');
+    const sent = (await api(editor, 'comments', 'sendToAgent', ask)).result;
+    assert.equal(sent.status, 'inbox');
+    assert.equal(sent.thread.agent.status, 'pending');
+    const again = (await api(editor, 'comments', 'sendToAgent', ask)).result;
+    assert.equal(again.commentId, sent.commentId);
+    const wakes = (await catalog.listOutbox(ada.id)).filter((r) => r.artifactId === test.id && r.kind === 'wake');
+    assert.equal(wakes.length, 1);
+    assert.deepEqual((wakes[0]!.payload as { from: unknown }).from, { name: eve.name, role: 'editor' });
+    await catalog.claimOutbox(wakes[0]!.id, ada.id, 'mcp');
+    const list = (await api(editor, 'comments', 'list')).result.threads;
+    assert.equal(list.length, 1);
+    assert.equal(list[0].agent.status, 'delivered');
+    await catalog.setArtifactSettings(test.id, { editorsCanAskAgent: false, viewersCanExport: true });
+    // Use the same tokens, even before a sharing notification arrives.
+    assert.equal((await api(viewer, 'downloads', 'check')).result, true);
+    assert.equal((await api(editor, 'comments', 'sendToAgent', { text: 'try again' })).error.code, 'forbidden');
+    assert.equal((await api(editor, 'comments', 'list')).result.threads.length, 1);
+  });
+
   it('serves the page on its page host, read only, with the network policy\'s CSP', async () => {
     const { host, ver } = await pageHostFor(page, user(bob), 'viewer');
     const index = await at(host, '/');
@@ -403,6 +465,87 @@ describe('page artifacts on the site', () => {
     assert.equal(await rooms.frames!.pageHostAllowed(host), false);
   });
 
+  it('shows named folder members to people who can open their folder, combining direct and inherited roles', async () => {
+    const team = await catalog.createFolder({ name: 'Team', createdBy: ada.id });
+    const sub = await catalog.createFolder({ name: 'Project', parentId: team.id, createdBy: ada.id });
+    const art = await catalog.createArtifact({ type: 'page', title: 'People', ownerUser: ada.id });
+    await catalog.moveArtifactToFolder(art.id, sub.id);
+    await catalog.upsertFolderGrant({ folderId: team.id, subjectKind: 'user', subject: cam.id, role: 'editor', createdBy: ada.id });
+    await catalog.upsertFolderGrant({ folderId: team.id, subjectKind: 'user', subject: bob.id, role: 'editor', createdBy: ada.id });
+    await catalog.upsertGrant({ artifactId: art.id, subjectKind: 'user', subject: bob.id, role: 'viewer', createdBy: ada.id });
+    await catalog.upsertGrant({ artifactId: art.id, subjectKind: 'user', subject: eve.id, role: 'editor', createdBy: ada.id });
+    const pat = await catalog.createUser({ name: 'Pat', email: 'pat@example.com' });
+    await catalog.upsertFolderGrant({ folderId: team.id, subjectKind: 'user', subject: pat.id, role: 'viewer', createdBy: ada.id });
+    const root = rooms.rootOf(art.id);
+    await mkdir(root, { recursive: true });
+    await writeFile(join(root, '.artifact.json'), JSON.stringify({ type: 'page', id: art.id, capabilities: { user: { scopes: ['profile', 'email'] } } }));
+    await writeFile(join(root, 'index.html'), '<title>People</title>');
+
+    const ask = async (who: UserRecord, method: string, args: object) => {
+      const path = `${await shellPath(art, user(who), who.id === ada.id ? 'owner' : 'editor')}api/frame/cap`;
+      const answer = await call(port, path, { host: contentHost(art.id), 'content-type': 'application/json' }, JSON.stringify({ cap: 'user', method, args }));
+      assert.equal(answer.status, 200, answer.body);
+      return JSON.parse(answer.body).result;
+    };
+    const ids = [bob.id, cam.id, eve.id];
+    assert.deepEqual(await ask(bob, 'access', { ids }), { [bob.id]: 'admin', [cam.id]: 'admin', [eve.id]: 'admin' });
+    assert.deepEqual(await ask(eve, 'access', { ids }), { [bob.id]: 'view', [cam.id]: null, [eve.id]: 'admin' });
+    assert.deepEqual(await ask(eve, 'profiles', { ids: [cam.id] }), {});
+    assert.deepEqual(await ask(eve, 'search', { q: 'Cam' }), []);
+    assert.equal((await ask(bob, 'profiles', { ids: [cam.id] }))[cam.id].name, 'Cam');
+    assert.deepEqual((await ask(cam, 'search', { q: 'Bob' })).map((p: { id: string }) => p.id), [bob.id]);
+    const peer = await ask(bob, 'profiles', { ids: [ada.id, pat.id] });
+    assert.equal(peer[ada.id].email, null);
+    assert.equal(peer[pat.id].email, null);
+    assert.deepEqual(await ask(bob, 'search', { q: 'pat@' }), []);
+    const manager = await ask(ada, 'profiles', { ids: [ada.id, pat.id] });
+    assert.equal(manager[ada.id].email, ada.email);
+    assert.equal(manager[pat.id].email, pat.email);
+    const admin = await catalog.createUser({ name: 'Sam', email: 'sam@example.com', siteRole: 'admin' });
+    const adminView = await ask(admin, 'profiles', { ids: [admin.id, pat.id] });
+    assert.equal(adminView[admin.id].email, admin.email);
+    assert.equal(adminView[pat.id].email, pat.email);
+    await catalog.removeFolderGrant(team.id, 'user', cam.id);
+    await rooms.refresh(art.id);
+    assert.deepEqual(await ask(bob, 'search', { q: 'Cam' }), []);
+  });
+
+  it('recovers an unindexed page host for a named folder member only while access lasts', async () => {
+    const team = await catalog.createFolder({ name: 'Team', createdBy: ada.id });
+    const sub = await catalog.createFolder({ name: 'Project', parentId: team.id, createdBy: ada.id });
+    const member = await catalog.createUser({ name: 'Dana' });
+    await catalog.moveArtifactToFolder(page.id, sub.id);
+    try {
+      await catalog.upsertFolderGrant({ folderId: team.id, subjectKind: 'user', subject: member.id, role: 'editor', createdBy: ada.id });
+      // Simulate a lost index: this principal's shell has never placed the address here.
+      const opaque = await pageHostOpaque(KEYS, page.id, { kind: 'user', id: member.id }, await catalog.siteEpoch());
+      const host = new URL(pageOriginOf(config, page.id, opaque)).host;
+      const { ver } = await pageHostFor(page, user(ada), 'owner');
+      const read = () => at(host, `/_f/${ver}/app.js`);
+      assert.equal((await read()).status, 200);
+      await catalog.removeFolderGrant(team.id, 'user', member.id);
+      await rooms.refresh(page.id);
+      assert.equal((await read()).status, 403);
+
+      // A signed-in person who opened a folder link has an address too, but is not a named member.
+      const joined = await catalog.createUser({ name: 'Fran' });
+      const { link } = await catalog.createFolderLink(team.id, 'viewer');
+      await catalog.setFolderGeneralAccess(team.id, 'link');
+      await catalog.joinFolderGuest(link.id, joined.id);
+      const fromLink = await pageHostOpaque(KEYS, page.id, { kind: 'user', id: joined.id }, await catalog.siteEpoch());
+      const readJoined = () => at(new URL(pageOriginOf(config, page.id, fromLink)).host, `/_f/${ver}/app.js`);
+      assert.equal((await readJoined()).status, 200);
+      const people = await framePeople(catalog, config, { artifact: page, principal: user(ada), role: 'owner' }, new Date());
+      assert.ok(!people.some((p) => p.id === joined.id));
+      await catalog.setFolderLinkEnabled(link.id, false);
+      await rooms.refresh(page.id);
+      assert.equal((await readJoined()).status, 403);
+    } finally {
+      await catalog.moveArtifactToFolder(page.id, null);
+      await rooms.refresh(page.id);
+    }
+  });
+
   it('a new site epoch (everyone signed out) retires every page host', async () => {
     const { host, ver } = await pageHostFor(page, user(eve), 'editor');
     assert.equal((await at(host, `/_f/${ver}/app.js`)).status, 200);
@@ -434,13 +577,40 @@ describe('page artifacts on the site', () => {
     assert.equal((await sessionOf(page, user(ada), 'owner')).comments.available, false, 'the open core read the new declaration');
   });
 
+  it('limits the page roster to active named grants on visible ancestors and counts a different folder owner as editor', async () => {
+    const team = await catalog.createFolder({ name: 'Team', createdBy: bob.id });
+    const sub = await catalog.createFolder({ name: 'Project', parentId: team.id, createdBy: bob.id });
+    const artifact = await catalog.createArtifact({ type: 'page', title: 'Project', ownerUser: ada.id });
+    await catalog.moveArtifactToFolder(artifact.id, sub.id);
+    const inactive = await catalog.createUser({ name: 'Inactive' });
+    const expired = await catalog.createUser({ name: 'Expired' });
+    const grant = (folderId: string, subject: string, expiresAt?: string) =>
+      catalog.upsertFolderGrant({ folderId, subjectKind: 'user', subject, role: 'editor', createdBy: bob.id, expiresAt });
+    await grant(team.id, cam.id);
+    await grant(sub.id, ada.id);
+    await grant(sub.id, eve.id);
+    await grant(sub.id, inactive.id);
+    await catalog.disableUser(inactive.id);
+    await grant(sub.id, expired.id, new Date(Date.now() - 60_000).toISOString());
+    await catalog.upsertGrant({ artifactId: artifact.id, subjectKind: 'user', subject: eve.id, role: 'viewer', createdBy: ada.id });
+
+    const levels = async (viewer: UserRecord, site = config) =>
+      (await framePeople(catalog, site, { artifact, principal: user(viewer), role: viewer.id === ada.id ? 'owner' : 'editor' }, new Date())).map((p) => [p.id, p.level]);
+    // The artifact owner may see the enclosing folder, but has no role one folder higher.
+    assert.deepEqual(await levels(ada), [[ada.id, 'owner'], [eve.id, 'admin'], [bob.id, 'admin']]);
+    assert.deepEqual(await levels(bob), [[ada.id, 'owner'], [eve.id, 'admin'], [cam.id, 'admin'], [bob.id, 'admin']]);
+    assert.deepEqual(await levels(bob, { ...config, sharePeople: [] }), [[ada.id, 'owner'], [bob.id, 'admin']]);
+    await catalog.moveArtifactToFolder(artifact.id, null);
+    assert.deepEqual(await levels(ada), [[ada.id, 'owner'], [eve.id, 'view']]);
+  });
+
   it('people() is the owner and the users with a live grant: an expired grant names nobody', async () => {
     const gone = await catalog.createUser({ name: 'Gil' });
     await catalog.upsertGrant({ artifactId: page.id, subjectKind: 'user', subject: gone.id, role: 'editor', createdBy: ada.id, expiresAt: new Date(Date.now() - 60_000).toISOString() });
     const later = await catalog.createUser({ name: 'Liv' });
     await catalog.upsertGrant({ artifactId: page.id, subjectKind: 'user', subject: later.id, role: 'commenter', createdBy: ada.id, expiresAt: new Date(Date.now() + 3600_000).toISOString() });
     try {
-      const people = await framePeople(catalog, (await catalog.getArtifact(page.id))!, new Date());
+      const people = await framePeople(catalog, config, { artifact: (await catalog.getArtifact(page.id))!, principal: user(ada), role: 'owner' }, new Date());
       const ids = people.map((p) => p.id);
       assert.equal(ids[0], ada.id, 'the owner first');
       assert.equal(people[0]!.level, 'owner');

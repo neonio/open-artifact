@@ -5,6 +5,7 @@ export type RefusalMessageKey = (typeof REFUSAL_MESSAGE_KEYS)[keyof typeof REFUS
 /** The limit of the workbook a refusal tells of. */
 export type LimitRefusalKind =
   | 'tooManyFilledCells'
+  | 'tooMuchInDeletedSheets'
   | 'tooManyDistinctFormulas'
   | 'tooManyRows'
   | 'tooManyColumns'
@@ -118,7 +119,112 @@ export const DEFAULTS_DIALOG_REFUSALS = [
 export type DefaultsDialogRefusal = (typeof DEFAULTS_DIALOG_REFUSALS)[number];
 export const isDefaultsDialogRefusal = (key: string): key is DefaultsDialogRefusal => DEFAULTS_DIALOG_REFUSALS.some((reason) => reason === key);
 export const getOwnEntry = <V>(table: Readonly<Record<string, V>>, key: string): V | undefined => (Object.hasOwn(table, key) ? table[key] : undefined);
-export const REFUSAL_MESSAGE_KEYS = {
+export let REFUSAL_MESSAGE_KEYS: {
+  readonly readOnly: 'readOnly';
+  readonly savingStopped: 'savingStopped';
+  readonly pageOutOfDate: 'pageOutOfDate';
+  readonly editingPaused: 'editingPaused';
+  readonly earlierVersionShown: 'earlierVersionShown';
+  readonly numberNotFinite: 'numberTooLarge';
+  readonly textTooLong: 'textTooLong';
+  readonly richTextTooLarge: 'textTooLong';
+  readonly formulaTooLong: 'formulaTooLong';
+  readonly tooManyOperations: 'tooLargeForOneEdit';
+  readonly tooManyCellsToEnterIn: 'tooLargeForOneEdit';
+  readonly sheetNameNotAllowed: 'sheetNameNotAllowed';
+  readonly sheetNameTaken: 'sheetNameTaken';
+  readonly editTooLarge: 'tooLargeForOneEdit';
+  readonly repeatedPasteTooLarge: 'selectionTooLargeToPasteInto';
+  readonly fillTooLarge: 'tooLargeForOneEdit';
+  readonly cellFormatsTooScattered: 'formatsTooMixed';
+  readonly undoTooLarge: 'undoTooLarge';
+  readonly tooManyCells: 'noRoomInWorkbook';
+  readonly tooMuchContent: 'noRoomInWorkbook';
+  readonly tooMuchDeleted: 'noRoomInWorkbook';
+  readonly tooMuchTextOfDistinctFormulas: 'noRoomInWorkbook';
+  readonly tooManyRows: 'noRoomInWorkbook';
+  readonly tooManyColumns: 'noRoomInWorkbook';
+  readonly tooManyRuns: 'noRoomInWorkbook';
+  readonly tooManyMergedRanges: 'noRoomInWorkbook';
+  readonly tooManyDropdowns: 'noRoomInWorkbook';
+  readonly tooManyViews: 'tooManyCharts';
+  readonly tooManyPlacements: 'tooManyCharts';
+  readonly tooManyGroups: 'tooManyGroups';
+  readonly tooManyConditionalFormats: 'tooManyConditionalFormats';
+  readonly nameOfNamedRangeTaken: 'namedRangeNameTaken';
+  readonly unknownNamedRange: 'namedRangeIsGone';
+  readonly nameOfNamedViewTaken: 'namedViewNameTaken';
+  readonly namedViewTooLarge: 'namedViewTooLarge';
+  readonly tooManyTestsInNamedView: 'namedViewTooLarge';
+  readonly tooManyKeysInNamedView: 'namedViewTooLarge';
+  readonly unknownNamedView: 'namedViewIsGone';
+  readonly namedViewIsOfAnotherTable: 'namedViewIsGone';
+  readonly cellsProtected: 'cellsProtected';
+  readonly linesProtected: 'linesProtected';
+  readonly sheetProtected: 'sheetProtected';
+  readonly protectionNotTheirsToChange: 'protectionNotTheirs';
+  readonly unknownProtection: 'protectionIsGone';
+  readonly tooManyOpenRangesInAllProtections: 'noRoomInWorkbook';
+  readonly unknownInteractive: 'interactiveCantWrite';
+  readonly cellIsNotTheInteractives: 'interactiveCantWrite';
+  readonly cellHoldsMoreThanAValue: 'interactiveCantWrite';
+  readonly valueDoesNotFitCell: 'interactiveCantWrite';
+  readonly interactiveSavesTooMuch: 'interactiveSavesTooMuch';
+  readonly sheetIsAConnectedTable: 'sheetIsAConnectedTable';
+  readonly connectedTableNamedByAddress: 'connectedTableNamedByAddress';
+  readonly columnNotDescribed: 'sheetIsAConnectedTable';
+  readonly notAFormulaColumn: 'sheetIsAConnectedTable';
+  readonly formulaOfColumnNamesCellsByAddress: 'formulaOfColumnNamesCellsByAddress';
+  readonly nameOfColumnTaken: 'nameOfColumnTaken';
+  readonly nameOfColumnNotAllowed: 'nameOfColumnNotAllowed';
+  readonly tooManyColumnsInConnectedTable: 'tooManyColumnsInConnectedTable';
+  readonly tooManySheets: 'tooManySheets';
+  readonly tableTooLarge: 'tableTooLarge';
+  readonly stepTooLarge: 'tableTooLarge';
+  readonly pasteDoesNotFit: 'pasteDoesNotFit';
+  readonly pasteCutsMergedCells: 'pasteCutsMergedCells';
+  readonly cellCoveredByMergedRange: 'pasteCutsMergedCells';
+  readonly tooMuchThatNoCellShows: 'pasteHidesTooMuchText';
+  readonly cellOfDropdownHoldsNoOption: 'isNoOptionOfDropdown';
+  readonly valueOutsideLimits: 'valueOutsideLimits';
+  readonly limitIsNoNumber: 'limitIsNoNumber';
+  readonly minimumAboveMaximum: 'minimumAboveMaximum';
+  readonly defaultValueNotPlain: 'defaultValueNotPlain';
+  readonly defaultValueIsNoOption: 'defaultValueIsNoOption';
+  readonly defaultValueOutsideLimits: 'defaultValueOutsideLimits';
+  readonly defaultValueTooLong: 'textTooLong';
+  readonly tooManyFormulasReadMovedCells: 'tooManyFormulasReadMovedCells';
+  readonly formulasNotCalculated: 'formulasNotCalculated';
+  readonly pivotTableSourceHasNoHeader: 'pivotTableSourceHasNoHeader';
+  readonly pivotTableSourceHasNoRecords: 'pivotTableSourceHasNoRecords';
+  readonly pivotTableSourceRecordsNotClear: 'pivotTableSourceRecordsNotClear';
+  readonly pivotTableSourceHasSectionsOrSubtotals: 'pivotTableSourceHasSectionsOrSubtotals';
+  readonly pivotTableColumnNotOfSource: 'pivotTableColumnNotOfSource';
+  readonly pivotTableTotalNeedsNumbers: 'pivotTableTotalNeedsNumbers';
+  readonly pivotTablePeriodNeedsDates: 'pivotTablePeriodNeedsDates';
+  readonly pivotTableFilterValueCannotBeWritten: 'pivotTableFilterValueCannotBeWritten';
+  readonly pivotTableWouldReadItself: 'pivotTableWouldReadItself';
+  readonly pivotTableWouldTouchATable: 'pivotTableWouldTouchATable';
+  readonly pivotTableWouldBeReadByAnother: 'pivotTableWouldBeReadByAnother';
+  readonly pivotTableCellsInTheWay: 'pivotTableCellsInTheWay';
+  readonly pivotTableFormulaInTheWay: 'pivotTableFormulaInTheWay';
+  readonly pivotTableTooLarge: 'pivotTableTooLarge';
+  readonly mergedRangesOverlap: 'mergedCellsOverlap';
+  readonly patternEndsBeforeTheFill: 'patternEndsTooSoon';
+  readonly moveSplitsMergedRange: 'moveSplitsMergedCells';
+  readonly mergedRangeAmongSortedCells: 'moveSplitsMergedCells';
+  readonly mergedRangeAmongMovedColumnsOfCells: 'moveSplitsMergedCells';
+  readonly spilledValuesAmongMovedColumnsOfCells: 'moveCrossesSpilledCells';
+  readonly columnOutOfSightAmongMovedColumnsOfCells: 'moveCrossesHiddenColumn';
+  readonly sortKeysNotCalculated: 'sortKeysNotCalculated';
+  readonly sortColumnFilledDownByOneFormula: 'sortColumnFilledDownByOneFormula';
+  readonly sortColumnFilledFromOutsideTheCells: 'sortColumnFilledFromOutsideTheCells';
+  readonly groupsPartlyOverlap: 'groupsPartlyOverlap';
+  readonly nothingLeftInSight: 'nothingLeftInSight';
+  readonly dropdownAllowsOneOption: 'isNoOptionOfDropdown';
+  readonly dropdownOptionHoldsComma: 'optionHoldsComma';
+  readonly widgetNodeNotCopied: 'chartsNotCopied';
+} = {
   readOnly: 'readOnly',
   savingStopped: 'savingStopped',
   pageOutOfDate: 'pageOutOfDate',
@@ -139,6 +245,7 @@ export const REFUSAL_MESSAGE_KEYS = {
   undoTooLarge: 'undoTooLarge',
   tooManyCells: 'noRoomInWorkbook',
   tooMuchContent: 'noRoomInWorkbook',
+  tooMuchDeleted: 'noRoomInWorkbook',
   tooMuchTextOfDistinctFormulas: 'noRoomInWorkbook',
   tooManyRows: 'noRoomInWorkbook',
   tooManyColumns: 'noRoomInWorkbook',
@@ -156,6 +263,7 @@ export const REFUSAL_MESSAGE_KEYS = {
   tooManyTestsInNamedView: 'namedViewTooLarge',
   tooManyKeysInNamedView: 'namedViewTooLarge',
   unknownNamedView: 'namedViewIsGone',
+  namedViewIsOfAnotherTable: 'namedViewIsGone',
   cellsProtected: 'cellsProtected',
   linesProtected: 'linesProtected',
   sheetProtected: 'sheetProtected',
@@ -183,6 +291,8 @@ export const REFUSAL_MESSAGE_KEYS = {
   cellCoveredByMergedRange: 'pasteCutsMergedCells',
   tooMuchThatNoCellShows: 'pasteHidesTooMuchText',
   cellOfDropdownHoldsNoOption: 'isNoOptionOfDropdown',
+  dropdownAllowsOneOption: 'isNoOptionOfDropdown',
+  dropdownOptionHoldsComma: 'optionHoldsComma',
   valueOutsideLimits: 'valueOutsideLimits',
   limitIsNoNumber: 'limitIsNoNumber',
   minimumAboveMaximum: 'minimumAboveMaximum',
@@ -224,6 +334,7 @@ export const refusalMessageKey = (refusal: string): RefusalMessageKey => getOwnE
 export const LIMIT_REFUSAL_KINDS = new Map<string, LimitRefusalKind>([
   ['tooManyCells', 'tooManyFilledCells'],
   ['tooMuchContent', 'tooManyFilledCells'],
+  ['tooMuchDeleted', 'tooMuchInDeletedSheets'],
   ['tooMuchTextOfDistinctFormulas', 'tooManyDistinctFormulas'],
   ['tooManyRows', 'tooManyRows'],
   ['tooManyColumns', 'tooManyColumns'],

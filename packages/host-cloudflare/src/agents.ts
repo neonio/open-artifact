@@ -33,7 +33,7 @@
  */
 
 import { LINK_API_PREFIX, LINK_FOLDER_ROUTES, LINK_ROUTES, type LinkHello } from '@openartifactsai/protocol';
-import { actionsOfType, isTypeName, TYPES } from '@openartifactsai/type-server';
+import { actionsOfType, isTypeName, TITLE_FROM, TYPES } from '@openartifactsai/type-server';
 import {
   httpError,
   isEventStreamRequest,
@@ -149,18 +149,26 @@ export function roomPageServices(site: Pick<AgentSite, 'room'>, events: Pick<App
   };
 }
 
+/* Skip a call to the artifact's object for writes that can't change its title. */
+function contentTitle(site: AgentSite, id: string, type: string, paths?: string[]): Promise<string | undefined> {
+  const field = isTypeName(type) ? TITLE_FROM[type].split('#')[0] : type === PAGE_TYPE ? 'index.html' : undefined;
+  if (field && paths?.length && !paths.includes(field)) return Promise.resolve(undefined);
+  return site.room(id).contentTitle(type);
+}
+
 /** The Link services for one request. */
 export function cloudflareLinkServices(site: AgentSite, ctx: AppCtx): LinkServices {
   const siteTypes = site.siteTypes?.();
   return {
     ...(site.pages ? { pages: roomPageServices(site, ctx.events) } : {}),
     ...(siteTypes ? { siteTypes } : {}),
+    titles: ctx.titles,
     files: roomFiles(site),
     importArchive: (id, bytes) => ctx.importArchive(id, bytes),
     removeArtifact: (id) => site.removeArtifact(id),
     archive: (id, method) => ctx.archive(id, method),
     action: (id, name, args) => site.room(id).action(name, args),
-    contentTitle: (id, type) => site.room(id).contentTitle(type),
+    contentTitle: (id, type, paths) => contentTitle(site, id, type, paths),
     refreshAccess: (id) => ctx.refreshAccess(id),
     // An access change of many artifacts from the computer: one call to the hub's refresh queue, as the site's own routes make.
     ...(ctx.refreshAccessMany ? { refreshAccessMany: (ids: string[]) => ctx.refreshAccessMany!(ids) } : {}),
@@ -297,7 +305,7 @@ export function cloudflareMcpServices(site: AgentSite, ctx: AppCtx, types: McpTy
     create: (artifact) => site.room(artifact.id).create(artifact.type, artifact.title),
     files: roomFiles(site),
     action: (id, name, args) => site.room(id).action(name, args),
-    contentTitle: (id, type) => site.room(id).contentTitle(type),
+    contentTitle: (id, type, paths) => contentTitle(site, id, type, paths),
     refreshAccess: (id) => ctx.refreshAccess(id),
     events: ctx.events,
     access: ctx.access,

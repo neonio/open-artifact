@@ -32,7 +32,7 @@ export function stepFollowPerson(
   before: PageState,
   step: PageTransition,
   event: PageEvent,
-  { reads }: Pick<PageContext, 'reads'>,
+  { reads, isActHeld }: Pick<PageContext, 'reads' | 'isActHeld'>,
 ): PageState {
   let { state } = step;
   if (event.kind === 'followAsked') {
@@ -54,7 +54,7 @@ export function stepFollowPerson(
       ...state,
       followed,
       isFollowingAgent: false,
-      followsOnOneSheet: 'no',
+      followsInSheetInUse: 'no',
       hasPersonTakenViewBack: true,
       leftByCaret: null,
       placementSelected: null,
@@ -66,6 +66,7 @@ export function stepFollowPerson(
   if (state.followed === null) return state;
   let { userId: followedUserId } = state.followed;
   let isTakenBack =
+    isActHeld ||
     event.kind === 'keyPressed' || (!isAnswerKeepingView(before, state, event) && doesPersonTakeViewBack(before, step, event));
   if (toldSelectionsOfUser(state, followedUserId).length === 0 || isTakenBack)
     return {
@@ -76,7 +77,7 @@ export function stepFollowPerson(
     ? {
         ...state,
         isFollowingAgent: false,
-        followsOnOneSheet: 'no',
+        followsInSheetInUse: 'no',
       }
     : state;
   let selection = changedSelectionOfUser(before, state, followedUserId);
@@ -126,7 +127,7 @@ export function readsWithFormatsToCome(reads: ReadsWithTextMeasurer, { entriesUn
   if (toCome.length === 0) return reads;
   let held = readsWithFormatsToComeCache.get(reads);
   if (held?.entriesUnanswered === entriesUnanswered) return held.shown;
-  let formatsShown = new Map<CellId, ReturnType<WorkbookReads['formatOf']>>();
+  let formatsShown = new Map<FormatToCome, ReturnType<WorkbookReads['formatOf']>>();
   let toComeAt = (cellId: CellId) => toCome.find((format) => isSameCell(format.cellId, cellId));
   let cellOf = (cellId: CellId): ReturnType<WorkbookReads['cellOf']> => {
     let cell = reads.cellOf(cellId);
@@ -145,11 +146,11 @@ export function readsWithFormatsToCome(reads: ReadsWithTextMeasurer, { entriesUn
     formatOf(cellId) {
       let [format, coming] = [reads.formatOf(cellId), toComeAt(cellId)];
       if (coming === undefined) return format;
-      let formatToShow = formatsShown.get(cellId) ?? {
+      let formatToShow = formatsShown.get(coming) ?? {
         ...format,
         ...coming.look,
       };
-      return (formatsShown.set(cellId, formatToShow), formatToShow);
+      return (formatsShown.set(coming, formatToShow), formatToShow);
     },
     dropdownOf: (cellId) => reads.dropdownOf(toComeAt(cellId)?.dropdownOf ?? cellId),
     cellOf,
@@ -206,10 +207,10 @@ export const stepViewFollowing = (before: PageState, step: PageTransition, event
   let state = step.state;
   if (!(afterPerson.sheetId !== state.sheetId || afterPerson.scrollLeft !== state.scrollLeft || afterPerson.scrollTop !== state.scrollTop))
     return afterPerson;
-  let followsOnOneSheet: FollowsOnOneSheet = afterPerson.followsOnOneSheet === 'no' ? 'no' : 'hasMoved';
+  let followsOnOneSheet: FollowsOnOneSheet = afterPerson.followsInSheetInUse === 'no' ? 'no' : 'hasMoved';
   return {
     ...afterPerson,
-    followsOnOneSheet,
+    followsInSheetInUse: followsOnOneSheet,
     movesOfViewByItself: afterPerson.movesOfViewByItself + 1,
   };
 };

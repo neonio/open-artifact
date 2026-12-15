@@ -810,6 +810,7 @@ export class FolderShares {
     for (const [site, share] of Object.entries(view.folder.shares ?? {})) {
       if (share.sync !== 'live') continue;
       const entry = this.o.sites.get(site);
+      if (entry?.enabled === false) continue;
       const remote = entry?.remote;
       if (!entry || !remote) {
         live[site] = { manage: 'reconnect' };
@@ -850,6 +851,7 @@ export class FolderShares {
       for (const [site, share] of Object.entries(record.shares ?? {})) {
         if (share.sync === 'live') {
           const entry = this.o.sites.get(site);
+          if (entry?.enabled === false) continue;
           try {
             if (!entry) throw new OpenArtifactsError('not_found', `${site} is not on the list.`);
             await this.liveClient(entry).folderShareView(share.id, { timeoutMs: 10_000 });
@@ -1008,7 +1010,10 @@ export class FolderShares {
       if (role !== undefined && !ROLES.includes(role as ShareRole)) throw new OpenArtifactsError('invalid_argument', 'role: viewer, commenter or editor.');
       if (role !== undefined && access !== undefined && access !== 'link') throw new OpenArtifactsError('invalid_argument', 'role is the role a link gives: with access link.');
       if (access !== undefined) options.access = access as FolderGeneralAccess;
-      if (role !== undefined) options.role = role as ShareRole;
+      if (role !== undefined) {
+        options.access = 'link';
+        options.role = role as ShareRole;
+      }
     } else {
       if (body.access !== undefined || body.role !== undefined) {
         throw new OpenArtifactsError('invalid_argument', 'A folder of snapshots is shared by its link: access and role are for a live site.');

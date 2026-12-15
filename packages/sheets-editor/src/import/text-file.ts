@@ -5,11 +5,14 @@ import { filledCellCountOfLine } from './file-profile.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { closeImportOfAFile } from './bring-in.ts';
 import { awaitFileAgain } from './file-awaited.ts';
-import { startImportOfAFile } from './import-flow.ts';
+import { turnRuleOfEvent } from '../state/drag-events.ts';
+import { isFormulaUnfinishedInEntry } from '../editor/formula-closing.ts';
+import { switchSheetWhileEditing } from '../formulas/sheet-pointed-in.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { EditRefusedOnPage, PageState } from '../state/initial-state.ts';
 import type { PageTransition } from '../state/transitions.ts';
-import type { FileToImportRead, PageEvent } from '../state/event-reducer.ts';
+import type { FileToImportRead, PageContext, PageEvent, WhatIsLeftFirst } from '../state/event-reducer.ts';
+import { profiledImportFile } from './profiled-import-file.ts';
 export function sheetNameOfFileName(fileName: string) {
   let stem = cleanSheetName(sanitizeCellText(fileName.replace(/\.[^.]*$/, '')));
   return stem === '' ? cleanSheetName(sanitizeCellText(fileName)) : stem;
@@ -67,7 +70,7 @@ export function importReadFile(
     });
   let filledCount = 0;
   for (let line of lines) for (let text of line) if (text.trim() !== '') filledCount += 1;
-  if (filledCount > workbook.mostFilledCells()) {
+  if (filledCount > workbook.limits.mostCells) {
     let refusal: EditRefusedOnPage = {
       kind: 'editRefused',
       why: 'noRoomInWorkbook',
@@ -94,15 +97,48 @@ export function importReadFile(
       sheet: sheetName,
     },
   };
-  return startImportOfAFile(state, workbook, file, wordsWithName);
+  return profiledImportFile(state, workbook, file, wordsWithName);
 }
-export const EVENTS_BEFORE_FILE_IMPORT: PageEvent[] = [
-  {
-    kind: 'sheetNameLeft',
-  },
-  {
-    kind: 'sheetListOpened',
-  },
-];
+export function leaveEntryFirst(state: PageState, event: PageEvent, context: PageContext, reduce: (event: PageEvent) => PageTransition): PageTransition {
+  let turnRule = turnRuleOfEvent(event);
+  if (turnRule.leavesFirst === 'nothing' || isSheetSwitchWhileEditing(state, event, context)) return reduce(event);
+  let { leavesFirst, goesOnIfLeavingIsRefused } = turnRule,
+    { onceLeft } = event,
+    leaveFirst = (left: WhatIsLeftFirst, leavingEvent: PageEvent): PageTransition => {
+      let afterLeaving = reduce(leavingEvent);
+      return {
+        ...afterLeaving,
+        effects: [
+          {
+            kind: 'actOnceLeft',
+            left,
+            by: leavingEvent,
+            thenEvent: event,
+          },
+          ...afterLeaving.effects,
+        ],
+      };
+    },
+    leavingRefused = () => (goesOnIfLeavingIsRefused === !0 ? reduce(event) : withNoEffects(state)),
+    isEditing = state.mode.kind === 'editing';
+  if ((leavesFirst === 'nameAndFinishedEntry' && isFormulaUnfinishedInEntry(state)) || (isEditing && onceLeft !== void 0)) return leavingRefused();
+  if (onceLeft === 'entryAndSheetPointedIn' && leavesFirst === 'entryInSheetOnShow') return leavingRefused();
+  let isEntryOpen = isEditing || state.dropdown !== null || state.peopleList !== null;
+  if (onceLeft === void 0 && isEntryOpen)
+    return leaveFirst(state.sheetPointedIn === null ? 'entry' : 'entryAndSheetPointedIn', {
+      kind: 'entryLeft',
+    });
+  if ((leavesFirst === 'nameAndEntry' || leavesFirst === 'nameAndFinishedEntry') && state.sheetBeingRenamed !== null)
+    return onceLeft === 'sheetName'
+      ? leavingRefused()
+      : leaveFirst('sheetName', {
+          kind: 'sheetNameLeft',
+        });
+  return reduce(event);
+}
 export const LONG_IMPORTED_TEXT_LENGTH = 1e4;
 export const unescapedLinesCache = new WeakMap<string[][], string[][]>();
+export const isSheetSwitchWhileEditing = (state: PageState, event: PageEvent, { reads, refusalOfEveryEdit }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>): boolean =>
+  event.kind === 'sheetChosen' &&
+  event.isByLink !== !0 &&
+  switchSheetWhileEditing(state, reads, event.sheetId, event.caretInEntry, event.canPoint !== !1 && refusalOfEveryEdit === null) !== null;

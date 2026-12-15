@@ -22,6 +22,7 @@ export interface FontLicenceNotice {
 }
 
 export interface StandaloneInput {
+  transcript?: string;
   title: string;
   film: StageFilm;
   /** The narration's takes (audio assets, with their bytes), which the stage itself does not need. */
@@ -57,7 +58,7 @@ const CSS_COLOR = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,20}|(rgb|hsl)a?\([0-9.,%\s/]{1
 
 function pageStyle(background: string | undefined): string {
   const color = background !== undefined && CSS_COLOR.test(background) ? background : '#000';
-  return `html,body{margin:0;height:100%;background:${color}}#film{position:fixed;inset:0}`;
+  return `html,body{margin:0;height:100%;background:${color}}#film{position:fixed;inset:0}#film-transcript{position:fixed;right:16px;bottom:16px;z-index:2;padding:10px 16px;max-width:min(540px,75vw);max-height:70vh;overflow:auto;color:white;background:rgb(0 0 0 / .78);font:600 14px system-ui;border-radius:20px}#film-transcript summary{cursor:pointer}#film-transcript pre{white-space:pre-wrap;overflow-wrap:anywhere;font:400 15px/1.5 system-ui}`;
 }
 
 function licenceComment(licences: readonly FontLicenceNotice[]): string {
@@ -76,6 +77,9 @@ export function standaloneHtml(input: StandaloneInput): string {
     '<meta name="viewport" content="width=device-width,initial-scale=1">' +
     `<title>${escapeHtml(input.title)}</title><style>${pageStyle(input.background)}</style></head><body>` +
     '<div id="film"></div>' +
+    (input.transcript
+      ? '<details id="film-transcript"><summary>Transcript</summary><pre>' + escapeHtml(input.transcript) + '</pre></details>'
+      : '') +
     `<script type="application/json" id="${OFFLINE_DATA_ID}">${offlineDataText(film)}</script>` +
     `<script type="text/plain" id="${OFFLINE_RUNTIME_ID}">${inScript(input.runtimeScript)}</script>` +
     audio +

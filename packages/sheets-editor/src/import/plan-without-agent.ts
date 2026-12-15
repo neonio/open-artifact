@@ -1,21 +1,6 @@
-import {
-  dateShownAsForOrder,
-  isNumericReading,
-  isSameJson,
-  looksLikeTrueOrFalseColumn,
-  notFittingExamples,
-  losesPrecisionInAny,
-  isFitTooPoor,
-  fitsTwiceAsMuchAsNot,
-  decimalSignOfReading,
-  importTextAt,
-  planWithAnswers,
-  importColumnTexts,
-  readingFittingTexts,
-  fitOfReading,
-} from './column-readings.ts';
-import { READING_DECIMAL_SIGNS, profileImportFile, profileImportColumn } from './file-profile.ts';
-import { dayMonthOrderOf, NEW_SHEET_DESTINATION, MAX_BROUGHT_DOWN_DECIMAL_PLACES } from './import-basics.ts';
+import { dateShownAsForOrder, isNumericReading, isSameJson, looksLikeTrueOrFalseColumn, notFittingExamples, losesPrecisionInAny, isFitTooPoor, fitsTwiceAsMuchAsNot, decimalSignOfReading, importTextAt, planWithAnswers, fitOfReading } from './column-readings.ts';
+import { READING_DECIMAL_SIGNS, profileImportFile } from './file-profile.ts';
+import { dayMonthOrderOf, MAX_BROUGHT_DOWN_DECIMAL_PLACES } from './import-basics.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { ColumnReading, DateOrder, DecimalSign, FitOfAColumnReading } from '@openartifactsai/sheets-core';
 import type { ImportFile, ImportPlan, ImportQuestion, ImportReadingWords } from '../state/initial-state.ts';
@@ -386,129 +371,9 @@ export function planImportWithoutAgent(file: ImportFile, profile: ImportFileProf
       columns,
       questions,
       notes: [],
-      destination: NEW_SHEET_DESTINATION,
-      whyThere: null,
-      destinationQuestion: null,
     },
     {},
   );
-}
-/** A reading among the ways to try that reads the file's texts as more of the values the sheet holds than the way now does. */
-export function readingKeepingMoreHeld(wayNow: WayOfReading, waysToTry: () => WayOfReading[], shared: RowHeldInSheet[]) {
-  let texts = shared.map(({ text }) => text);
-  let keptBy = (way: WayOfReading) => {
-    const values = way.read(texts);
-    if (values === null) return null;
-    let isNumberLost = ({ held }: RowHeldInSheet, index: number) => typeof held === 'number' && typeof values[index] === 'string';
-    return {
-      left: shared.filter(({ held }, index) => held === values[index]).length,
-      numbersLost: shared.filter(isNumberLost).length,
-    };
-  };
-  let keptNow = keptBy(wayNow);
-  if (keptNow === null || keptNow.left === shared.length) return null;
-  let best: { way: WayOfReading; left: number } | null = null;
-  for (let way of waysToTry()) {
-    let kept = keptBy(way);
-    if (kept === null) continue;
-    let { left, numbersLost } = kept;
-    let losesFarFewerNumbers = keptNow.numbersLost * 2 > shared.length && numbersLost + 2 <= keptNow.numbersLost && left >= keptNow.left;
-    if (numbersLost > keptNow.numbersLost) continue;
-    if (left < keptNow.left + 2 && !losesFarFewerNumbers) continue;
-    if (
-      best === null ||
-      left > best.left ||
-      (left === best.left &&
-        (way.fitting > best.way.fitting || (way.fitting === best.way.fitting && way.isTheWorkbooksOwn && !best.way.isTheWorkbooksOwn)))
-    )
-      best = {
-        way,
-        left,
-      };
-  }
-  return best?.way.reading ?? null;
-}
-export function wayOfReading(reading: ImportReading, fitting: number, reads: WorkbookReads): WayOfReading {
-  return {
-    reading,
-    fitting,
-    isTheWorkbooksOwn:
-      ('decimalSign' in reading && reading.decimalSign === reads.decimalSign) || ('order' in reading && reading.order === dayMonthOrderOf(reads)),
-    read(texts) {
-      if (!isReadingParsed(reading)) return texts;
-      let read = reads.textsUnderAColumnReading(reading, [...texts])?.read;
-      if (read === undefined) return null;
-      return texts.map((text, index) => {
-        let readText = read[index];
-        return readText?.kind === 'fits' && readText.input.kind === 'number' ? readText.input.value : text;
-      });
-    },
-  };
-}
-export function waysToReadColumn(
-  { different, readings, fits }: Pick<ImportColumnProfile, 'different' | 'readings' | 'fits'>,
-  leastFitting: number | null,
-  reads: WorkbookReads,
-): WayOfReading[] {
-  let texts = different.map(({ text }) => text);
-  let fittingOf = (index: number) => fits[index]?.fitting ?? 0;
-  let ways = readings.flatMap((reading, index) => {
-    let fittingsOfKind = readings.map(
-      (other, otherIndex) => (other.kind === reading.kind ? fittingOf(otherIndex) : 0),
-    );
-    return fittingOf(index) === 0 ||
-      fits[index]?.sameAsReading !== null ||
-      losesPrecisionInAny(reading, texts) ||
-      (leastFitting !== null && fittingOf(index) < Math.max(leastFitting, ...fittingsOfKind))
-      ? []
-      : [wayOfReading(reading, fittingOf(index), reads)];
-  });
-  return [
-    wayOfReading(
-      {
-        kind: 'text',
-      },
-      0,
-      reads,
-    ),
-    ...ways,
-  ];
-}
-/** A better reading of a column for the values the sheet already holds in the rows it shares with the file, if there is one. */
-export function readingAsSheetHolds(
-  file: Pick<ImportFile, 'lines'>,
-  records: number[],
-  columnIndex: number,
-  reading: ImportReading,
-  shared: RowHeldInSheet[],
-  reads: WorkbookReads,
-): ImportReading | null {
-  if (shared.length < LEAST_SHARED_ROWS) return null;
-  let texts = importColumnTexts(file, records, columnIndex);
-  let fitting = readingFittingTexts(reading, texts);
-  let wayNow = wayOfReading(fitting, 0, reads);
-  let sharedLines = shared.map(({ line }) => line);
-  if (
-    readingKeepingMoreHeld(wayNow, () => waysToReadColumn(profileImportColumn(file, sharedLines, columnIndex, reads), null, reads), shared) === null
-  )
-    return null;
-  let profile = profileImportColumn(file, records, columnIndex, reads);
-  let fittingNow = isReadingParsed(fitting) ? (fitOfReading(fitting, texts, reads)?.fitting ?? 0) : 0;
-  let better = readingKeepingMoreHeld(wayNow, () => waysToReadColumn(profile, fittingNow, reads), shared);
-  if (better === null) return null;
-  let refined = refineReadingForTexts(better, profile.different, reads);
-  return refined.kind === 'percent' && better.kind === 'percent'
-    ? {
-        ...refined,
-        numberAloneIs: better.numberAloneIs,
-      }
-    : refined;
-}
-export function scrambledIndex(index: number) {
-  let hash = index + 1;
-  hash = Math.imul(hash ^ (hash >>> 16), 73244475);
-  hash = Math.imul(hash ^ (hash >>> 16), 73244475);
-  return (hash ^ (hash >>> 16)) >>> 0;
 }
 export const MIN_GUESSED_DROPDOWN_OPTIONS = 2;
 export const MAX_GUESSED_DROPDOWN_OPTIONS = 8;
@@ -548,8 +413,3 @@ export const withDateOrder = (reading: ImportReading, order: DateOrder): ImportR
         shownAs: dateShownAsForOrder(order),
       }
     : reading;
-export const LEAST_SHARED_ROWS = 2;
-export const isReadingParsed = (reading: ImportReading): reading is ReadingParsed =>
-  reading.kind !== 'text' && reading.kind !== 'dropdown' && reading.kind !== 'trueOrFalse';
-export const SHARED_ROWS_COMPARED = 200;
-export const SHARED_ROWS_KEPT = 20 * SHARED_ROWS_COMPARED;

@@ -14,24 +14,27 @@
  * (or Escape) returns to the canvas where it was.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { ArrowLeft, Maximize, Minus, Plus } from 'lucide-react';
+import { ArrowLeft, Plus } from 'lucide-react';
 import { SLIDE_HEIGHT, SLIDE_WIDTH, slideTitle } from '@openartifactsai/slides-core';
 import { Button, cn } from '@openartifactsai/ui';
 import { useDeck } from '../../state/deck.ts';
 import { useCommentCounts, useOrder, useOutline, usePeersBySlide } from '../../state/outline.ts';
 import { useView } from '../../state/view.ts';
 import { addSlide, canChange } from '../../services/commands.ts';
+import { watchSlideZoom } from '../../services/slide-zoom.ts';
 import { useElementSize } from '../../render/SlideView.tsx';
 import { installRightDragPan, wheelZooms } from '@openartifactsai/editor-kit';
-import { Card, ChromeButton, ChromeDivider, Tip, useWheelZooms } from '@openartifactsai/editor-kit/react';
+import { Card, ChromeButton, ChromeDivider, Tip } from '@openartifactsai/editor-kit/react';
 import { SlideThumb } from '../SlideThumb.tsx';
 import { noteThumbsMoved } from '../../services/live.ts';
 import { Stage } from '../Stage.tsx';
 import { useSlideDrag } from '../useSlideDrag.ts';
 import { useSectionDrag } from './sectionDrag.ts';
-import { canvasNavTip, GapAdd, SectionLabel, SlideTile } from './shared.tsx';
-import { CAPTION_H, GAP_X, GAP_Y, LABEL_W, TILE_W } from './canvasLayout.ts';
+import { CanvasControls } from './CanvasControls.tsx';
+import { GapAdd, SectionLabel, SlideTile } from './shared.tsx';
+import { canvasLayout, tileBounds, CAPTION_H, GAP_X, GAP_Y, LABEL_W, TILE_W } from './canvasLayout.ts';
 import { CanvasEngineBoard } from './CanvasEngineBoard.tsx';
 import { engineOff, WHEEL_ZOOM_MAX } from './engineBoard.ts';
 
@@ -115,7 +118,6 @@ function DomBoard(): ReactNode {
   const worldH = Math.max(1, groups.length) * (TILE_H + GAP_Y) - GAP_Y;
 
   const [camera, setCamera] = useState<Camera | null>(savedCamera);
-  const navZooms = useWheelZooms();
   const cameraRef = useRef<Camera | null>(camera);
   cameraRef.current = camera;
   const move = useCallback((next: Camera) => {
@@ -165,8 +167,16 @@ function DomBoard(): ReactNode {
         move({ ...cam, x: cam.x - dx, y: cam.y - dy });
       }
     };
-    el.addEventListener('wheel', onWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onWheel);
+    return watchSlideZoom(el, {
+      wheel: onWheel,
+      scale: () => cameraRef.current?.scale ?? 1,
+      zoomTo(scale, x, y) {
+        const cam = cameraRef.current;
+        if (!cam) return;
+        const rect = el.getBoundingClientRect();
+        zoomAt(scale / cam.scale, x - rect.left, y - rect.top);
+      },
+    });
   }, [zoomAt, move]);
 
   // The right button drags the canvas, over slides too; a right-click without travel opens the menu as before.
@@ -224,7 +234,7 @@ function DomBoard(): ReactNode {
     <div
       ref={viewport}
       role="listbox"
-      aria-label="Canvas"
+      aria-label={uiText('Canvas')}
       aria-multiselectable
       data-open-artifacts-thumbs
       className={cn('relative min-h-0 flex-1 touch-none overflow-hidden bg-stage', !drag && 'cursor-grab active:cursor-grabbing')}
@@ -232,10 +242,10 @@ function DomBoard(): ReactNode {
     >
       {order.length === 0 ? (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-sm text-chrome-muted">
-          <p>No slides yet.</p>
+          <p>{uiText('No slides yet.')}</p>
           {editable ? (
             <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => addSlide('blank', null)}>
-              Add slide
+              {uiText('Add slide')}
             </Button>
           ) : null}
         </div>
@@ -247,7 +257,7 @@ function DomBoard(): ReactNode {
             return (
               <section
                 key={group.section?.key ?? '-'}
-                aria-label={group.section?.description || `Section ${row + 1}`}
+                aria-label={group.section?.description || uiFormat`Section ${row + 1}`}
                 className={cn(group.section && sectionDrag?.keys.includes(group.section.key) && 'opacity-40')}
               >
                 {/* The row's extent, for section drags (its children are placed absolutely). */}
@@ -274,7 +284,7 @@ function DomBoard(): ReactNode {
                     )}
                     style={{ left: LABEL_W, top, width: TILE_W, height: TILE_H - CAPTION_H }}
                   >
-                    An empty section. Drop slides here.
+                    {uiText('An empty section. Drop slides here.')}
                   </div>
                 ) : (
                   group.ids.map((id, i) => {
@@ -308,26 +318,20 @@ function DomBoard(): ReactNode {
         </div>
       ) : null}
 
-      <Card data-canvas-controls className="absolute bottom-3 right-3 h-9 px-1 py-px" onPointerDown={(event) => event.stopPropagation()}>
-        <Tip label="Zoom out">
-          <ChromeButton square aria-label="Zoom out" onClick={() => zoomAt(1 / 1.25, center().x, center().y)}>
-            <Minus className="size-4" strokeWidth={1.5} />
-          </ChromeButton>
-        </Tip>
-        <Tip label={canvasNavTip(navZooms)}>
-          <span className="min-w-11 text-center text-[13px] tabular-nums text-chrome-secondary">{camera ? `${Math.round(camera.scale * 100)}%` : ''}</span>
-        </Tip>
-        <Tip label="Zoom in">
-          <ChromeButton square aria-label="Zoom in" onClick={() => zoomAt(1.25, center().x, center().y)}>
-            <Plus className="size-4" strokeWidth={1.5} />
-          </ChromeButton>
-        </Tip>
-        <ChromeDivider />
-        <ChromeButton className="pl-1.5 pr-2" onClick={fit}>
-          <Maximize className="size-4" strokeWidth={1.5} />
-          Fit all slides
-        </ChromeButton>
-      </Card>
+      <CanvasControls zoom={(action) => {
+        if (action === 'fit') return fit();
+        if (!size || !camera) return;
+        if (action === 'selection') {
+          const box = tileBounds(canvasLayout(groups, SLIDE_WIDTH, SLIDE_HEIGHT), useView.getState().slideSelection);
+          if (!box) return;
+          const scale = clampScale(Math.min((size.w - FIT_MARGIN * 2) / box.w, (size.h - FIT_MARGIN * 2) / box.h));
+          move({ scale, x: center().x - scale * (box.x + box.w / 2), y: center().y - scale * (box.y + box.h / 2) });
+          return;
+        }
+        zoomAt(action === 'actual' ? 1 / camera.scale : 1.25 ** action, center().x, center().y);
+      }}>
+        {camera ? `${Math.round(camera.scale * 100)}%` : ''}
+      </CanvasControls>
     </div>
   );
 }
@@ -346,7 +350,7 @@ function Neighbour({ id, n }: { id: string; n: number }): ReactNode {
   return (
     <button
       type="button"
-      aria-label={`Edit slide ${n}`}
+      aria-label={uiFormat`Edit slide ${n}`}
       className="group w-full text-left"
       onClick={() => useView.getState().showSlide(id)}
     >
@@ -375,7 +379,7 @@ function CanvasEdit(): ReactNode {
   const before = order.slice(Math.max(0, at - NEIGHBOURS), at);
   const after = order.slice(at + 1, at + 1 + NEIGHBOURS);
   const column = (ids: string[], offset: number): ReactNode => (
-    <div className="flex w-40 shrink-0 flex-col justify-center gap-4 overflow-hidden px-3 pb-14 pt-14 max-md:hidden">
+    <div data-canvas-neighbours="" className="flex w-40 shrink-0 flex-col justify-center gap-4 overflow-hidden px-3 pb-14 pt-14 max-md:hidden">
       {ids.map((id, i) => (
         <Neighbour key={id} id={id} n={offset + i + 1} />
       ))}
@@ -389,15 +393,15 @@ function CanvasEdit(): ReactNode {
         <Stage />
         <div className="pointer-events-none absolute inset-x-0 top-3 z-10 flex justify-center">
           <Card className="h-9 px-1 py-px">
-            <Tip label="Back to canvas" shortcut="Esc">
+            <Tip label={uiText('Back to canvas')} shortcut="Esc">
               <ChromeButton className="pl-1.5 pr-2" onClick={() => useView.getState().editOnCanvas(null)}>
                 <ArrowLeft className="size-4" strokeWidth={1.5} />
-                Canvas
+                {uiText('Canvas')}
               </ChromeButton>
             </Tip>
             <ChromeDivider />
             <span className="px-2 text-[13px] tabular-nums text-chrome-secondary">
-              Slide {at + 1} of {order.length}
+              {uiFormat`Slide ${at + 1} of ${order.length}`}
             </span>
           </Card>
         </div>

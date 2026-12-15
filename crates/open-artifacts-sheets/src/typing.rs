@@ -509,8 +509,43 @@ pub(crate) fn dropdown_of(
     if control["kind"] != "dropdown" {
         return None;
     }
+    dropdown_given(sheet, place).map(|(options, _)| options)
+}
+
+/// The options of the dropdown a cell has, and whether it allows several, if it has one.
+pub(crate) fn dropdown_given(
+    sheet: &Sheet,
+    place: (LineId, LineId),
+) -> Option<(&[crate::workbook::objects::DropdownOption], bool)> {
+    let control = sheet.formats.get(Leaf::CellControl, place)?;
+    if control["kind"] != "dropdown" {
+        return None;
+    }
     let id = control["dropdownId"].as_str()?;
-    sheet.dropdowns.values().find(|(dropdown_id, _)| dropdown_id == id).map(|(_, options)| options.as_slice())
+    let (_, options, several) = sheet.dropdowns.values().find(|(dropdown_id, ..)| dropdown_id == id)?;
+    Some((options.as_slice(), *several))
+}
+
+/// The ids of the options an input holds: one, several, or none.
+pub(crate) fn option_ids(input: &Input) -> impl Iterator<Item = &str> {
+    let (one, several) = match input {
+        Input::DropdownOption { option_id, .. } => (Some(option_id.as_str()), None),
+        Input::DropdownOptions { options } => (None, Some(options.iter().map(|o| o.option_id.as_str()))),
+        _ => (None, None),
+    };
+    one.into_iter().chain(several.into_iter().flatten())
+}
+
+/// Whether a cell holds what the dropdown it has offers: one of its options, or several of them when it allows
+/// several. A dropdown the sheet no longer has offers none.
+pub(crate) fn holds_what_its_dropdown_offers(sheet: &Sheet, place: (LineId, LineId), input: &Input) -> bool {
+    let Some((options, several)) = dropdown_given(sheet, place) else { return false };
+    let offered = |id: &str| options.iter().any(|o| o.option_id == id);
+    match input {
+        Input::DropdownOption { option_id, .. } => offered(option_id),
+        Input::DropdownOptions { options } => several && options.iter().all(|o| offered(&o.option_id)),
+        _ => false,
+    }
 }
 
 /// Whether operations keep the cells with a dropdown holding its options, as an edit's operations are checked
@@ -539,13 +574,7 @@ fn cells_holding_no_option(workbook: &Workbook) -> Option<usize> {
             }
             controls = true;
             let Some(cell) = sheet.cells.get(&place) else { continue };
-            let offered = match (&cell.input, dropdown_of(sheet, place)) {
-                (Input::DropdownOption { option_id, .. }, Some(options)) => {
-                    options.iter().any(|o| &o.option_id == option_id)
-                }
-                _ => false,
-            };
-            count += usize::from(!offered);
+            count += usize::from(!holds_what_its_dropdown_offers(sheet, place, &cell.input));
         }
     }
     (controls || workbook.sheets.iter().any(|sheet| !sheet.dropdowns.is_empty())).then_some(count)
@@ -629,10 +658,10 @@ fn option_change(
     locale: &Locale,
     how: How,
 ) -> Option<Change> {
-    let options = dropdown_of(&workbook.sheets[s], place)?;
-    let wanted = reading::unquoted(text, locales_of(workbook, locale), how == How::Entered).trim().to_lowercase();
-    let option = options.iter().find(|o| o.label.to_lowercase() == wanted)?;
-    let input = Input::DropdownOption { option_id: option.option_id.clone(), label: option.label.clone() };
+    let (options, several) = dropdown_given(&workbook.sheets[s], place)?;
+    let wanted = reading::unquoted(text, locales_of(workbook, locale), how == How::Entered);
+    // A dropdown that allows several takes the options the text names between commas.
+    let input = crate::workbook::objects::options_named(options, several, wanted.trim())?;
     Some(Change { input: Some(input), pattern: None })
 }
 

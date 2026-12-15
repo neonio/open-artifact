@@ -107,6 +107,34 @@ export async function typeInto(page, element, text) {
   await page.type(text);
 }
 
+/** A Chrome trackpad pinch over a control, including the browser's default page zoom if it escapes. */
+export async function pinchOver(page, control) {
+  assert.ok(await page.waitFor(`(${control})?.getBoundingClientRect().width > 0`), `missing control: ${control}`);
+  const { x, y } = await page.evaluate(`(() => {
+    const el = (${control});
+    const rect = el.getBoundingClientRect();
+    const frame = el.ownerDocument.defaultView.frameElement?.getBoundingClientRect();
+    return { x: (frame?.x ?? 0) + rect.x + rect.width / 2, y: (frame?.y ?? 0) + rect.y + rect.height / 2 };
+  })()`);
+  await page.cdp('Input.synthesizePinchGesture', { x, y, scaleFactor: 1.2, gestureSourceType: 'mouse' });
+  return { x, y };
+}
+
+/** Zoom in with Chrome, then back out with Safari's gesture and accompanying wheel. */
+export async function checkCanvasPinch(page, control, camera) {
+  const height = () => page.evaluate(`(${control}).getBoundingClientRect().height`);
+  const initialHeight = await height();
+  const before = await camera();
+  const { x, y } = await pinchOver(page, control);
+  assert.equal(await page.evaluate('visualViewport.scale'), 1, `page zoomed over ${control}`);
+  assert.ok(await until(async () => Math.abs((await camera()).zoom / before.zoom - 1.2) < 0.002), `canvas did not zoom over ${control}`);
+  const after = await camera();
+  assert.equal(await height(), initialHeight, `control resized: ${control}`);
+  assert.ok(await safariPinch(page, x, y, { to: 1 / 1.2, wheel: true }), `Safari pinch escaped ${control}`);
+  assert.ok(await until(async () => Math.abs((await camera()).zoom / before.zoom - 1) < 0.002), `pinch and wheel zoomed twice over ${control}`);
+  return { x, y, before, after };
+}
+
 /**
  * A pinch at (x, y) as Safari reports it: `gesturestart`, `gesturechange` with the scale going to `to` (2: the
  * fingers end twice as far apart), and `gestureend`, on the element there. `touches`: two touch points 100 px apart
@@ -116,9 +144,13 @@ export async function typeInto(page, element, text) {
  */
 export async function safariPinch(page, x, y, { to = 2, touches = false, wheel = false } = {}) {
   const gesture = (type, scale) => page.evaluate(`(() => {
-    const event = new Event('${type}', { bubbles: true, cancelable: true });
-    Object.defineProperties(event, { scale: { value: ${scale} }, rotation: { value: 0 }, clientX: { value: ${x} }, clientY: { value: ${y} } });
-    document.elementFromPoint(${x}, ${y}).dispatchEvent(event);
+    const outer = document.elementFromPoint(${x}, ${y});
+    const frame = outer.contentDocument && outer.getBoundingClientRect();
+    const x = ${x} - (frame?.x ?? 0), y = ${y} - (frame?.y ?? 0);
+    const hit = outer.contentDocument?.elementFromPoint(x, y) ?? outer;
+    const event = new hit.ownerDocument.defaultView.Event('${type}', { bubbles: true, cancelable: true });
+    Object.defineProperties(event, { scale: { value: ${scale} }, rotation: { value: 0 }, clientX: { value: x }, clientY: { value: y } });
+    (hit.shadowRoot?.elementFromPoint(x, y) ?? hit).dispatchEvent(event);
     return event.defaultPrevented;
   })()`);
   const points = width => [{ x: x - width / 2, y, id: 1 }, { x: x + width / 2, y, id: 2 }];

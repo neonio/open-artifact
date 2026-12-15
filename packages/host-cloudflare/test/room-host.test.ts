@@ -451,6 +451,22 @@ describe('the product room host', () => {
     await until(() => emitted.some((e) => e.name === 'artifact-touched'), 5000);
   });
 
+  it('the Worker renames a cold board through its room and keeps the new name on the next edit', async () => {
+    const row = await catalog.createArtifact({ type: 'whiteboard', title: 'Initial', ownerUser: ada.id });
+    const { room, host } = await objectOf(row, { 'db/board/meta.json': JSON.stringify({ v: 1, title: 'Initial', order: [] }) });
+    const { RoomClient, handleRoomCall } = await import('../src/room-calls.ts');
+    const client = new RoomClient({ fetch: (request) => handleRoomCall(room, host, request) }, row.id);
+    const viewer: Viewer = { id: 'owner', name: ada.name, role: 'owner' };
+    const renamed = await catalog.renameArtifact(row, 'New title', () => client.rename(row.type, 'New title', viewer), () => client.contentTitle(row.type));
+    assert.deepEqual(renamed, { title: 'New title', path: 'db/board/meta.json' });
+    assert.equal(await client.contentTitle(row.type), 'New title');
+    emitted.length = 0;
+    const write = { client: 'p', writes: [{ op: 'set', path: 'elements/e1', data: note }] };
+    assert.equal((await at(row, 'POST', (await pathFor(row, userOf(ada), 'owner')) + '_api/db/write', {}, write)).status, 200);
+    await until(() => emitted.some((event) => event.name === 'artifact-touched'));
+    assert.equal((await catalog.getArtifact(row.id))?.title, 'New title');
+  });
+
   it("follows a doc's own title when a touch reports none (a folder published under its folder name)", async () => {
     const doc = await catalog.createArtifact({ type: 'docs', title: 'docs-browser-qa', ownerUser: ada.id });
     const api = (await objectOf(doc, folderFiles(join(repo, 'test-artifacts/docs/browser-qa')))).host.host.typeApi;

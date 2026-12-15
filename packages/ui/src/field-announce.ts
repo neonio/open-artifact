@@ -48,6 +48,54 @@ export function prepareFieldAnnounce<R extends AnnounceRegion>(field: FieldAnnou
   regionFor(field);
 }
 
+/**
+ * Shows a field's message on screen; returns whether screen readers hear it
+ * there too (a toast behind a modal dialog is hidden from them).
+ */
+export type FieldNoticeShower = (message: string) => boolean;
+
+/** How long a field's message stays on screen, and how long the same one is not shown again, ms. */
+export const FIELD_NOTICE_MS = 6000;
+
+/**
+ * A gate that lets each message through once per `windowMs`: true to show
+ * it, false while the same message was shown less than `windowMs` ago.
+ */
+export function repeatGate(windowMs: number): (message: string, now: number) => boolean {
+  const shown = new Map<string, number>();
+  return (message, now) => {
+    if (now - (shown.get(message) ?? -Infinity) < windowMs) return false;
+    shown.set(message, now);
+    return true;
+  };
+}
+
+let shower: FieldNoticeShower | null = null;
+let letThrough = repeatGate(FIELD_NOTICE_MS);
+
+/** Sets what shows field messages on screen (the page's toasts); returns a function that takes it back. */
+export function showFieldNoticesWith(show: FieldNoticeShower): () => void {
+  shower = show;
+  letThrough = repeatGate(FIELD_NOTICE_MS);
+  return () => {
+    if (shower === show) shower = null;
+  };
+}
+
+/**
+ * Tells what a field did with typed text when nothing else takes the
+ * message: on screen for {@link FIELD_NOTICE_MS} (the same sentence not again
+ * within that time) where the page shows toasts, and to screen readers from
+ * the field's own region when the toast cannot reach them (or the page
+ * shows no toasts).
+ */
+export function noticeFromField<R extends AnnounceRegion>(field: FieldAnnounceTarget<R>, message: string, now = Date.now()): void {
+  if (!message) return;
+  if (shower === null) return announceFromField(field, message);
+  if (!letThrough(message, now)) return;
+  if (!shower(message)) announceFromField(field, message);
+}
+
 /** Says `message` from a field. The same message twice in a row is said again. */
 export function announceFromField<R extends AnnounceRegion>(field: FieldAnnounceTarget<R>, message: string): void {
   if (!message) return;

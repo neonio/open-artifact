@@ -7,10 +7,12 @@
 
 import {
   COLUMN_WIDTH_LIMITS,
+  SNAP_GRID_GAP,
   TABLE_CELL_PADDING,
   createElementId,
   createPastedTable,
   defaultShapeSize,
+  elementLayoutBox,
   noteColorForAuthor,
   scaleTableWidth,
   tableColumnIds,
@@ -21,6 +23,7 @@ import {
   type BoardElement,
   type Box,
   type ContainerElement,
+  type ElementId,
   type ElementType,
   type FillColor,
   type NoteElement,
@@ -35,7 +38,7 @@ import { addElements, ensureEditable, viewerAuthor } from '../services/actions.t
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { useSelection } from '../state/selection.ts';
-import { useTool } from '../state/tool.ts';
+import { randomNoteTilt, useTool } from '../state/tool.ts';
 
 /** Side of a new sticky note. */
 export const NOTE_TEMPLATE_SIZE = 180;
@@ -43,6 +46,8 @@ export const NOTE_TEMPLATE_SIZE = 180;
 export const DEFAULT_PLACE_SIZE = { w: 480, h: 320 } as const;
 /** A new text's top sits this far above the click, so the caret lands on it. */
 export const TEXT_TEMPLATE_Y = -11;
+/** The width a new, empty text is given room for. */
+const TEXT_TEMPLATE_WIDTH = 160;
 /** Two taps this close in time (ms) and space (screen px) are a double tap. */
 export const DOUBLE_TAP = { ms: 500, px: 5 } as const;
 /** Screen pixels a press must travel before a handle drag starts. */
@@ -70,14 +75,29 @@ export function currentZoom(): number {
  */
 export function ensureRoom(adding = 1): boolean {
   if (!ensureEditable()) return false;
-  if (wouldExceedElementLimit(useBoard.getState().board.content, adding)) return refuse(BOARD_FULL_MESSAGE);
+  if (wouldExceedElementLimit(useBoard.getState().whole.content, adding)) return refuse(BOARD_FULL_MESSAGE);
   return true;
 }
 
 export { randomNoteTilt } from '../state/tool.ts';
 
+/** Whether the board snaps to its grid for everyone. */
+export function boardSnaps(): boolean {
+  return useBoard.getState().board.content.snap === true;
+}
+
+/** The lean of a new note: none while the board snaps to its grid, else a slight random one. */
+export function newNoteTilt(): number {
+  return boardSnaps() ? 0 : randomNoteTilt();
+}
+
+/** How far from a note the next one goes: closer while the board snaps to its grid (`undefined` keeps the usual gap). */
+export function nextNoteGap(): number | undefined {
+  return boardSnaps() ? SNAP_GRID_GAP : undefined;
+}
+
 /** A new empty note centered on `center`, in the author's color and stamped with the author. */
-export function createNoteAt(center: Point, tilt = useTool.getState().takeNoteTilt()): NoteElement {
+export function createNoteAt(center: Point, tilt = boardSnaps() ? 0 : useTool.getState().takeNoteTilt()): NoteElement {
   const author = viewerAuthor();
   return {
     type: 'note',
@@ -111,6 +131,19 @@ export function createShapeAt(kind: ShapeKind, center: Point): ShapeElement {
   return createShape(kind, { x: center.x - size.w / 2, y: center.y - size.h / 2, w: size.w, h: size.h });
 }
 
+/**
+ * The box a new item of a tool takes around the point it is created at
+ * (its box when created at 0, 0): a note or shape is centered on it, a
+ * text starts there, a table's first cell is there.
+ */
+export function newItemBox(kind: 'note' | 'text' | 'table' | 'container' | ShapeKind): Box {
+  if (kind === 'container') return { x: 0, y: 0, ...DEFAULT_PLACE_SIZE };
+  if (kind === 'table') return elementLayoutBox(createTableAt({ x: 0, y: 0 })) ?? { x: 0, y: 0, w: 0, h: 0 };
+  if (kind === 'text') return { x: 0, y: TEXT_TEMPLATE_Y, w: TEXT_TEMPLATE_WIDTH, h: -2 * TEXT_TEMPLATE_Y };
+  const size = kind === 'note' ? { w: NOTE_TEMPLATE_SIZE, h: NOTE_TEMPLATE_SIZE } : defaultShapeSize(kind);
+  return { x: -size.w / 2, y: -size.h / 2, w: size.w, h: size.h };
+}
+
 /** A new untitled section in a box. */
 export function createContainer(box: Box): ContainerElement {
   return { type: 'container', id: createElementId(), x: box.x, y: box.y, w: box.w, h: box.h, color: 'white', text: '' };
@@ -140,6 +173,8 @@ export interface PlaceOptions {
   edit?: boolean;
   /** Keep the tool armed (default: hand back to Select unless the tool is sticky). */
   keepTool?: boolean;
+  /** A section that grows down to hold it, in the same undo step. */
+  grows?: { id: ElementId; h: number };
 }
 
 /**
@@ -149,7 +184,7 @@ export interface PlaceOptions {
  */
 export function placeElement(element: BoardElement, options: PlaceOptions): boolean {
   if (!ensureRoom()) return false;
-  if (!addElements([element], options.label)) return false;
+  if (!addElements([element], options.label, options.grows !== undefined ? { grows: options.grows } : {})) return false;
   if (element.type === 'table') {
     const [row] = tableRowIds(element);
     const [col] = tableColumnIds(element);

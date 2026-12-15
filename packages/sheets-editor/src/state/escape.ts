@@ -49,6 +49,16 @@ export const doesKeyStepBackIntoCells = (key: string): boolean => key !== 'Escap
 /** Whether Escape would let go of the cells a link lit and nothing else: no other layer is up and comments are not picking cells. */
 export const canDismissLinkedCells = (state: PageState): boolean =>
   !state.doesCommentModePickCells && !hasLayerForEscape({ ...state, cellsLinkedTo: null });
+
+/** Whether Escape would shut the side pane, or the replace bar of find, with no other layer up over them. */
+export const doesEscapeShutSidePane = (state: PageState): boolean =>
+  (state.sidePane !== null || state.find?.isReplaceShown === true) &&
+  !hasLayerForEscape({
+    ...state,
+    sidePane: null,
+    find: state.find?.isReplaceShown === true ? null : state.find,
+    copiedCells: null,
+  });
 /** Which comment Escape shuts: the box of a new comment, or an open comment card. */
 export type CommentToShut = 'box' | 'card';
 /** What Escape does while the cells have the keys: leaves the page's keys, lets go of a layer, or steps out of the cells. */

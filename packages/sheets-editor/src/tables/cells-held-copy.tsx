@@ -1,8 +1,10 @@
 import * as React from 'react';
 import { CopiedRowsDrawing, clippedBoxStyle } from '../grid/grid-drawing.tsx';
 import { FilterButtonsLayer } from './filter-buttons-layer.tsx';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
 import type { TableDrawnWithKey } from './filter-buttons-layer.tsx';
 import { useLingeringValue } from '../agent/done-by-agent.tsx';
+import { GRIP_DOTS_ICON_ELEMENT } from '../import/preview-table.tsx';
 import type { BodyOrigin } from '../grid/grid-drawing.tsx';
 import type { StyleWithVariables } from '../grid/cell-drawing.tsx';
 import type { PaneRect } from '../grid/geometry.ts';
@@ -48,6 +50,7 @@ export function CellsOfCopy({ part, className, body, density }: CellsOfCopyProps
       }}><CopiedRowsDrawing rows={part.rows} borderLines={part.borderLines} body={body} density={density} /><FilterButtonsLayer buttons={part.filterButtons} filteredTablesDrawn={NO_TABLES_DRAWN_ON_COPY} pointedAt={null} body={body} onListAsked={doNothingOnCopy} onGoingWithCaret={doNothingOnCopy} /></div></div>;
 }
 export function CellsHeld({ held, body, density }: CellsHeldProps) {
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let bodyBox = React.useMemo(
     () => ({
       left: body.left,
@@ -81,33 +84,32 @@ export function CellsHeld({ held, body, density }: CellsHeldProps) {
       : at;
   return <div aria-hidden inert className="sheet-cells-held" data-is-leaving={isLeaving || undefined} data-has-scrolled={hasScrolled || undefined}>{home !== null &&
         !isLeaving &&
-        <div className="sheet-home-of-cells-held" style={clippedBoxStyle(home, bodyBox)} />}{shown.panes.map(
-        ({ key, showsIn, landingAt, at, part, headerKept }) =>
-          (<div key={key} className="sheet-pane-of-copy" style={{
-                clipPath: `inset(${bodyBox.top + showsIn.top}px ${bodyBox.width - showsIn.left - showsIn.width}px ${bodyBox.height - showsIn.top - showsIn.height}px ${bodyBox.left + showsIn.left}px)`,
-              }}><div className="sheet-copy-of-held-cells" data-is-table={shown.isTable || undefined} style={{
+        <div className="sheet-home-of-cells-held" style={clippedBoxStyle(home, bodyBox)} />}{shown.panes.map(({ key, showsIn, landingAt, at, part, headerKept }) =>
+        (<div key={key} className="sheet-pane-of-copy" style={{
+              clipPath: `inset(${bodyBox.top + showsIn.top}px ${bodyBox.width - showsIn.left - showsIn.width}px ${bodyBox.height - showsIn.top - showsIn.height}px ${bodyBox.left + showsIn.left}px)`,
+            }}><div className="sheet-copy-of-held-cells" data-is-table={shown.isTable || undefined} style={{
+                  ...bodyCorner,
+                  width: part.width,
+                  height: part.height,
+                  ...copyPlaceStyle(at, comesFrom(at, landingAt)),
+                }}><CellsOfCopy part={part} body={bodyBox} density={density} /></div>{headerKept !== null &&
+                (<div className="sheet-header-kept-of-copy" style={{
                     ...bodyCorner,
-                    width: part.width,
-                    height: part.height,
-                    ...copyPlaceStyle(at, comesFrom(at, landingAt)),
-                  }}><CellsOfCopy part={part} body={bodyBox} density={density} /></div>{headerKept !== null &&
-                  (<div className="sheet-header-kept-of-copy" style={{
-                      ...bodyCorner,
-                      width: headerKept.part.width,
-                      height: headerKept.part.height,
-                      ...copyPlaceStyle({
-                        left: at.left,
-                        top: headerKept.top,
-                      }),
-                    }}><CellsOfCopy className="sheet-header-kept-cells" part={headerKept.part} body={bodyBox} density={density} /></div>)}</div>),
+                    width: headerKept.part.width,
+                    height: headerKept.part.height,
+                    ...copyPlaceStyle({
+                      left: at.left,
+                      top: headerKept.top,
+                    }),
+                  }}><CellsOfCopy className="sheet-header-kept-cells" part={headerKept.part} body={bodyBox} density={density} /></div>)}</div>),
       )}{handle !== null &&
         firstPane !== undefined &&
-        (<div className="sheet-handle-of-table" data-is-on-copy data-is-over-row-number={handle.isAtRowNumbers ? 'plain' : undefined} style={{
+        (<div className="sheet-handle-of-table" data-is-on-copy data-has-icon={isPolishOn || undefined} data-is-over-row-number={handle.isAtRowNumbers ? 'plain' : undefined} style={{
             ...bodyCorner,
             width: handle.width,
             height: handle.height,
             ...copyPlaceStyle(handle, comesFrom(handle, firstPane.landingAt)),
-          }} />)}</div>;
+          }}>{isPolishOn && GRIP_DOTS_ICON_ELEMENT}</div>)}</div>;
 }
 export const NO_TABLES_DRAWN_ON_COPY: readonly TableDrawnWithKey[] = [];
 export const doNothingOnCopy = (): void => {};

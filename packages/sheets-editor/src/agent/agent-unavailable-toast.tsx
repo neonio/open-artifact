@@ -1,11 +1,10 @@
 import * as React from 'react';
-import { pressedCellsOf } from './chat-with-agent.ts';
+import { chatStandInOfRefusedPress } from './chat-with-agent.ts';
 import type { ChatPayloadHeard, ChatWithAgent } from './chat-with-agent.ts';
 import { whenKeyboardPlaceSettles, whenUnfocusedFor } from './added-to-message-notices.tsx';
 import type { PlaceOfKeyboard } from './added-to-message-notices.tsx';
 import type { SheetController } from '../state/controller.ts';
 import type { SelectionForAgent } from '../state/initial-state.ts';
-import { getKeptOffCount } from '../app/keys-off-cells.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { MountedToast } from '../ui/mounted-toast.tsx';
 interface AgentUnavailableToastProps {
@@ -40,7 +39,7 @@ export function AgentUnavailableToast({
     () =>
       chat.onPressRefused((refusedPress, wereKeysKeptOff) => {
         if (isSaidElsewhereNow(refusedPress)) return;
-        let standIn = pressedCellsOf(refusedPress);
+        let standIn = chatStandInOfRefusedPress(refusedPress);
         if (standIn === null || !standInForNow(standIn, wereKeysKeptOff)) setTimesRefused((times) => times + 1);
       }),
     [chat],
@@ -52,7 +51,6 @@ export function AgentUnavailableToast({
         : whenKeyboardPlaceSettles(
             store,
             () => placeOfKeyboardNow(),
-            getKeptOffCount,
             () => setTimesReady(timesRefused),
           ),
     [store, timesRefused],

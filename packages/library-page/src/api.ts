@@ -19,8 +19,8 @@ export interface PageApi {
   remove(id: string): Promise<DeleteAnswer>;
   restore(trash: string): Promise<PageArtifact>;
   saveThumbnail(id: string, version: string, jpeg: Uint8Array): Promise<string | null>;
-  /** The thumbnail's address, for an `<img>`. */
-  thumbnailUrl(id: string, version: string): string;
+  /** The thumbnail's address, for an `<img>`; `dark`: the one its page names for the dark scheme. */
+  thumbnailUrl(id: string, version: string, scheme?: 'dark'): string;
   /**
    * The library's events; the returned function stops them. Null where the browser has no EventSource. `onEvent` gets
    * the event as the daemon sent it (a `LibraryEvent`) where the host has it: the page reads a folder's share progress

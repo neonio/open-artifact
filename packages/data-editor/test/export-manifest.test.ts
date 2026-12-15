@@ -111,8 +111,20 @@ describe('export manifest', () => {
   it('names the file after the title', () => {
     assert.equal(exportFilename('Q3: Sales / West?', 'json'), 'Q3 Sales West.json');
     assert.equal(exportFilename('..hidden', 'html'), 'hidden.html');
-    assert.equal(exportFilename(' \u0000 ', 'html'), 'Dashboard.html');
+    assert.equal(exportFilename(' \u0000 ', 'html'), 'dashboard.html');
     assert.equal(exportFilename('x'.repeat(300), 'pdf'), `${'x'.repeat(120)}.pdf`);
+  });
+
+  it('drops invisible characters, percent signs and trailing dots from the name', () => {
+    assert.equal(exportFilename('Growth\u200b 50%\tplan...', 'pdf'), 'Growth 50 plan.pdf');
+    assert.equal(exportFilename('\u202eRevenue\u2028by region', 'json'), 'Revenueby region.json');
+  });
+
+  it('keeps a long name within its bytes and adds a detail after the title', () => {
+    assert.equal(exportFilename('数'.repeat(200), 'json'), `${'数'.repeat(78)}.json`);
+    assert.equal(exportFilename('Sales', 'csv', 'Orders: West'), 'Sales - Orders West.csv');
+    const both = exportFilename('t'.repeat(200), 'csv', 'd'.repeat(200));
+    assert.equal(both, `${'t'.repeat(60)} - ${'d'.repeat(57)}.csv`);
   });
 
   it('lists the formats for the Shell, disabled with a reason until the page can be exported', () => {

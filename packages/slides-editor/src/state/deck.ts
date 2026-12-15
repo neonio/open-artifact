@@ -9,7 +9,7 @@
  * `services/sync.ts`, which calls the bookkeeping actions here.
  */
 
-import { mergeLines } from '@openartifactsai/editor-kit';
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { PublishBatch } from '@openartifactsai/runtime';
 import { create, type StateCreator } from 'zustand';
 import {
@@ -31,8 +31,9 @@ import {
   isGenerated,
   LIMITS,
   mergeDeckIndex,
+  mergeSlideFiles,
   newDeckIndex,
-  parseDeckIndex,
+  editableDeckIndex,
   resolveOrder,
   sectionedDeck,
   sectionsMap,
@@ -81,6 +82,8 @@ export interface SlideEntry {
    * file (`origin`), which an edit is written back against. Absent: `saved`.
    */
   source?: Slide;
+  /** Merged markup to publish over savedText. Its node positions belong to this version. */
+  mergedSource?: { slide: Slide; text: string };
   /**
    * In a source deck, once this tab has written the file: the file the models here were read from (their places
    * point into it) and the slide read from it, so that an element deleted since and brought back by an undo is
@@ -95,6 +98,8 @@ export interface SlideEntry {
   conflict?: SlideConflict;
   /** When this tab last wrote the file (a save made at the same moment may replace it). */
   writtenAt?: number;
+  /** Saved successfully but too large for the editor to load again. */
+  savedTooLarge?: boolean;
   /**
    * The file is not there though `saved` is what it held: this tab deleted it, and the delete was taken back after
    * it reached the host. The next save writes the file again (as it was, when nothing in the slide changed since).
@@ -144,7 +149,11 @@ export interface LoadInput {
 }
 
 /** Result of an undo / redo request. */
-export type UndoOutcome = { done: true; focus?: string } | { done: false; warning?: string };
+/**
+ * What an undo or redo did. `spared`: numbers of the slides it left alone
+ * because they were edited elsewhere since.
+ */
+export type UndoOutcome = { done: true; focus?: string; spared: number[] } | { done: false; spared: number[] };
 
 interface DeckState {
   status: 'loading' | 'ready' | 'error';
@@ -153,6 +162,8 @@ interface DeckState {
   title: string;
   readOnly: boolean;
   index: DeckIndex;
+  /** Permission belongs to the viewer, even while an unreadable index also locks the deck. */
+  viewOnly: boolean;
   /** The index as last saved or read (null: the file does not exist yet). */
   indexSaved: DeckIndex | null;
   indexHash: string | null;
@@ -166,8 +177,6 @@ interface DeckState {
   trash: Record<string, SlideEntry>;
   undo: HistoryStep[];
   redo: HistoryStep[];
-  /** An undo that was warned about (a second request performs it). */
-  undoWarned: HistoryStep | null;
   /** Hand edits made in this tab. */
   edits: number;
   kept: KeptSlide[];
@@ -251,13 +260,13 @@ export function readSlide(id: string, text: string, faces: Iterable<string>, at?
   const bytes = new TextEncoder().encode(text).length;
   if (bytes > LIMITS.slideFileBytes) {
     const result = compileSlide(`<section id="${id}"></section>`, { id, lints: false });
-    return { slide: result.slide, held: `File is ${Math.round(bytes / 1024)} KB (max ${LIMITS.slideFileBytes / 1024} KB)`, diagnostics: [], place: undefined };
+    return { slide: result.slide, held: uiFormat`File is ${Math.round(bytes / 1024)} KB (max ${LIMITS.slideFileBytes / 1024} KB)`, diagnostics: [], place: undefined };
   }
   const place = sourceDeck && !isFlatSlideHtml(text) ? (at ?? sourcePlaces.get(id) ?? 0) : undefined;
   const result = sourceDeck && place !== undefined
     ? readSourceSlide(text, sourceDeck, { id, faces, lints: false, index: place })
     : compileSlide(text, { id, faces, lints: false });
-  return { slide: result.slide, held: result.held ? heldReason(result.diagnostics) ?? 'The file has errors' : undefined, diagnostics: result.diagnostics, place };
+  return { slide: result.slide, held: result.held ? heldReason(result.diagnostics) ?? uiText('The file has errors') : undefined, diagnostics: result.diagnostics, place };
 }
 
 /** True when the slide's file can be read again without losing anything: nothing unsaved, no decision waiting. */
@@ -373,8 +382,6 @@ function numbered(state: DeckState, partial: Partial<DeckState>): Partial<DeckSt
   };
   out.undo = follow(partial.undo ?? state.undo);
   out.redo = follow(partial.redo ?? state.redo);
-  const warned = partial.undoWarned !== undefined ? partial.undoWarned : state.undoWarned;
-  if (warned && steps.has(warned)) out.undoWarned = steps.get(warned)!;
   const kept = partial.kept ?? state.kept;
   if (kept.some((item) => replaced.has(item.slide))) out.kept = kept.map((item) => (replaced.has(item.slide) ? { ...item, slide: replaced.get(item.slide)! } : item));
   return out;
@@ -416,9 +423,14 @@ function heldTrash(trash: Record<string, SlideEntry>, steps: readonly HistorySte
 
 /** True when anything is waiting to be saved. */
 export function isDirty(state: Pick<DeckState, 'index' | 'indexSaved' | 'indexError' | 'slides' | 'trash'>): boolean {
-  if (!state.indexError && state.index !== state.indexSaved) return true;
+  if (state.index !== state.indexSaved) return true;
   if (Object.values(state.slides).some(slideNeedsWrite)) return true;
   return Object.values(state.trash).some((entry) => entry.hash !== null);
+}
+
+/** A slide waiting for a conflict choice cannot be published yet, but still needs a recovery copy. */
+export function hasUnsavedWork(state: DeckState): boolean {
+  return isDirty(state) || Object.values(state.slides).some(entry => entry.conflict);
 }
 
 /** The deck order resolved against the slide files that exist. */
@@ -431,7 +443,12 @@ export function deckOrder(state: Pick<DeckState, 'index' | 'slides'>): string[] 
  * into the slide's own markup when it can be; otherwise, and for a slide a
  * person added, the slide is saved flat (`data-flat`, inline styles).
  */
-export function slideText(slide: Slide, entry?: Pick<SlideEntry, 'saved' | 'savedText' | 'source' | 'base' | 'place'>): string {
+export function slideText(slide: Slide, entry?: Pick<SlideEntry, 'saved' | 'savedText' | 'source' | 'base' | 'place' | 'mergedSource'>): string {
+  const pending = entry?.mergedSource;
+  if (pending && pending.slide === slide) return pending.text;
+  if (pending && slide !== entry?.saved) {
+    return slideText(slide, { saved: pending.slide, savedText: pending.text, place: entry?.place });
+  }
   if (!sourceDeck) return serializeSlide(slide);
   if (slide.flat) return flattenSlide(slide);
   const savedText = entry?.savedText;
@@ -492,10 +509,11 @@ export function withSourcePlaces(slide: Slide, saved: Slide, source: Slide, rest
 }
 
 /** What the next save sends, and what it will have saved once it went through ({@link DeckState.acknowledge}). */
-export function saveBatch(state: Pick<DeckState, 'index' | 'indexSaved' | 'indexHash' | 'indexError' | 'slides' | 'trash'>): { batch: PublishBatch; sent: SentBatch } {
+export function saveBatch(state: Pick<DeckState, 'index' | 'indexSaved' | 'indexHash' | 'indexError' | 'slides' | 'trash' | 'readOnly'>): { batch: PublishBatch; sent: SentBatch } {
   const batch: PublishBatch = {};
   const sent: SentBatch = { index: null, slides: {}, deleted: [] };
-  if (state.index !== state.indexSaved && !state.indexError) {
+  if (state.indexError || state.readOnly) return { batch, sent };
+  if (state.index !== state.indexSaved) {
     const text = indexText(state.index);
     batch[DECK_PATH] = { content: text, ifMatch: state.indexHash };
     sent.index = { index: state.index, text };
@@ -554,6 +572,7 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
   error: null,
   title: '',
   readOnly: true,
+  viewOnly: true,
   index: newDeckIndex(),
   indexSaved: null,
   indexHash: null,
@@ -562,14 +581,13 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
   trash: {},
   undo: [],
   redo: [],
-  undoWarned: null,
   edits: 0,
   kept: [],
   save: 'saved',
   revision: 0,
 
   load({ title, readOnly, index: indexFile, slides: files }) {
-    const parsed = indexFile.text === null ? null : parseDeckIndex(indexFile.text);
+    const parsed = indexFile.text === null ? null : editableDeckIndex(indexFile.text);
     const index = parsed?.index ?? newDeckIndex(title);
     const faces = deckFaces(index);
     const slides: Record<string, SlideEntry> = {};
@@ -577,21 +595,23 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
       const read = readSlide(id, file.text, faces);
       slides[id] = { ...read, saved: read.slide, savedText: file.text, hash: file.hash };
     }
-    const indexSaved = parsed && !parsed.error ? parsed.index : null;
+    const indexSaved = parsed?.index ?? (readOnly ? index : null);
+    const locked = readOnly || !!parsed?.error;
     let next = index;
     if (!readOnly && !parsed?.error) next = adoptSections(index, slides);
     set({
       status: 'ready',
       error: null,
       title,
-      readOnly,
+      viewOnly: readOnly,
+      readOnly: locked,
       index: next,
       indexSaved,
       indexHash: indexFile.hash,
       indexError: parsed?.error ?? null,
       slides,
       trash: {},
-      save: readOnly ? 'readonly' : 'saved',
+      save: locked ? 'readonly' : 'saved',
       revision: get().revision + 1,
     });
   },
@@ -648,7 +668,7 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
       undo = [...undo, step].slice(-LIMITS.undo);
     }
     // The redo steps end here, and the oldest undo step may: so do the deleted slides only they could bring back.
-    set({ slides, trash: heldTrash(trash, undo), index, undo, redo: [], undoWarned: null, edits: state.edits + 1, revision: state.revision + 1 });
+    set({ slides, trash: heldTrash(trash, undo), index, undo, redo: [], edits: state.edits + 1, revision: state.revision + 1 });
   },
 
   undoStep() {
@@ -699,8 +719,9 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
         }
         // The first file this tab writes over is the one the models were read from: kept while they point into it.
         const was = entry.source ?? entry.saved;
-        const base = entry.base ?? (entry.savedText !== null && was && !isFlatSlideHtml(entry.savedText) ? { text: entry.savedText, slide: was } : undefined);
-        slides[id] = { ...entry, saved, savedText: text, hash, source, base, writtenAt: Date.now(), gone: undefined };
+        const base = entry.mergedSource ?? entry.base ?? (entry.savedText !== null && was && !isFlatSlideHtml(entry.savedText) ? { text: entry.savedText, slide: was } : undefined);
+        const savedTooLarge = text.length * 3 > LIMITS.slideFileBytes && new TextEncoder().encode(text).length > LIMITS.slideFileBytes;
+        slides[id] = { ...entry, saved, savedText: text, hash, source, base, mergedSource: undefined, writtenAt: Date.now(), gone: undefined, savedTooLarge };
       } else if (trash[id]) trash[id] = { ...trash[id]!, saved: slide, savedText: text, hash };
     }
     for (const id of sent.deleted) {
@@ -715,21 +736,30 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
   remoteIndex(text, hash) {
     const state = get();
     if (text === null) {
+      if (state.indexError || state.viewOnly) {
+        set({ indexHash: null });
+        return;
+      }
       // deck.json was deleted: write ours back on the next save.
       set({ indexSaved: null, indexHash: null, revision: state.revision + 1 });
       return;
     }
-    const parsed = parseDeckIndex(text);
+    const parsed = editableDeckIndex(text);
     if (parsed.error) {
-      set({ indexError: parsed.error, indexHash: hash });
+      set({ indexError: parsed.error, indexHash: hash, readOnly: true, save: 'readonly' });
       return;
     }
     const theirs = parsed.index;
     const base = state.indexSaved ?? theirs;
-    const merged = state.index === state.indexSaved || state.indexError ? theirs : mergeDeckIndex(base, state.index, theirs);
+    const merged = state.index === state.indexSaved ? theirs : mergeDeckIndex(base, state.index, theirs);
     // The slide size follows the index before anything renders at the new size.
     setSlideSize(merged.size);
-    set({ index: merged, indexSaved: theirs, indexHash: hash, indexError: null, revision: state.revision + (merged === theirs ? 0 : 1) });
+    const resumed = !!state.indexError && !state.viewOnly;
+    set({
+      index: merged, indexSaved: theirs, indexHash: hash, indexError: null,
+      readOnly: state.viewOnly, save: resumed ? 'saved' : state.save,
+      revision: state.revision + (resumed || merged !== theirs ? 1 : 0),
+    });
   },
 
   remoteSlide(id, text, hash) {
@@ -740,14 +770,14 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
     const state = get();
     const item = state.kept[position];
     if (!item || !state.slides[item.id]) return;
-    state.apply('Bring back your version', { slides: { [item.id]: { ...item.slide, id: item.id } } }, { focus: item.id });
+    state.apply(uiText('Bring back your version'), { slides: { [item.id]: { ...item.slide, id: item.id } } }, { focus: item.id });
     set({ kept: get().kept.filter((_, i) => i !== position) });
   },
 
   resolveConflict(id, choice, copyId) {
     const state = get();
     const entry = state.slides[id];
-    if (!entry?.conflict) return;
+    if (state.readOnly || !entry?.conflict) return;
     const { conflict } = entry;
     const slides = { ...state.slides };
     const kept = [...state.kept];
@@ -755,7 +785,8 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
     if (choice === 'mine') {
       // Overwrite theirs: write ours with their hash as ifMatch.
       if (conflict.theirsSlide) kept.unshift({ id, slide: conflict.theirsSlide, reason: 'mine-chosen', at: Date.now() });
-      slides[id] = { ...entry, conflict: undefined, saved: conflict.theirsSlide, savedText: conflict.theirsText, hash: conflict.theirsHash };
+      const mine = { slide: entry.slide, text: slideText(entry.slide, entry) };
+      slides[id] = { ...entry, mergedSource: mine, conflict: undefined, saved: conflict.theirsSlide, savedText: conflict.theirsText, hash: conflict.theirsHash };
     } else if (choice === 'theirs' || conflict.theirsText === null) {
       kept.unshift({ id, slide: entry.slide, reason: 'theirs-chosen', at: Date.now() });
       if (conflict.theirsText === null) delete slides[id];
@@ -785,7 +816,7 @@ export const useDeck = create<DeckState>()(keepingPageNumbers((set, get) => ({
     const order = deckOrder(state);
     const at = order.indexOf(item.id);
     const nextOrder = at < 0 ? [...order, newId] : [...order.slice(0, at + 1), newId, ...order.slice(at + 1)];
-    state.apply('Restore kept slide', { slides: { [newId]: { ...item.slide, id: newId } }, index: { ...state.index, order: nextOrder } }, { focus: newId });
+    state.apply(uiText('Restore kept slide'), { slides: { [newId]: { ...item.slide, id: newId } }, index: { ...state.index, order: nextOrder } }, { focus: newId });
     set({ kept: get().kept.filter((_, i) => i !== position) });
   },
 
@@ -858,9 +889,9 @@ function takeRemoteSlide(get: () => DeckState, set: (partial: Partial<DeckState>
     set({ slides: { ...state.slides, [id]: { ...entry, saved: entry.slide, savedText: text, hash } } });
     return 'same';
   }
-  // Both changed the slide: when they changed different lines of the file both started from, merge by line.
+  // Concurrent changes to different elements or properties can share a single line of HTML.
   if (entry.savedText !== null && !read.held) {
-    const merged = mergeLines(entry.savedText, slideText(entry.slide, entry), text, { adjacent: 'conflict' });
+    const merged = mergeSlideFiles(entry.savedText, slideText(entry.slide, entry), text);
     if (merged !== null) {
       const theirs = { ...read, saved: read.slide, savedText: text, hash };
       if (merged === text) {
@@ -870,7 +901,16 @@ function takeRemoteSlide(get: () => DeckState, set: (partial: Partial<DeckState>
       const mine = readSlide(id, merged, deckFaces(state.index));
       if (!mine.held) {
         // Shown as ours, saved over theirs (their hash is the next write's ifMatch).
-        set({ slides: { ...state.slides, [id]: { ...theirs, slide: mine.slide } }, revision: state.revision + 1 });
+        const mergedSource = { slide: mine.slide, text: merged };
+        const slides = { ...state.slides, [id]: { ...theirs, slide: mine.slide, mergedSource } };
+        // A single pending edit now runs from the remote slide to the merged one.
+        // Reversing it must leave the other person's changes in place.
+        const undo = state.undo.slice();
+        const top = undo.at(-1), step = top?.slides[id];
+        if (top && step?.after === entry.slide && step.before === entry.saved) {
+          undo[undo.length - 1] = { ...top, slides: { ...top.slides, [id]: { before: read.slide, after: mine.slide } } };
+        }
+        set({ slides, undo, revision: state.revision + 1 });
         return 'merged';
       }
     }
@@ -879,35 +919,34 @@ function takeRemoteSlide(get: () => DeckState, set: (partial: Partial<DeckState>
   return 'conflict';
 }
 
-/** Undo or redo one step, warning first when someone else changed what it touches. */
+/**
+ * Undo or redo one step. Slides edited elsewhere since the step are left as
+ * they are; a step left with nothing to change leaves the history.
+ */
 function travel(get: () => DeckState, set: (partial: Partial<DeckState>) => void, direction: 'undo' | 'redo'): UndoOutcome {
   const state = get();
-  if (state.readOnly) return { done: false };
+  if (state.readOnly) return { done: false, spared: [] };
   const stack = direction === 'undo' ? state.undo : state.redo;
   const step = stack[stack.length - 1];
-  if (!step) return { done: false };
+  if (!step) return { done: false, spared: [] };
   const expect = (side: { before: Slide | null; after: Slide | null }): Slide | null => (direction === 'undo' ? side.after : side.before);
   const target = (side: { before: Slide | null; after: Slide | null }): Slide | null => (direction === 'undo' ? side.before : side.after);
 
-  // Changed elsewhere since this step?
-  const changedSlides = Object.entries(step.slides).filter(([id, side]) => (state.slides[id]?.slide ?? null) !== expect(side) || state.slides[id]?.held);
-  const orderChanged = step.index !== undefined && state.index !== (direction === 'undo' ? step.index.after : step.index.before);
-  if ((changedSlides.length || orderChanged) && state.undoWarned !== step) {
-    set({ undoWarned: step });
-    const what = orderChanged ? 'Someone else reordered or changed the deck since this edit.' : 'Someone else changed this slide since this edit.';
-    return { done: false, warning: `${what} ${direction === 'undo' ? 'Undo' : 'Redo'} again to apply it anyway.` };
-  }
-
+  const elsewhere = new Set(Object.entries(step.slides).filter(([id, side]) => (state.slides[id]?.slide ?? null) !== expect(side) || state.slides[id]?.held).map(([id]) => id));
+  const spared = [...elsewhere].map((id) => state.index.order.indexOf(id) + 1).filter((n) => n > 0).sort((a, b) => a - b);
   const slides: Record<string, Slide | null> = {};
-  for (const [id, side] of Object.entries(step.slides)) {
-    if (state.slides[id]?.held) continue;
-    slides[id] = target(side);
-  }
+  for (const [id, side] of Object.entries(step.slides)) if (!elsewhere.has(id)) slides[id] = target(side);
+  const orderChanged = step.index !== undefined && state.index !== (direction === 'undo' ? step.index.after : step.index.before);
   let index: DeckIndex | undefined;
   if (step.index) {
     const wanted = direction === 'undo' ? step.index.before : step.index.after;
     // Keep their other index changes: replay only this step's change onto the current index.
     index = orderChanged ? mergeDeckIndex(direction === 'undo' ? step.index.after : step.index.before, state.index, wanted) : wanted;
+  }
+  if (Object.keys(slides).length === 0 && (index === undefined || index === state.index)) {
+    // Nothing left to change: the step is forgotten.
+    set(direction === 'undo' ? { undo: state.undo.slice(0, -1) } : { redo: state.redo.slice(0, -1) });
+    return { done: false, spared };
   }
   // Apply without recording a new step.
   const nextSlides = { ...state.slides };
@@ -927,8 +966,8 @@ function travel(get: () => DeckState, set: (partial: Partial<DeckState>) => void
   }
   const undo = direction === 'undo' ? state.undo.slice(0, -1) : [...state.undo, step];
   const redo = direction === 'undo' ? [...state.redo, step] : state.redo.slice(0, -1);
-  set({ slides: nextSlides, trash, index: index ?? state.index, undo, redo, undoWarned: null, edits: state.edits + 1, revision: state.revision + 1 });
-  return { done: true, focus: step.focus ?? Object.keys(step.slides)[0] };
+  set({ slides: nextSlides, trash, index: index ?? state.index, undo, redo, edits: state.edits + 1, revision: state.revision + 1 });
+  return { done: true, focus: step.focus ?? Object.keys(slides)[0], spared };
 }
 
 /** The serialized index (what a save writes). */

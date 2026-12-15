@@ -75,14 +75,19 @@ Rules beyond SKILL.md's "Rules that bite":
   never one `<svg>`, which the editor selects as one block (guidance to
   hand-draw a diagram as inline `<svg>` in a `<figure>` is for ordinary
   pages, not a canvas). `diagrams.md` has the forms: read it first.
+- Keep words the person may want to replace in text nodes or text fields. Find can match a phrase across
+  inline emphasis. A replacement in a text field changes that field's default, which may appear in more than one
+  place. Inspect the field's other uses before changing it. Locked content and calculated results are searchable
+  but protected. A video in a repeated group can be previewed and scrubbed independently of its siblings.
+  Playback position belongs to the preview. Leave it out of the template and its props.
 - Multi-frame design explorations are ARTBOARDS: put each frame in
   its own `.dc.html` entry and lay them out with `canvas.json` — the
   host canvas provides the infinite pan/zoom; no in-file meta flag switches
-  modes. Give every artboard whose content really works (handlers,
-  inputs, navigation) `"is_interactive": true` in its canvas.json entry
+  modes. Give every artboard that works on its own (handlers, inputs,
+  navigation) `"is_interactive": true` in its canvas.json entry
   — only those get the blue mark and a Play button; leave it off
-  static comps. A clickable prototype is one artboard per screen,
-  joined by links (Links between artboards, below). A PAGE (landing
+  static comps. Link independent screens for a click-through. For shared
+  state see Links between artboards below and `prototypes.md`. A PAGE (landing
   page, dashboard, web app screen, scrolling explainer) gets `"expand":
   "fill"` on its artboard entry and a fluid root — in the full-window view
   it fills the window and scrolls as a page (without `fill` it is shrunk to
@@ -140,6 +145,19 @@ Rules beyond SKILL.md's "Rules that bite":
   A button or link gets a `style-focus-visible` ring outside the outline.
   Keep these together when you change the border; to put it back inside,
   write a plain `border` and remove the outline.
+- **A picture slot** holds the place of a photo or logo the person will
+  supply: `<div data-picture-slot style="aspect-ratio: 3 / 2; width: 100%;
+  background: #e8e6e1">Team photo</div>`. Give it an inline `width` and a
+  `height` or `aspect-ratio`, a tint, and only a short label inside (a few
+  words, at most a small drawn icon). For a picture that runs edge to edge
+  use `position: absolute; inset: 0` with the words that sit on it after
+  it, positioned too. A logo or a screenshot that must show whole:
+  `data-picture-slot="contain"`. Keep slots out of `<sc-for>` and out of the content between
+  `<dc-import>` tags. A slot cannot contain an import. Fill a slot in an imported file
+  on that file's own artboard. In the editor, a picture dropped on the slot, or
+  pasted while it is selected, takes its place: the slot becomes an `<img>`
+  of that size (`object-fit: cover`, or `contain`). Anything else put
+  inside it ends the slot.
 - The design content a viewer edits is **untrusted cross-user input**:
   anyone the canvas is shared with as an editor can change it. It runs
   ONLY inside the editor's sandboxed artboard iframe — never lift design
@@ -151,13 +169,19 @@ Rules beyond SKILL.md's "Rules that bite":
 
 ## Quick syntax card (a syntax demo; `{{title}}` etc. are placeholders)
 
-- **Holes**: `{{ path }}` is a dotted lookup only (`{{ user.name }}`,
-  `{{ $index }}`, literals like `{{ true }}`) — never an expression
-  (`{{ a + b }}`, `{{ !x }}`, `{{ fn() }}` fail silently). Compute in
-  `renderVals()` and expose the result by name.
+- **Holes** read values using paths such as `{{ user.name }}`, `{{ $index }}`
+  and `{{ cards[active].label }}`. They also accept scalar literals, `!`,
+  parentheses and equality tests (`==`, `!=`, `===`, `!==`). For example,
+  `<sc-if value="{{ !(tab === 'done') }}">` shows its contents until
+  that tab is active. Do arithmetic or call functions in `renderVals()`
+  and use the returned name in the template. An unsupported expression
+  produces no value.
 - **Attributes**: `x="literal"` → string; `x="{{ path }}"` → the raw
   value (number, function, ref); `x="a {{p}} b"` → interpolated
-  string. `class`/`for` auto-map to `className`/`htmlFor`.
+  string. `class`/`for` auto-map to `className`/`htmlFor`. Use SVG spelling
+  such as `stroke-width` or `fill-rule`, including the hyphens. Use
+  `<textarea>{{ message }}</textarea>` for an initial value. The text
+  follows the data until the person changes it.
 - **Events ARE supported**: whole-value attrs with JSX camelCase —
   `onClick="{{ pick }}"` — where `pick` is a function returned from
   `renderVals()`. Interactive selected-states (clickable swatches,
@@ -178,10 +202,12 @@ Rules beyond SKILL.md's "Rules that bite":
   artboard's; a leading `/` means the canvas root (`/sub/Cart.dc.html`).
   Style the `<a>` itself as the button: a `<button>` or input inside
   it swallows the click. `href="#id"` scrolls within the artboard;
-  `https://…` opens a tab. Each artboard keeps its own `state`, so a
-  flow that must share state across screens is ONE artboard: its
-  handlers set a `state` field, `renderVals()` returns one flag per
-  screen from it, and each screen sits in its own `<sc-if>`.
+  `https://…` opens a tab. Each artboard has its own `state`. A link leaves
+  the current run, even from inside a child. For a flow with shared data,
+  `Main.dc.html` owns the state and current screen. Give each screen its own
+  file. Main mounts it with `<dc-import>` inside `<sc-if>`, passes props down
+  and takes callbacks back. A screen never imports Main. Two or three tiny
+  steps can share one file. Read `reference/prototypes.md` first.
 - **Conditional styling in a loop**: precompute the varying piece per
   item in `renderVals()` (e.g. each item carries `ringStyle` or
   `selected`) and either branch with `<sc-if>` or bind the computed
@@ -220,7 +246,8 @@ Rules beyond SKILL.md's "Rules that bite":
   `renderVals()` binding unless it is genuinely data) so viewers retype
   it in place in the WYSIWYG editor — and do not make a tweak for a
   color used in a single place; they restyle that element in the
-  properties panel.
+  properties panel, or put an element tweak on it (`data-tools`,
+  written by the page: `revising.md`, Element tweaks).
 - **`data-props` escaping**: it is a normal HTML attribute — the
   runtime reads it with `getAttribute` and then JSON-parses, so HTML
   entities decode first: write `&amp;` for `&`, `&#39;` for a
@@ -242,14 +269,21 @@ Rules beyond SKILL.md's "Rules that bite":
   split into multiple props, one element each.
 - **Child DCs**: `<dc-import name="Card" item="{{ it }}"
   hint-size="100%,120px"></dc-import>` mounts the sibling file
-  `Card.dc.html` (which is also an artboard of its own); every other
-  attribute becomes a prop on the child (kebab→camel, read as
+  `Card.dc.html` (also an artboard). To pass several props, use
+  `dc-props="{{ more }}"` on `<dc-import>` or `<x-import>`. Return an object
+  in `more`, e.g. `return { more: { item, onSave } }`. Its keys pass through as written.
+  Later attributes win, including a later spread. Other value types are ignored.
+  Inside `<dc-import>`, content like `<b>{{ title }}</b>` uses the parent's values
+  and takes precedence over a `children` prop. Show it with `{{ children }}` in
+  the child's template or read `this.props.children` in its logic. A field named
+  `children` in `renderVals()` takes precedence in the template.
+  Regular attributes become props on the child (kebab→camel, read as
   `this.props.item` — declare it in the child's `data-props` with
   `"editor": null` when it is an object or callback; avoid a prop named
   `name`, which selects the component); `hint-size="W,H"` (CSS lengths)
   is the placeholder box shown until the child renders, so match the
   child's root size; works inside `<sc-for>`; never self-close and
-  never use capitalized tags (`<Card/>`).
+  never use capitalized tags (`<Card/>`). For whole screens see `prototypes.md`.
 - **A child DC on the canvas** (its entry in `boards` of `project/canvas.json`):
   EVERY `.dc.html` outside `project/ds/` shows, listed or not, `<dc-import>`ed ones too: list each (`w`,`h` =
   its `$preview`); give it its importer's `<head>` lines to render alone; its `<helmet>` (rerun in importers):
@@ -275,3 +309,5 @@ unclosed tags, forbidden elements, holes that are not paths or literals, event a
 whole holes, remote URLs, `<sc-for>`/`<sc-if>`/`<dc-import>` without their required attributes, imports
 of missing files, links to missing artboards. Warnings: no `<title>` or `lang`, a `render()` method,
 missing placeholder hints.
+A board that only mounts the first board in `order` or an interactive board gets a warning. For a screen,
+move its markup into its own file and import it from the flow's entry (see `prototypes.md`).

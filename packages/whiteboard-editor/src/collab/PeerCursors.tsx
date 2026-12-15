@@ -1,19 +1,25 @@
 /**
  * Other people on the board, in screen units: their cursors with names and
  * cursor-chat bubbles, and marks on the screen edge for cursors outside
- * this view (a click brings the view to them).
+ * this view (a click brings the view to them). With others' cursors hidden
+ * only the person followed shows, a chat line shows without its cursor, and
+ * there are no edge marks.
  *
  * Names and chat come from peers: rendered as text only.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useMemo } from 'react';
 import { boardToScreen, type Point } from '../lib/camera.ts';
 import { panToPoint } from '../services/viewport.ts';
+import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
+import { usePreferences } from '../state/preferences.ts';
+import { usePresence } from '../state/presence.ts';
 import { announce } from './announce.ts';
 import { CHAT_ASK_HOLD_MS } from './cursor-chat.ts';
 import { useNow } from './hooks.ts';
-import { useCollabPeers, type CollabPeer } from './peers.ts';
+import { peersOnPage, useCollabPeers, type CollabPeer } from './peers.ts';
 
 /** A cursor that has not moved for this long is dimmed (ms). */
 export const CURSOR_DIM_MS = 60_000;
@@ -60,36 +66,42 @@ function chatShown(peer: CollabPeer, now: number): boolean {
 /** Other people's cursors and their edge marks. */
 export function PeerCursors() {
   const peers = useCollabPeers((state) => state.peers);
+  const page = useBoard((state) => state.page);
   const camera = useCamera((state) => state.camera);
   const width = useCamera((state) => state.width);
   const height = useCamera((state) => state.height);
   const insets = useCamera((state) => state.insets);
+  const shown = usePreferences((state) => state.othersCursors);
+  const following = usePresence((state) => state.following);
   const now = useNow(5000);
 
   const placed = useMemo(
     () =>
-      [...peers.values()].flatMap((peer) => {
+      peersOnPage(peers, page).flatMap((peer) => {
         if (!peer.pointer || now - peer.movedAt > CURSOR_HIDE_MS) return [];
+        const lineOnly = !shown && peer.id !== following;
+        if (lineOnly && !chatShown(peer, now)) return [];
         const at = boardToScreen(camera, peer.pointer);
         const inside = at.x >= 0 && at.y >= 0 && at.x <= width && at.y <= height;
-        return [{ peer, at, inside, dim: now - peer.movedAt > CURSOR_DIM_MS }];
+        return [{ peer, at, inside, lineOnly, dim: now - peer.movedAt > CURSOR_DIM_MS }];
       }),
-    [peers, camera, width, height, now],
+    [peers, page, camera, width, height, now, shown, following],
   );
-  const outside = placed.filter((entry) => !entry.inside);
+  const outside = shown ? placed.filter((entry) => !entry.inside) : [];
 
   return (
     <>
       {placed
         .filter((entry) => entry.inside)
-        .map(({ peer, at, dim }) => (
+        .map(({ peer, at, dim, lineOnly }) => (
           <div
             key={peer.id}
             className="wb-cursor"
             data-dim={dim ? '' : undefined}
+            data-line-only={lineOnly ? '' : undefined}
             style={{ transform: `translate(${at.x}px, ${at.y}px)`, ['--wb-peer' as string]: peer.color }}
           >
-            <CursorArrow color={peer.color} />
+            {lineOnly ? null : <CursorArrow color={peer.color} />}
             {chatShown(peer, now) ? (
               <div className="wb-cursor-chat" data-asking={peer.chat!.asking ? '' : undefined}>
                 {peer.chat!.asking ? <span className="wb-cursor-chat-tag">@Agent</span> : null}
@@ -102,7 +114,7 @@ export function PeerCursors() {
           </div>
         ))}
       {outside.length > 0 ? (
-        <div role="group" aria-label="Cursors outside your view" className="wb-edge-marks" data-wb-chrome="">
+        <div role="group" aria-label={uiText("Cursors outside your view")} className="wb-edge-marks" data-wb-chrome="">
           {outside.map(({ peer, at }) => {
             const mark = edgePoint(at, width, height, insets.top, insets.bottom);
             return (
@@ -110,13 +122,13 @@ export function PeerCursors() {
                 key={peer.id}
                 type="button"
                 className="wb-edge-mark"
-                aria-label={`Go to ${peer.name}`}
-                title={`Go to ${peer.name}`}
+                aria-label={uiFormat`Go to ${peer.name}`}
+                title={uiFormat`Go to ${peer.name}`}
                 style={{ transform: `translate(${mark.x}px, ${mark.y}px)`, ['--wb-peer' as string]: peer.color }}
                 onClick={() => {
                   if (!peer.pointer) return;
                   panToPoint(peer.pointer);
-                  announce(`Your view moved to ${peer.name}.`);
+                  announce(uiFormat`Your view moved to ${peer.name}.`);
                 }}
               >
                 {shortName(peer.name)}

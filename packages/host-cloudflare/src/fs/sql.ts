@@ -368,6 +368,8 @@ export class SqlBackend implements Backend {
   }
 
   private chunkRows(ino: number, first: number, last: number): { id: number; data: unknown }[] {
+    // Streams ask for one chunk at a time. A range scan can visit the next row just to find its end.
+    if (first === last) return this.run<{ id: number; data: unknown }>('SELECT id, data FROM oa_fs_chunks WHERE id = ?', ino * CHUNK_SPAN + first);
     return this.run<{ id: number; data: unknown }>('SELECT id, data FROM oa_fs_chunks WHERE id BETWEEN ? AND ? ORDER BY id', ino * CHUNK_SPAN + first, ino * CHUNK_SPAN + last);
   }
 

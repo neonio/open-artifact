@@ -4,7 +4,7 @@ import { Tooltip, TooltipGroup } from '../kit/tooltip.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
-import { isWithinPressGuard, useLastNonNull, isWithinClickAfterUp } from '../ui/list-under-cell.tsx';
+import { useLastNonNull } from '../ui/list-under-cell.tsx';
 import { MOUSE_STILL_SLOP } from '../comments/mouse-around.ts';
 import { DRAG_START_DISTANCE } from '../grid/geometry.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
@@ -12,6 +12,8 @@ import { splitUrlForDisplay, shortenedUrlRest, urlsShownAlike } from './url-disp
 import { breakableUrl, LinkUrlText, LINK_AMONG_TEXT_ATTR, LINK_ELEMENT_SELECTOR, breakableUrlText } from './cell-links-view.tsx';
 import { translateMessage } from '../i18n/messages.ts';
 import { describeWhyNot } from '../ui/why-not.tsx';
+import { useLayerFocusContext, Layers } from '../ui/repeated-key-guards.tsx';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
 import { useCardShownAfterDelay } from '../formulas/error-card.tsx';
 import { useCoarsePointer } from '../app/media-queries.ts';
 import { useBottomInset, popupCollisionPadding } from '../shell/bottom-insets.ts';
@@ -22,11 +24,12 @@ import type { TooltipSide } from '../kit/tooltip.tsx';
 import type { PopoverPopupProps } from '../kit/popover.tsx';
 import type { IconName } from '../kit/icon.tsx';
 import type { PagePoint } from '../comments/page-comments.ts';
-import type { CancelableTimer, RunAfter } from '../format/border-pen-hover.ts';
+import type { CancelableTimer, RunAfter } from '../format/border-pen-hover.tsx';
 import type { PointerRested, LinkCardLeftByPointer } from '../state/event-reducer.ts';
 import type { SheetController } from '../state/controller.ts';
 import type { LinkExplainedView } from '../view/page-view.ts';
 import type { UrlSplitForDisplay } from './url-display.ts';
+import type { StyleWithVariables } from '../grid/cell-drawing.tsx';
 import type { PlacedLink } from './cell-links-view.tsx';
 /** The links a card shows: the cell they are in, which one is marked, and which are wholly in sight. */
 export interface LinksOnCard {
@@ -35,17 +38,11 @@ export interface LinksOnCard {
   marked: LinkExplainedView['marked'];
   whole: string[];
 }
-interface LinksShownOnCard extends LinksOnCard {
-  sinceMs: number;
-  cameAtMs: number;
-}
 /** What the link card has shown, to tell whether a link was in sight long enough to be opened from it. */
 export interface LinkCardSeen {
-  shows(links: LinksOnCard | null): boolean;
-  startsOver(): void;
+  shows(links: LinksOnCard | null): void;
+  /** Whether the card shows the link wholly, and, for a link in words, as the one marked when there are several. */
   hasShown: (link: PlacedLink) => boolean;
-  isNew: () => boolean;
-  hasJustCome: () => boolean;
 }
 /** The mouse over a link in the cells: the element of the link, the point in the page, and the link under it in the text. */
 export interface PointerOverLink {
@@ -67,55 +64,6 @@ export interface LinkCardHover {
   cardIsOf(cardOf: string | null): void;
   cardIsInSight(isInSight: boolean): void;
   stop(): void;
-}
-export function useLinkCardSeen(rootRef: React.RefObject<Element | null>): LinkCardSeen {
-  let seen = React.useMemo(() => createLinkCardSeen(), []);
-  React.useEffect(() => {
-    let ownerDocument = rootRef.current?.ownerDocument;
-    let startOver = () => seen.startsOver();
-    ownerDocument?.addEventListener('visibilitychange', startOver);
-    return () => ownerDocument?.removeEventListener('visibilitychange', startOver);
-  }, [seen, rootRef]);
-  return seen;
-}
-export function createLinkCardSeen(now: () => number = () => performance.now()): LinkCardSeen {
-  let current: LinksShownOnCard | null = null;
-  let isNew = () => current === null || isWithinPressGuard(current.sinceMs, now());
-  return {
-    shows(links) {
-      let [shownBefore, nowMs] = [current, now()];
-      if (links === null) current = null;
-      else if (shownBefore === null || links.cellKey !== shownBefore.cellKey || !sameItemsInOrder(links.urls, shownBefore.urls))
-        current = {
-          ...links,
-          sinceMs: nowMs,
-          cameAtMs: nowMs,
-        };
-      else if (links.marked !== shownBefore.marked || !sameItemsInOrder(links.whole, shownBefore.whole))
-        current = {
-          ...shownBefore,
-          ...links,
-          sinceMs: nowMs,
-        };
-      return current !== shownBefore;
-    },
-    startsOver() {
-      if (current !== null)
-        current = {
-          ...current,
-          sinceMs: now(),
-        };
-    },
-    hasShown: ({ cellKey, url, isForWords }) =>
-      current !== null &&
-      current.cellKey === cellKey &&
-      current.urls.includes(url) &&
-      current.whole.includes(url) &&
-      (isForWords !== true || current.urls.length === 1 || current.urls[current.marked ?? -1] === url) &&
-      !isNew(),
-    isNew,
-    hasJustCome: () => current !== null && isWithinPressGuard(current.cameAtMs, now()),
-  };
 }
 export function useLinksWhollyInSight(): [React.RefCallback<HTMLElement>, Map<string, boolean>] {
   let [whollyInSight, setWhollyInSight] = React.useState(new Map<string, boolean>());
@@ -357,6 +305,21 @@ export function LinkAddressButton({
         : <Tooltip content={<LinkUrlText url={url} />} side="top" hoverable={false}>{addressButton}</Tooltip>}{isBuilt &&
         <span className="flex items-center gap-1 px-xs pb-1 text-caption text-muted">{sheetMessages.linkAddressIsBuilt()}<BuiltLinkAddressInfo isOnTouch={isOnTouch} /></span>}</span>;
 }
+
+export function makeLinkCardSeen(): LinkCardSeen {
+  let onCard: LinksOnCard | null = null;
+  return {
+    shows(links) {
+      onCard = links;
+    },
+    hasShown: ({ cellKey, url, isForWords }) =>
+      onCard !== null &&
+      onCard.cellKey === cellKey &&
+      onCard.urls.includes(url) &&
+      onCard.whole.includes(url) &&
+      (isForWords !== !0 || onCard.urls.length === 1 || onCard.urls[onCard.marked ?? -1] === url),
+  };
+}
 export const linkEditMessages = {
   insertLink: () =>
     translateMessage({
@@ -393,6 +356,11 @@ export const linkEditMessages = {
       defaultMessage: 'That doesn’t look like a link',
       id: '7z29Y4QE1K',
     }),
+  enterWebAddress: () =>
+    translateMessage({
+      defaultMessage: 'Enter a web address like https://example.com',
+      id: 'alzGIu/XmK',
+    }),
   linkTooLong: () =>
     translateMessage({
       defaultMessage: 'Link too long',
@@ -409,8 +377,8 @@ export const linkEditMessages = {
       id: '4OyfNAHVdw',
     }),
 };
-export const sameItemsInOrder = <Item,>(items: readonly Item[], others: readonly Item[]): boolean =>
-  items.length === others.length && items.every((item, index) => item === others[index]);
+
+export let useLinkCardSeen = () => React.useMemo(() => makeLinkCardSeen(), []);
 export const LINK_VISIBILITY_STEPS = 1000;
 export const LINK_VISIBILITY_THRESHOLDS = Array.from(
   {
@@ -511,16 +479,13 @@ interface LinkCardProps {
   onLinkCopied: (url: string) => void;
   onEditChosen: ((url: string) => void) | null;
   onRemoveChosen: ((url: string) => void) | null;
-  /** The card closed while the caret was in it: the caret goes back to the cells. */
-  onCaretGivenBack: () => void;
-  onPressedTooSoon: () => void;
   /** Takes a turn of the wheel the card does not scroll; answers whether it was used. */
   onWheelTurned: (event: WheelEvent) => boolean;
   /** Answers whether the cells take the finger that came down on the card. */
   onFingerCameDown: () => boolean;
   onSwipedByFinger: (pointerId: number) => void;
 }
-export const LinkCard = React.memo(function ({
+export let LinkCard = React.memo(function ({
   urls,
   urlsOnWords,
   isInWords,
@@ -538,24 +503,24 @@ export const LinkCard = React.memo(function ({
   onLinkCopied,
   onEditChosen,
   onRemoveChosen,
-  onCaretGivenBack,
-  onPressedTooSoon,
   onWheelTurned,
   onFingerCameDown,
   onSwipedByFinger,
 }: LinkCardProps) {
+  let { giveHome: onCaretGivenBack } = useLayerFocusContext();
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let isShownNow = useCardShownAfterDelay(cellKey, by) || marked !== null;
-  const isOpen = urls !== null && isShownNow && !isHeldBack;
+  let isOpen = urls !== null && isShownNow && !isHeldBack;
   React.useEffect(() => mouse.cardIsInSight(isOpen), [mouse, isOpen]);
-  const shownUrls: LinkCardProps['urls'] = useLastNonNull(urls);
-  let shownCellKey: string | null = useLastNonNull(cellKey);
-  let shownIsInWords: boolean | null = useLastNonNull(isInWords);
+  let shownUrls = useLastNonNull(urls);
+  let shownCellKey = useLastNonNull(cellKey);
+  let shownIsInWords = useLastNonNull(isInWords);
   let shownIsBuilt = useLastNonNull(isBuilt) === true;
-  let shownUrlsOnWords: LinkCardProps['urlsOnWords'] = useLastNonNull(urls === null ? null : urlsOnWords) ?? [];
+  let shownUrlsOnWords = useLastNonNull(urls === null ? null : urlsOnWords) ?? [];
   let isOnTouch = useCoarsePointer() || isBroughtByFingerOrPen;
   let cardKey = `${shownCellKey} ${shownUrls?.join(' ')}`;
-  const [onlyUrl = null] = shownUrls?.length === 1 ? shownUrls : [];
-  const leftOut = onlyUrl === null ? 'nothing' : splitUrlForDisplay(onlyUrl).leftOut;
+  let [onlyUrl = null] = shownUrls?.length === 1 ? shownUrls : [];
+  let leftOut = onlyUrl === null ? 'nothing' : splitUrlForDisplay(onlyUrl).leftOut;
   let isWholeOffered = isWholeAddressOffered(leftOut, {
     isOnTouch,
     isBuilt: shownIsBuilt,
@@ -570,12 +535,13 @@ export const LinkCard = React.memo(function ({
   }
   let isWholeShown = isWholeOffered && wholeShownAt !== null;
   let [cardHeight, setCardHeight] = React.useState(0);
-  const side: ReturnType<typeof linkCardSide> =
-    useLastNonNull(urls === null || (isWholeShown && wholeShownAt === roomAbove) ? null : linkCardSide(roomAbove, cardHeight)) ?? 'top';
+  let side =
+    useLastNonNull(
+      urls === null || (isWholeShown && wholeShownAt === roomAbove) ? null : linkCardSide(roomAbove, cardHeight),
+    ) ?? 'top';
   let idBase = React.useId();
   let addressId = (index: number) => `${idBase}-address-${index}`;
   let bottomInset = useBottomInset();
-  let pressRef = React.useRef<{ atMs: number; hadCardJustCome: boolean } | null>(null);
   let [swipeWatch] = React.useState(createTouchSwipeWatch);
   let isFingerDownTaken = React.useRef(false);
   let [rowRef, wholeInSight] = useLinksWhollyInSight();
@@ -584,52 +550,50 @@ export const LinkCard = React.memo(function ({
     [urls, wholeInSight],
   );
   React.useLayoutEffect(() => {
-    if (
-      seen.shows(
-        isOpen && cellKey !== null
-          ? {
-              cellKey,
-              urls,
-              marked,
-              whole: urlsWhollySeen,
-            }
-          : null,
-      )
-    )
-      pressRef.current = null;
+    seen.shows(
+      isOpen && cellKey !== null
+        ? {
+            cellKey,
+            urls: urls!,
+            marked,
+            whole: urlsWhollySeen,
+          }
+        : null,
+    );
   }, [isOpen, cellKey, urls, marked, urlsWhollySeen, seen]);
   let whyKeptBack = (url: string) =>
     isInWords === true && wholeInSight.get(url) === false ? sheetMessages.whyLinkIsKeptBack() : null;
   let cardRef = React.useRef<HTMLDivElement | null>(null);
-  let shownMarked: number | null = useLastNonNull(urls === null ? null : (marked ?? -1));
+  let shownMarked = useLastNonNull(urls === null ? null : (marked ?? -1));
   React.useLayoutEffect(() => {
     if (!isOpen || cardHeight === 0) return;
-    let markedRow = marked === null ? null : cardRef.current?.querySelector(`[${ROW_OF_ADDRESS_ATTRIBUTE}][data-is-marked]`);
-    let addressList = markedRow?.parentElement ?? null;
-    if (markedRow !== null && markedRow !== undefined && addressList !== null)
-      addressList.scrollTop += scrollDeltaToReveal(addressList.getBoundingClientRect(), markedRow.getBoundingClientRect());
+    let markedRow =
+      marked === null ? null : cardRef.current?.querySelector(`[${ROW_OF_ADDRESS_ATTRIBUTE}][data-is-marked]`);
+    let rowList = markedRow?.parentElement ?? null;
+    if (markedRow !== null && markedRow !== undefined && rowList !== null)
+      rowList.scrollTop += scrollDeltaToReveal(rowList.getBoundingClientRect(), markedRow.getBoundingClientRect());
   }, [marked, isOpen, cardHeight]);
   React.useLayoutEffect(() => {
     if (!isOpen && isInLinkCard(cardRef.current?.ownerDocument.activeElement ?? null)) onCaretGivenBack();
   }, [isOpen, onCaretGivenBack]);
-  let wholeRef = React.useRef<HTMLDivElement>(null);
-  let rowElementRef = React.useRef<HTMLDivElement>(null);
+  let wholeRef = React.useRef<HTMLDivElement | null>(null);
+  let rowElementRef = React.useRef<HTMLDivElement | null>(null);
   let [rowHeight, setRowHeight] = React.useState(0);
-  let wholeStyle: React.CSSProperties & Record<'--sheet-rest-of-link-card', string> = {
+  let wholeStyle: StyleWithVariables = {
     '--sheet-rest-of-link-card': `${rowHeight + LINK_CARD_REST_PADDING}px`,
   };
   let cardRefCallback = React.useCallback(
     (element: HTMLDivElement | null) => {
       cardRef.current = element;
-      let defaultView = element?.ownerDocument.defaultView ?? null;
-      if (element === null || defaultView === null) return;
+      let win = element?.ownerDocument.defaultView ?? null;
+      if (element === null || win === null) return;
       let measure = () => {
         setCardHeight(element.offsetHeight);
         setRowHeight(rowElementRef.current?.offsetHeight ?? 0);
       };
       measure();
-      let resizeObserver = new defaultView.ResizeObserver(() => ReactDOM.flushSync(measure));
-      resizeObserver.observe(element);
+      let observer = new win.ResizeObserver(() => ReactDOM.flushSync(measure));
+      observer.observe(element);
       let onWheel = (event: WheelEvent) => {
         let current = wholeRef.current;
         if (
@@ -652,36 +616,23 @@ export const LinkCard = React.memo(function ({
         passive: false,
       });
       return () => {
-        resizeObserver.disconnect();
+        observer.disconnect();
         element.removeEventListener('wheel', onWheel);
       };
     },
     [onWheelTurned],
   );
-  return <Popover.Root open={isOpen}><Popover.Popup ref={cardRefCallback} anchor={anchor} side={side} align="start" sideOffset={LINK_CARD_SIDE_OFFSET} collisionPadding={popupCollisionPadding(bottomInset)} padding="xs" scrollFade={false} initialFocus={false} finalFocus={false} keepFocus aria-label={sheetMessages.link()} className={`flex max-w-[min(420px,calc(100vw-16px))] ${isWholeShown && side === 'top' ? 'flex-col-reverse' : 'flex-col'} ${onlyUrl === null ? 'gap-1' : NO_TOUCH_ACTION_CLASSES}`} {...{
+  return <Popover.Root open={isOpen}><Layers.Card mode="beside" keepsTabStops ref={cardRefCallback} anchor={anchor} side={side} align="start" sideOffset={LINK_CARD_SIDE_OFFSET} collisionPadding={popupCollisionPadding(bottomInset)} padding="xs" scrollFade={false} aria-label={sheetMessages.link()} className={`flex max-w-[min(max(420px,26.25rem),calc(100vw-16px))] ${isWholeShown && side === 'top' ? 'flex-col-reverse' : 'flex-col'} ${onlyUrl === null ? 'gap-1' : NO_TOUCH_ACTION_CLASSES}`} {...{
         [LINK_CARD_ATTRIBUTE]: true,
-      }} onMouseDown={preventMouseDownDefault} onPointerEnter={onlyForMouse(mouse.isOnCard)} onPointerLeave={onlyForMouse(mouse.isOffCard)} onScrollCapture={(event) => {
-        if (event.target !== wholeRef.current) seen.startsOver();
-      }} onPointerDownCapture={(event) => {
-        pressRef.current = seen.isNew()
-          ? {
-              atMs: performance.now(),
-              hadCardJustCome: seen.hasJustCome(),
-            }
-          : null;
+      }} onMouseDown={preventMouseDownDefault} onPointerEnter={onlyForMouse(mouse.isOnCard)} onPointerLeave={onlyForMouse(mouse.isOffCard)} onPointerDownCapture={(event) => {
         swipeWatch.cameDown(event);
         isFingerDownTaken.current = event.pointerType === 'touch' && event.isPrimary && onFingerCameDown();
       }} onPointerMove={(event) => {
         if (!swipeWatch.hasBegunToSwipe(event)) return;
         let isInWhole = event.target instanceof Node && wholeRef.current?.contains(event.target) === true;
         if (onlyUrl !== null && !isInWhole) onSwipedByFinger(event.pointerId);
-      }} onClickCapture={(event) => {
-        let press = pressRef.current;
-        pressRef.current = null;
-        if (event.detail > 0 && (swipeWatch.wasSwipe() || isFingerDownTaken.current)) return event.stopPropagation();
-        if (press === null || !isWithinClickAfterUp(press.atMs, performance.now())) return;
-        event.stopPropagation();
-        if (press.hadCardJustCome) onPressedTooSoon();
+      }} onClickCapture={(clickEvent) => {
+        if (clickEvent.detail > 0 && (swipeWatch.wasSwipe() || isFingerDownTaken.current)) clickEvent.stopPropagation();
       }}>{shownUrls?.map((url, index) => {
           let isRowWrapped = isWholeOffered || splitUrlForDisplay(url).isSiteLong;
           let tooltipSide: TooltipSide = isRowWrapped ? 'bottom' : 'top';
@@ -689,7 +640,7 @@ export const LinkCard = React.memo(function ({
                 [ROW_OF_ADDRESS_ATTRIBUTE]: url,
               }}><LinkAddressButton ref={rowRef} className={isRowWrapped ? 'basis-full' : 'flex-1'} url={url} isOnTouch={isOnTouch} isWrapped={shownIsInWords === true} isGivenTwoLines={urlsGivenTwoLines.includes(url)} isBuilt={shownIsBuilt} onOpened={() => onLinkOpened(url)} /><div className="flex flex-none items-center gap-1">{isWholeOffered &&
                       <Button variant="ghost" size="sm" tabIndex={-1} icon={isWholeShown === (side === 'top') ? 'CaretDown' : 'CaretUp'} aria-expanded={isWholeShown} onClick={() => setWholeShownAt(isWholeShown ? null : roomAbove)}>{sheetMessages.wholeLinkAddress()}</Button>}{(isWholeOffered || !isRowWrapped) && <BarSeparator />}{shownUrls.length > 1 &&
-                      <span id={addressId(index)} hidden>{url}</span>}<TooltipGroup><LinkCardButton icon="ArrowOutSquare" label={sheetMessages.openLink()} detail={openLinkHint(IS_APPLE_PLATFORM)} {...(shownUrls.length > 1 && {
+                      <span id={addressId(index)} hidden>{url}</span>}<TooltipGroup><LinkCardButton icon={isPolishOn ? 'ArrowUpRight' : 'ArrowOutSquare'} label={sheetMessages.openLink()} detail={openLinkHint(IS_APPLE_PLATFORM)} {...(shownUrls.length > 1 && {
                             idOfAddress: addressId(index),
                           })} whyNot={whyKeptBack(url)} tooltipSide={tooltipSide} onClick={() => onLinkOpened(url)} /><LinkCardButton icon="Copy" label={sheetMessages.copyLinkAddress()} {...(shownUrls.length > 1 && {
                             idOfAddress: addressId(index),
@@ -708,5 +659,5 @@ export const LinkCard = React.memo(function ({
                             : <span className="size-7 flex-none" />)}</TooltipGroup></div></div>);
         })}{isWholeShown &&
           onlyUrl !== null &&
-          <div ref={wholeRef} style={wholeStyle} className={`touch-pan-y! max-h-[max(48px,min(160px,calc(var(--available-height)-var(--sheet-rest-of-link-card))))] overflow-y-auto overscroll-contain border-alpha-2 px-xs py-1.5 text-footnote wrap-anywhere text-secondary ${side === 'top' ? 'mb-1.5 border-b' : 'mt-1.5 border-t'}`}>{breakableUrlText(onlyUrl)}</div>}</Popover.Popup></Popover.Root>;
+          <div ref={wholeRef} style={wholeStyle} className={`touch-pan-y! max-h-[max(48px,min(160px,calc(var(--available-height)-var(--sheet-rest-of-link-card))))] overflow-y-auto overscroll-contain border-alpha-2 px-xs py-1.5 text-footnote wrap-anywhere text-secondary ${side === 'top' ? 'mb-1.5 border-b' : 'mt-1.5 border-t'}`}>{breakableUrlText(onlyUrl)}</div>}</Layers.Card></Popover.Root>;
 });

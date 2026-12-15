@@ -5,6 +5,7 @@ import type {
   Color,
   ColumnId,
   DropdownContents,
+  DropdownOption,
   DropdownToPointAt,
   Edit,
   EditOf,
@@ -29,7 +30,7 @@ import {
 } from '../selection/model.ts';
 import { layoutOfView } from '../grid/layout.ts';
 import { sharedFormatOfSelection } from '../selection/keyboard.ts';
-import { MAX_ROWS_UP_TO_HEADING } from '../format/conditional/descriptions.ts';
+import { MAX_ROWS_UP_TO_HEADING, cellsThatDropdownWouldClearOf, dropdownOptionsToOfferOf, OPTION_SEPARATOR, cellsOfDropdownAt } from '../format/conditional/descriptions.ts';
 import { cellValueOf, cellPlainText } from '../model/cell-values.ts';
 import { foldLabelCase, dropdownAtCell, isSameOptionLabel, MAX_DROPDOWN_OPTIONS, OPTION_LABEL_SHOWN_LENGTH } from './dropdown-options.ts';
 import { withNoEffects } from '../state/transitions.ts';
@@ -66,10 +67,13 @@ import {
 } from './dropdown-colors.ts';
 import { filteredRowRunsIn } from '../tables/filtered-rows.ts';
 import { isInSpan } from '../grid/geometry.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
 import { dropdownEditorOfPane } from '../state/queries.ts';
 import { NO_COLOR, colorsEqual } from '../model/colors.ts';
 import { parseA1AreasAsSeen } from '../model/a1-references.ts';
+import { foldWordForMatch } from '../formulas/word-tokens.ts';
 import type {
+  AllowsSeveralChangedCellsOffer,
   DropdownCellsRefused,
   DropdownClearedCellsOffer,
   DropdownOptionDeletedOffer,
@@ -160,6 +164,7 @@ export type DropdownEditorAct =
   | { kind: 'useSelection' }
   | { kind: 'enterCells'; isBeforeOtherEvent?: boolean }
   | { kind: 'setHeaderRow'; isOn: boolean }
+  | { kind: 'setAllowsSeveral'; isOn: boolean }
   | { kind: 'startFrom'; set: LocalizedDropdownPreset | 'custom' };
 export function dropdownClearingOffer(
   reads: WorkbookReads,
@@ -174,7 +179,7 @@ export function dropdownClearingOffer(
           formulas: 0,
           others: 0,
         }
-      : reads.cellsThatADropdownWouldClear(activeCell, selectionCorner, dropdownChoice);
+      : cellsThatDropdownWouldClearOf(reads, activeCell, selectionCorner, dropdownChoice);
   if (cellsCleared === null) return null;
   if (cellsCleared.formulas + cellsCleared.others === 0)
     return {
@@ -269,7 +274,12 @@ export function dropdownTargetOfSelection(state: PageState, reads: ReadsWithText
 }
 export function readySetNamed(readySets: readonly NamedDropdownPreset[], label: string): LocalizedDropdownPreset | null {
   let squashedLabel = squashSetLabel(label);
-  return readySets.find(({ label: presetLabel }) => squashSetLabel(presetLabel) === squashedLabel)?.set ?? null;
+  return (
+    (
+      readySets.find(({ label: presetLabel }) => squashSetLabel(presetLabel) === squashedLabel) ??
+      readySets.find(({ label: presetLabel, labelInEnglish = presetLabel }) => squashSetLabel(labelInEnglish) === squashedLabel)
+    )?.set ?? null
+  );
 }
 export function readySetNamedAbove(
   reads: WorkbookReads,
@@ -296,31 +306,6 @@ export function readySetNamedAbove(
     if (!(shownValue.kind === 'text' && squashSetLabel(shownValue.value) === '') && reads.dropdownOf(cellId) === null) return null;
   }
   return null;
-}
-export function dropdownSelectionSummary(state: PageState, reads: ReadsWithTextMeasurer): DropdownSelectionSummary | null {
-  let target = dropdownTargetOfSelection(state, reads);
-  if (target === null) return null;
-  let { selected, shared: sharedFormat, entryCell } = target;
-  let cellsOfDropdown = sharedFormat.cellControl?.kind === 'dropdown' ? reads.cellsOfTheDropdownAt(entryCell) : null;
-  let filledCells = (
-    cellsOfDropdown?.stretches.flatMap((stretch) => stretchArea(state, reads, stretch) ?? []) ?? [selected]
-  ).flatMap((area) => reads.filledCellsIn(state.sheetId, area));
-  let labelCounts = new Map<string, number>();
-  let [formulaCount, otherCount] = [0, 0];
-  for (let cellId of filledCells) {
-    let cell = reads.cellOf(cellId);
-    let label = cellsOfDropdown === null ? cellLabelText(reads, cellId) : cell?.dropdownOption?.label;
-    if (label !== null && label !== undefined) labelCounts.set(foldLabelCase(label), (labelCounts.get(foldLabelCase(label)) ?? 0) + 1);
-    else if (cellsOfDropdown !== null) continue;
-    else if (cell?.input.kind === 'formula') formulaCount += 1;
-    else otherCount += 1;
-  }
-  return {
-    isTaken: sharedFormat.cellControl?.kind !== 'dropdown' || dropdownAtCell(reads, entryCell) !== null,
-    formulaCount,
-    said: labelCounts,
-    otherCount,
-  };
 }
 export function makeDropdownFromSelection(state: PageState, reads: ReadsWithTextMeasurer, command: DropdownCommand): PageTransition {
   let firstSet = command.firstSet ?? null;
@@ -397,7 +382,7 @@ export function makeDropdownFromSelection(state: PageState, reads: ReadsWithText
       },
     );
   }
-  let offeredLabels = pickedSet === null ? reads.dropdownOptionsToOffer(corners.activeCell, corners.selectionCorner) : [];
+  let offeredLabels = pickedSet === null ? dropdownOptionsToOfferOf(reads,corners.activeCell, corners.selectionCorner) : [];
   if (offeredLabels === null) return withNoEffects(state);
   let dropdownAbove =
     heldDropdown === null && pickedSet === null ? dropdownToJoinAbove(reads, state.sheetId, selected, sharedFormat.cellControl === null) : null;
@@ -487,6 +472,7 @@ export function makeDropdownFromSelection(state: PageState, reads: ReadsWithText
     openDropdownEditor(state, reads, {
       dropdownId: null,
       options: [],
+      allowsSeveral: false,
       stretches: [],
       indexOfOwnStretch: 0,
       reach: 'everyCell',
@@ -564,10 +550,8 @@ export function countCellsLosingOptions(
             return !hiddenRuns.some((run) => isInSpan(rowIndex, run.firstIndex, run.count));
           });
     })
-    .filter((cellId) => {
-      let optionId = reads.cellOf(cellId)?.dropdownOption?.optionId;
-      return optionId !== undefined && droppedIds.has(optionId);
-    }).length;
+    .filter((cellId) => dropdownOptionsOfCell(reads.cellOf(cellId)).some(({ optionId }) => droppedIds.has(optionId)))
+    .length;
 }
 export function commitDropdownOptions(
   state: PageState,
@@ -671,12 +655,14 @@ export function commitDropdownOptions(
     editor.optionsByThen ?? firstDropdown?.options ?? [],
     !isEveryStretch,
   );
+  let allowsSeveral = firstDropdown?.allowsSeveral === true;
   if (done?.what === 'dropdownOptionRemoved' && clearedCount > 0) {
     let { label, isSaved } = done;
     let deletedOffer: DropdownOptionDeletedOffer = {
       kind: 'dropdownOptionDeleted',
       label,
       cellCount: clearedCount,
+      allowsSeveral,
       onlyIn,
       isSaved,
     };
@@ -713,6 +699,7 @@ export function commitDropdownOptions(
         : {
             kind: 'optionsGoneClearedCells',
             count: clearedCount,
+            allowsSeveral,
             isSaved: false,
           },
   });
@@ -878,7 +865,7 @@ export function setDropdownCells(
       let corners = cornersOf(addedArea);
       return corners === null
         ? null
-        : reads.cellsThatADropdownWouldClear(corners.activeCell, corners.selectionCorner, {
+        : cellsThatDropdownWouldClearOf(reads, corners.activeCell, corners.selectionCorner, {
             kind: 'new',
             labels,
           });
@@ -1070,6 +1057,48 @@ export function reduceDropdownEditor(state: PageState, reads: WorkbookReads, act
       });
       return isUnchanged ? withPickedColor : commitDropdownOptions(withPickedColor.state, reads, editor, recolored, 'goesOn');
     }
+    case 'setAllowsSeveral': {
+      let { dropdownId, stretches } = editor;
+      if (dropdownId === null || act.isOn === editor.allowsSeveral) return withNoEffects(state);
+      let doesCellChange = (held: readonly DropdownOption[]) =>
+        act.isOn ? held.some(({ label }) => label.includes(OPTION_SEPARATOR)) : held.length > 1;
+      let changedCount = stretches
+        .flatMap((stretch) => stretchArea(state, reads, stretch) ?? [])
+        .flatMap((area) => reads.filledCellsIn(state.sheetId, area))
+        .filter((cellId) => doesCellChange(dropdownOptionsOfCell(reads.cellOf(cellId)))).length;
+      let offer: AllowsSeveralChangedCellsOffer = {
+        kind: 'allowsSeveralChangedCells',
+        count: changedCount,
+        allowsSeveral: act.isOn,
+        isSaved: false,
+      };
+      return queueEdit(
+        withEditor({}).state,
+        {
+          kind: 'setWhetherDropdownAllowsSeveral',
+          sheetId: state.sheetId,
+          dropdownId,
+          allowsSeveral: act.isOn,
+        },
+        {
+          ...IF_QUEUED_DEFAULTS,
+          select: null,
+          leavesEntryOpen: true,
+          thenInDropdownEditor: 'goesOn',
+          ...(changedCount === 0
+            ? {
+                done: null,
+              }
+            : {
+                done: {
+                  what: 'undoOfferMade',
+                  offer,
+                },
+                undoOffer: offer,
+              }),
+        },
+      );
+    }
     case 'remove': {
       if (act.optionId === null)
         return withEditor({
@@ -1197,7 +1226,7 @@ export function reduceDropdownEditor(state: PageState, reads: WorkbookReads, act
               effects: [...typedCommitted.effects, ...transition.effects],
             };
       if (!act.isOn) {
-        let [offeredHeading] = headingCell === null ? [] : (reads.dropdownOptionsToOffer(headingCell, headingCell) ?? []);
+        let [offeredHeading] = headingCell === null ? [] : (dropdownOptionsToOfferOf(reads, headingCell, headingCell) ?? []);
         let addsHeadingAsOption =
           offeredHeading !== undefined &&
           namedOptions.length < MAX_DROPDOWN_OPTIONS &&
@@ -1318,7 +1347,7 @@ export function reduceDropdownEditor(state: PageState, reads: WorkbookReads, act
 }
 export function startDropdownFromSet(state: PageState, reads: ReadsWithTextMeasurer, set: LocalizedDropdownPreset, cell: CellId): PageTransition {
   let dropdown = dropdownAtActiveCell(state, reads);
-  let cellsOfDropdown = reads.cellsOfTheDropdownAt(activeAnchorCell(state, reads));
+  let cellsOfDropdown = cellsOfDropdownAt(reads, activeAnchorCell(state, reads));
   if (dropdown === null || cellsOfDropdown === null) return withNoEffects(state);
   let stateAtCell = isAnchorOfActiveCell(state, reads, cell) ? state : moveActiveCellTo(closeDropdownList(state), reads, cell);
   if (chosenReadySetKey(state, dropdown.options) === set.key) return withNoEffects(stateAtCell);
@@ -1343,7 +1372,7 @@ export const cellControlEdit = (cells: CellBlock, cellControl: CellControl): Edi
     cellControl,
   },
 });
-export const squashSetLabel = (label: string): string => foldLabelCase(label).replaceAll(/\s/gu, '');
+export const squashSetLabel = (label: string): string => foldWordForMatch(label).replaceAll(/\s/gu, '');
 export const newDropdownOption = ({ label, color }: OptionToMake): OptionToMake => ({
   label,
   color,

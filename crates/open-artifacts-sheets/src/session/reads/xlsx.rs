@@ -4,18 +4,20 @@
 //! The file has the workbook (its sheets, under the names Excel takes, `names.rs`), a part for each sheet
 //! (`worksheet.rs`), the cells' looks (`styles.rs`), the texts the cells share, and, when a formula is written as a
 //! dynamic array (`formula.rs`), the metadata that says so. The options of the dropdowns cells use go in a hidden
-//! sheet after the others, each dropdown's in a column, and the cells offer them as a list from it.
+//! sheet after the others (code name `SheetDropdownOptions`), each dropdown's in a column, and the cells offer
+//! them as a list from it. Conditional formats are written as Excel's (`conditional_formats.rs`).
 //!
 //! What does not carry over is told (`notCarriedOver`), in this order: formulas written as their values, random
 //! numbers (which Excel draws again), people (written as their labels), links of parts of texts, links Excel does
 //! not take, checkboxes, the colors of dropdown options, sheet names Excel does not take, blank cells' looks past
-//! the file's room for them, sizes past Excel's largest, conditional formats, views placed on sheets, the charts'
+//! the file's room for them, sizes past Excel's largest, conditional formats Excel cannot have, views placed on sheets, the charts'
 //! looks, the editors of protections (`protections.rs`), interactives (a sheet that shows one is written as its
 //! cells), and default values (told as the cells' prompts, `validations.rs`). A hidden sheet is hidden in the file
 //! too, and the first sheet shown is the one selected. A placed
 //! view is a chart in the file only when it is described (`charts`); every other one is in `chartsLeftOut`, with why.
 
 mod charts;
+mod conditional_formats;
 mod defined_names;
 mod formula;
 mod names;
@@ -37,7 +39,7 @@ use self::validations::{Rule, Validation};
 use self::worksheet::{address, Writing};
 use self::xml::{SharedStrings, DECLARATION};
 use crate::formula::column_letters;
-use crate::workbook::formats::{HUES, SHADES};
+use crate::workbook::formats::{Leaf, HUES, SHADES};
 use crate::workbook::Workbook;
 
 pub const KINDS: &[&str] = &["readXlsxFile"];
@@ -65,6 +67,7 @@ pub struct Flags {
     pub checkboxes: bool,
     pub looks_of_some_blank_cells: bool,
     pub sizes_cut: bool,
+    pub conditional_formats: bool,
 }
 
 const CONTENT_TYPE: &str = "application/vnd.openxmlformats-officedocument.spreadsheetml";
@@ -92,17 +95,20 @@ pub fn answer(workbook: &Workbook, request: &Json) -> String {
 
     // The dropdowns cells use, each a column of the sheet of options, in the order of the sheets; and the cells
     // held to limits or telling a default value (`validations.rs`).
-    let mut lists: Vec<Vec<String>> = Vec::new();
-    let mut sqrefs: Vec<Vec<(usize, Vec<(Option<String>, String)>)>> = Vec::new();
+    let mut lists: Vec<Vec<(String, Json)>> = Vec::new();
+    let mut sqrefs: Vec<Vec<(usize, bool, Vec<(Option<String>, String)>)>> = Vec::new();
     let mut others: Vec<Vec<Validation>> = Vec::new();
     let mut dropdown_colors = false;
+    // Whether a dropdown cells use allows several options in a cell, which the file does not.
+    let mut dropdowns_allowing_several = false;
     for sheet in &workbook.sheets {
         let held = validations::held(workbook, sheet);
         let mut here = Vec::new();
-        for (options, groups) in held.lists {
+        for (options, several, groups) in held.lists {
             dropdown_colors |= options.iter().any(|o| o.color.get("kind").and_then(Json::as_str) != Some("none"));
-            here.push((lists.len(), groups));
-            lists.push(options.iter().map(|o| o.label.clone()).collect());
+            dropdowns_allowing_several |= several;
+            here.push((lists.len(), several, groups));
+            lists.push(options.iter().map(|o| (o.label.clone(), o.color.clone())).collect());
         }
         sqrefs.push(here);
         others.push(held.others);
@@ -116,7 +122,7 @@ pub fn answer(workbook: &Workbook, request: &Json) -> String {
         workbook,
         names: &names,
         colors: &colors,
-        styles: Styles::default(),
+        styles: Styles::in_locale(crate::locale::find(&workbook.locale).unwrap_or_else(crate::locale::en_us)),
         strings: SharedStrings::default(),
         flags: Flags::default(),
         budget: worksheet::BUDGET,
@@ -130,11 +136,11 @@ pub fn answer(workbook: &Workbook, request: &Json) -> String {
     for (i, (here, others)) in sqrefs.into_iter().zip(others).enumerate() {
         let quoted = format!("'{}'", options_name.as_deref().unwrap_or_default().replace('\'', "''"));
         let mut validations: Vec<Validation> = Vec::new();
-        for (k, groups) in here {
+        for (k, several, groups) in here {
             let column = column_letters(k);
             let formula = format!("{quoted}!${column}$1:${column}${}", lists[k].len());
             for (prompt, sqref) in groups {
-                validations.push(Validation { sqref, rule: Rule::List(formula.clone()), prompt });
+                validations.push(Validation { sqref, rule: Rule::List(formula.clone(), !several), prompt });
             }
         }
         validations.extend(others);
@@ -142,7 +148,7 @@ pub fn answer(workbook: &Workbook, request: &Json) -> String {
         sheets.push(writing.sheet(i, i == first_shown, &validations));
     }
     if options_name.is_some() {
-        sheets.push(options_sheet(&lists, &mut writing.strings, &mut writing.styles));
+        sheets.push(options_sheet(&lists, &colors, &mut writing.strings, &mut writing.styles));
     }
     let is_array = sheets.iter().any(|s| s.contains(" cm=\"1\""));
 
@@ -256,10 +262,11 @@ pub fn answer(workbook: &Workbook, request: &Json) -> String {
         (flags.lists_in_texts, "listsInTexts"),
         (flags.checkboxes, "checkboxes"),
         (dropdown_colors, "colorsOfDropdownOptions"),
+        (dropdowns_allowing_several, "dropdownsThatAllowSeveralOptions"),
         (names_changed, "sheetNames"),
         (flags.looks_of_some_blank_cells, "looksOfSomeBlankCells"),
         (flags.sizes_cut, "sizesOfTheLargestRowsAndColumns"),
-        (workbook.sheets.iter().any(|s| !s.conditional_formats.is_empty()), "conditionalFormats"),
+        (flags.conditional_formats, "conditionalFormats"),
         (!charts.left_out.is_empty(), "placedViews"),
         (drawn, "looksOfCharts"),
         (workbook.sheets.iter().any(|s| protections::is_written(&workbook.bases, s)), "editorsOfProtections"),
@@ -307,23 +314,32 @@ fn standard_colors(given: &HashMap<String, HashMap<String, String>>) -> Option<S
     Some(out)
 }
 
-/// The hidden sheet of dropdown options: each dropdown's labels down a column.
-fn options_sheet(lists: &[Vec<String>], strings: &mut SharedStrings, styles: &mut Styles) -> String {
+/// The hidden sheet of dropdown options, named in code `SheetDropdownOptions`: each dropdown's labels down a
+/// column, each filled with its option's color (its text white when the color is dark).
+fn options_sheet(lists: &[Vec<(String, Json)>], colors: &StandardColors, strings: &mut SharedStrings, styles: &mut Styles) -> String {
     let mut out = String::from(DECLARATION);
     out.push_str(
-        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetViews><sheetView \
-         workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultColWidth=\"14.857142857142858\" \
+        "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetPr \
+         codeName=\"SheetDropdownOptions\"/><sheetViews><sheetView workbookViewId=\"0\"/></sheetViews><sheetFormatPr defaultColWidth=\"13\" \
          defaultRowHeight=\"12.75\"/><sheetData>",
     );
     let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
     for row in 0..longest {
         let _ = write!(out, "<row r=\"{}\">", row + 1);
         for (column, list) in lists.iter().enumerate() {
-            if let Some(label) = list.get(row) {
+            if let Some((label, color)) = list.get(row) {
                 let _ = write!(out, "<c r=\"{}\"", address(row, column));
-                // A label Excel would read as a formula or a number is kept as text.
-                if label.starts_with(['=', '+', '-']) {
-                    let _ = write!(out, " s=\"{}\"", styles.xf(&Look::default(), true));
+                let look = Look::from_leaves(|leaf| (leaf == Leaf::FillColor).then_some(color), colors);
+                // A label Excel would read as a formula or a number is kept as text, its look numbered as it is
+                // first.
+                let s = if label.starts_with(['=', '+', '-']) {
+                    styles.xf(&look, false);
+                    styles.xf(&look, true)
+                } else {
+                    styles.xf(&look, false)
+                };
+                if s != 0 {
+                    let _ = write!(out, " s=\"{s}\"");
                 }
                 let _ = write!(out, " t=\"s\"><v>{}</v></c>", strings.place(label));
             }

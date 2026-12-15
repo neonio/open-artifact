@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import type { Node as PMNode } from 'prosemirror-model';
-import { EditorState } from 'prosemirror-state';
-import { foldHiding, foldKey, foldPlugin, headingPos } from '../src/editor/fold.ts';
+import { EditorState, TextSelection } from 'prosemirror-state';
+import { foldHiding, foldKey, foldPlugin, headingPos, toggleFold } from '../src/editor/fold.ts';
 import { schema } from '../src/editor/schema.ts';
 import { foldedGroupId, foldedGroupLabel, foldedHeadingWords, foldedSuggestions, sameGroups } from '../src/suggest/folded.ts';
 
@@ -52,6 +52,18 @@ describe('folded headings', () => {
     assert.equal(foldHiding(state, posOf('h-steps') + 2), 'h-plan');
     assert.equal(foldHiding(state, posOf('h-plan') + 1), null);
     assert.equal(foldHiding(state, posOf('h-later') + 1), null);
+  });
+
+  it('keeps notes and unfinished sections visible, and returns the cursor to the folded heading', () => {
+    const title = heading('a', 2, 'First');
+    const note = schema.nodes.paragraph.create({ bid: 'n', footnote: 1 }, plain('Source'));
+    const doc = schema.nodes.doc.create(null, [title, para('b', plain('Body')), note, heading('c', 2, 'Next'), schema.nodes.pending.create({ bid: 'd' })]);
+    let state = EditorState.create({ doc, plugins: [foldPlugin()], selection: TextSelection.create(doc, title.nodeSize + 1) });
+    assert.ok(toggleFold('a')(state, tr => { state = state.apply(tr); }));
+    assert.equal(state.selection.head, title.nodeSize - 1);
+    assert.equal(foldHiding(state, title.nodeSize + 1), 'a');
+    assert.equal(foldHiding(state, title.nodeSize + doc.child(1).nodeSize + 1), null);
+    assert.equal(toggleFold('c')(state), false);
   });
 
   it('names the outer of two folded headings', () => {

@@ -9,6 +9,8 @@
  * - `harness.ts`: the Harness API (`/__harness`, JSON-RPC) and polling API.
  * - `type-server.ts`: `entry.start`, `/__open-artifacts/*` and the Type API.
  * - `wake.ts`: wake messages from pages to agent sessions.
+ * - `annotation.ts`: marks drawn on an artifact with a comment, their picture, and a comment's place for the agent.
+ * - `ask-attachments.ts`: images the person sends the agent with a message from the Ask pane.
  * - `link.ts`: the Link API between a daemon and a cloud host (`/api/open-artifacts.link.*`).
  * - `share.ts`: the share service (sharing an artifact to the web, read-only, by link) and the daemon's routes for it.
  * - `sites.ts`: the sites an artifact can be shared to, what each offers (the discovery document), and an artifact's shares.
@@ -48,6 +50,8 @@ export * from './folder-shares.ts';
 export * from './harness.ts';
 export * from './type-server.ts';
 export * from './wake.ts';
+export * from './annotation.ts';
+export * from './ask-attachments.ts';
 export * from './link.ts';
 export * from './share.ts';
 export * from './sites.ts';

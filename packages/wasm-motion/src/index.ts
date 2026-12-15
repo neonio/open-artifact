@@ -8,8 +8,8 @@
 export type { RgbaPixels } from './module.ts';
 export { buildGifPalette, createGifEncoder } from './gif.ts';
 export type { GifEncoderOptions, GifFrameEncoder, GifPaletteOptions } from './gif.ts';
-export { createMovWriter } from './mov.ts';
-export type { MovRepeats, MovSound, MovWriter, MovWriterOptions } from './mov.ts';
+export { createMovWriter, framesInPage } from './mov.ts';
+export type { MovFrames, MovPart, MovRepeats, MovSound, MovWriter, MovWriterOptions } from './mov.ts';
 export { gifBackend, openGifSession } from './gif-session.ts';
 export type { GifSession, GifSessionOptions } from './gif-session.ts';
 export {
@@ -19,6 +19,7 @@ export {
   FLASH_SAMPLE_PADDING_SECONDS,
   analyzeFlashes,
   createFlashAnalyzer,
+  flashesTooFast,
   flashSafeScale,
   planFlashSampling,
 } from './flash.ts';

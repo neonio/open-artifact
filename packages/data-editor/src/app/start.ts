@@ -10,6 +10,7 @@ import { startDataEngine } from '../data/engine.ts';
 import { startDraftFlow } from '../drafts/flow.ts';
 import { startEditFlow } from '../drafts/edit-flow.ts';
 import { startSharedDraft } from '../drafts/shared-flow.ts';
+import { isComposingKey } from '@openartifactsai/ui/keys';
 import { startDashboardExports } from '../export/index.ts';
 import { startVersionHistory } from '../history/store.ts';
 import { startDataPage } from '../platform/boot.ts';
@@ -21,13 +22,15 @@ import { startPanels, togglePanel } from './panels.ts';
 import { startChromeActions } from './shell-actions.ts';
 import { startSourcePicking } from './source-pick.ts';
 
-const OVERLAY = '[role="dialog"], [role="alertdialog"], [role="menu"]';
+const OVERLAY = '[role="dialog"]:not([data-toast], [data-link-card], [data-ending-style]), [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 /** Cmd/Ctrl+\ opens or closes Sources (not while comments are on or a dialog or menu is open). */
 export function watchSourcesKey(target: Window): () => void {
   const key = (event: KeyboardEvent): void => {
-    if ((event.key !== '\\' && event.code !== 'Backslash') || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey) return;
-    if (event.repeat || event.defaultPrevented || getShownInputs().commenting || target.document.querySelector(OVERLAY) !== null) return;
+    if (event.repeat || event.defaultPrevented || isComposingKey(event)) return;
+    if (event.key !== '\\' && event.code !== 'Backslash') return;
+    if (event.altKey || event.shiftKey || !(event.metaKey || event.ctrlKey)) return;
+    if (getShownInputs().commenting || target.document.querySelector(OVERLAY)) return;
     event.preventDefault();
     togglePanel('sources');
   };

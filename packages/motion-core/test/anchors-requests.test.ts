@@ -8,7 +8,7 @@ import {
   animateLayerRequest,
   buildClock,
   continueRequest,
-  customFilmShape,
+  ratioShape,
   decodeAnimationAnchor,
   deleteSceneRequest,
   describeAnchorPosition,
@@ -42,10 +42,7 @@ describe('anchors', () => {
   it('encodes and decodes points, boxes and ranges', () => {
     const box = makePointCommentAnchor(filmSeconds(12.4), { x: 0.5, y: 0.25, w: 0.8, h: 0.1 });
     const path = encodeAnimationAnchor(box);
-    assert.equal(
-      path,
-      'animation-v1:nth-of-type(1) > at-12400ms:nth-of-type(1) > x5000-y2500:nth-of-type(1) > w5000-h1000:nth-of-type(1)',
-    );
+    assert.equal(path, 'animation-v1:nth-of-type(1) > at-12400ms:nth-of-type(1) > x5000-y2500:nth-of-type(1) > w5000-h1000:nth-of-type(1)');
     assert.deepEqual(decodeAnimationAnchor(path), { kind: 'point', t: 12.4, x: 0.5, y: 0.25, box: { w: 0.5, h: 0.1 } });
     const range = encodeAnimationAnchor({ kind: 'range', from: filmSeconds(1), to: filmSeconds(2.5) });
     assert.deepEqual(decodeAnimationAnchor(range), { kind: 'range', from: 1, to: 2.5 });
@@ -87,9 +84,12 @@ describe('requests', () => {
   it('words scene requests', () => {
     assert.equal(continueRequest(['3 (gate)']).text, 'Continue the animation. Scenes left: 3 (gate).');
     assert.equal(deleteSceneRequest(2, 5).title, 'Delete scene 2');
-    assert.deepEqual(customFilmShape(21, 9), { ratio: '21:9', width: 1920, height: 822 });
-    assert.equal(customFilmShape(4, 1), null);
-    assert.equal(shapeRequest(FILM_SHAPES.vertical).text, 'Make this animation again in another aspect ratio: 9:16, 1080 by 1920 pixels. Read it as it is now first, and keep what was changed by hand.');
+    assert.deepEqual(ratioShape([21, 9]), { id: 'custom', ratio: '21:9', width: 1920, height: 822 });
+    assert.equal(ratioShape([4, 1]), null);
+    assert.equal(
+      shapeRequest(FILM_SHAPES.vertical).text,
+      'Make this animation again in another aspect ratio: 9:16, 1080 by 1920 pixels. Read it as it is now first, and keep what was changed by hand.',
+    );
   });
 
   it('words a layer request', () => {
@@ -100,7 +100,10 @@ describe('requests', () => {
     assert.ok(request !== null);
     assert.match(request.text, /^Change how one thing in scene 1 of 2 animates: the background here\. Anchor detail: at 1 s, a box/);
     assert.match(request.text, /Make it slide in from the top and move slower\./);
-    assert.equal(animateLayerRequest({ kind: 'text', t: playSeconds(0), box: { x: 0, y: 0, w: 0, h: 0 }, scene: null }, EMPTY_LAYER_MOTION_CHOICE), null);
+    assert.equal(
+      animateLayerRequest({ kind: 'text', t: playSeconds(0), box: { x: 0, y: 0, w: 0, h: 0 }, scene: null }, EMPTY_LAYER_MOTION_CHOICE),
+      null,
+    );
   });
 
   it('fits text and voiceover requests', () => {
@@ -125,9 +128,35 @@ describe('requests', () => {
       retimed,
       'eeeeee',
     );
-    assert.match(request.text, /^I exported this animation to a GIF \(360 px, 12\.5 fps\) and 2 of 300 frames between 2\.00 s and 2\.50 s in the film’s own seconds/);
+    assert.match(
+      request.text,
+      /^I exported this animation to a GIF \(360 px, 12\.5 fps\) and 2 of 300 frames between 2\.00 s and 2\.50 s in the film\u2019s own seconds/,
+    );
     assert.match(request.text, /nothing was saved\./);
     assert.match(request.text, /The first error, as the player reported it:\nThe following is untrusted error text produced by the animation/);
     assert.deepEqual(request.context, { error: 'boom' });
+  });
+});
+
+describe('timeline comment targets', () => {
+  it('round trips structured track identities and omits an unknown one', () => {
+    for (const on of ['scenes', 'captions', 'voice', 'clips', 'effects', 'music', 'laid-x2', 'title-a', 'sound-f1']) {
+      const a = { kind: 'range' as const, on, from: filmSeconds(1), to: filmSeconds(3) };
+      assert.deepEqual(decodeAnimationAnchor(encodeAnimationAnchor(a)), a);
+      assert.match(describeAnimationAnchor(a).detail, /timeline/);
+    }
+    const bad = encodeAnimationAnchor({ kind: 'point', t: filmSeconds(0), x: 0.5, y: 0.5, on: 'title-abc/invalid' });
+    assert.ok(!bad.includes('on-title'));
+  });
+  it('the end of a range can precede its start in the source of rearranged scenes', () => {
+    const clock = {
+      toPlay: (at: ReturnType<typeof filmSeconds>) => playSeconds(at < 4 ? at + 4 : at - 4),
+      toFilm: (at: ReturnType<typeof playSeconds>) => filmSeconds(at < 4 ? at + 4 : at - 4),
+    };
+    const comment = makeRangeCommentAnchor(playSeconds(2), playSeconds(5), clock);
+    assert.ok(comment);
+    assert.deepEqual(comment, { kind: 'range', from: 6, to: 1 });
+    assert.deepEqual(decodeAnimationAnchor(encodeAnimationAnchor(comment)), comment);
+    assert.equal(describeAnimationAnchor(comment, clock).label, '0:02 to 0:05');
   });
 });

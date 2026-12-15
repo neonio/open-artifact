@@ -134,6 +134,8 @@ export const PAGE_BASE_CSS = [
   `:where(${DASH_ROOT_SELECTOR}[data-dash-one-writer] a[href]:not([role])){text-underline-offset:.15em;text-decoration:underline}`,
   `.dash-select{appearance:none;border:1px solid var(--color-border-line);border-radius:var(--dash-radius);background:var(--color-panel) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16' viewBox='0 0 20 20'%3E%3Cpath fill='%23808080' d='M14.128 7.165a.502.502 0 0 1 .744.67l-4.5 5-.078.07a.5.5 0 0 1-.666-.07l-4.5-5-.06-.082a.501.501 0 0 1 .729-.656l.075.068L10 11.752z'/%3E%3C/svg%3E") no-repeat right .5em center;max-width:100%;color:var(--color-fg);font:inherit;text-overflow:ellipsis;padding:.35em 2em .35em .75em}`,
   '.dash-select:disabled{opacity:.55}',
+  ':where(#dash-root [data-dash-source-state="refreshing"]){opacity:.5}',
+  ':where(#dash-root [data-dash-source-state="stale"]){opacity:.8}',
   '.dash-skeleton{-webkit-text-fill-color:transparent!important}',
   '.dash-skeleton,.dash-skeleton:before{background-image:linear-gradient(color-mix(in srgb,currentColor 13%,transparent) 0 0)!important}',
   '.dash-skeleton>*{visibility:hidden!important}',

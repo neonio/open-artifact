@@ -4,6 +4,7 @@
  * change's line diff compares. Pure, so it can be tested.
  */
 
+import { uiFormat, uiLocale, uiText } from '../i18n/locale.ts';
 import {
   DASH_LOOK_PATH,
   DASH_META_PATH,
@@ -16,37 +17,37 @@ import {
   type UnknownRecord,
 } from '@openartifactsai/data-core';
 
-export const VERSIONS_LABEL = 'Versions';
-export const NO_VERSIONS_TITLE = 'No versions yet';
-export const NO_VERSIONS_MESSAGE = 'Versions are saved automatically as the artifact is edited.';
-export const HISTORY_UNREADABLE_MESSAGE = 'History can’t be read right now. Try again.';
-export const CURRENT_VERSION_LABEL = 'Current';
-export const AGENT_VERSION_LABEL = 'Agent';
-export const SOMEONE_LABEL = 'Someone';
-export const IS_NOW_MESSAGE = 'This is the artifact as it is now.';
-export const RESTORE_LABEL = 'Restore';
-export const RESTORING_LABEL = 'Restoring…';
-export const RESTORED_MESSAGE = 'Restored.';
-export const RESTORE_FAILED_MESSAGE = 'Couldn’t restore this version. Try again.';
-export const RESTORE_NOT_ALLOWED_MESSAGE = 'You can’t restore versions of this artifact.';
-export const RESTORE_GONE_MESSAGE = 'This version is no longer kept.';
-export const RESTORE_EARLIER_TITLE = 'Restore this earlier version?';
-export const BACK_TO_VERSIONS_LABEL = 'All versions';
-export const BACK_TO_LATEST_LABEL = 'Back to latest';
-export const TOO_MUCH_CHANGED_MESSAGE = 'Too much changed to show line by line.';
-export const NO_HISTORY_BEFORE_MESSAGE = 'No version history before this one';
-export const DRAFT_UNCHANGED_TITLE = 'No changes from the published artifact';
-export const ADD_NOTE_LABEL = 'Add a note';
-export const EDIT_NOTE_LABEL = 'Edit note';
-export const SAVE_NOTE_LABEL = 'Save';
-export const SAVING_NOTE_LABEL = 'Saving…';
-export const CANCEL_NOTE_LABEL = 'Cancel';
-export const NOTE_SAVED_MESSAGE = 'Note saved.';
-export const NOTE_REMOVED_MESSAGE = 'Note removed.';
-export const NOTE_FAILED_MESSAGE = 'Couldn’t save the note. Try again.';
-export const VERSIONS_REMOVED_MESSAGE = 'Older versions were removed, starting with ones without a note.';
-export const VERSION_CHANGE_LABELS: Readonly<Record<VersionChangeKind, string>> = { added: 'Added', removed: 'Removed', edited: 'Edited' };
-export const VERSION_MARK_LABELS: Readonly<Record<'+' | '-', string>> = { '+': 'Added:', '-': 'Removed:' };
+export const VERSIONS_LABEL = uiText('Versions');
+export const NO_VERSIONS_TITLE = uiText('No versions yet');
+export const NO_VERSIONS_MESSAGE = uiText('Versions are saved automatically as the artifact is edited.');
+export const HISTORY_UNREADABLE_MESSAGE = uiText('History can\u2019t be read right now. Try again.');
+export const CURRENT_VERSION_LABEL = uiText('Current');
+export const AGENT_VERSION_LABEL = uiText('Agent');
+export const SOMEONE_LABEL = uiText('Someone');
+export const IS_NOW_MESSAGE = uiText('This is the artifact as it is now.');
+export const RESTORE_LABEL = uiText('Restore');
+export const RESTORING_LABEL = uiText('Restoring\u2026');
+export const RESTORED_MESSAGE = uiText('Restored.');
+export const RESTORE_FAILED_MESSAGE = uiText('Couldn\u2019t restore this version. Try again.');
+export const RESTORE_NOT_ALLOWED_MESSAGE = uiText('You can\u2019t restore versions of this artifact.');
+export const RESTORE_GONE_MESSAGE = uiText('This version is no longer kept.');
+export const RESTORE_EARLIER_TITLE = uiText('Restore this earlier version?');
+export const BACK_TO_VERSIONS_LABEL = uiText('All versions');
+export const BACK_TO_LATEST_LABEL = uiText('Back to latest');
+export const TOO_MUCH_CHANGED_MESSAGE = uiText('Too much changed to show line by line.');
+export const NO_HISTORY_BEFORE_MESSAGE = uiText('No version history before this one');
+export const DRAFT_UNCHANGED_TITLE = uiText('No changes from the published artifact');
+export const ADD_NOTE_LABEL = uiText('Add a note');
+export const EDIT_NOTE_LABEL = uiText('Edit note');
+export const SAVE_NOTE_LABEL = uiText('Save');
+export const SAVING_NOTE_LABEL = uiText('Saving\u2026');
+export const CANCEL_NOTE_LABEL = uiText('Cancel');
+export const NOTE_SAVED_MESSAGE = uiText('Note saved.');
+export const NOTE_REMOVED_MESSAGE = uiText('Note removed.');
+export const NOTE_FAILED_MESSAGE = uiText('Couldn\u2019t save the note. Try again.');
+export const VERSIONS_REMOVED_MESSAGE = uiText('Older versions were removed, starting with ones without a note.');
+export const VERSION_CHANGE_LABELS: Readonly<Record<VersionChangeKind, string>> = { added: uiText('Added'), removed: uiText('Removed'), edited: uiText('Edited') };
+export const VERSION_MARK_LABELS: Readonly<Record<'+' | '-', string>> = { '+': uiText('Added:'), '-': uiText('Removed:') };
 
 /** Who made a version (the history capability's author). */
 export interface VersionAuthor {
@@ -120,17 +121,17 @@ export function versionChangeName(change: VersionChange, titles: VersionTitles =
   const collection = getCollectionPath(change.path);
   if (collection === FILES_COLLECTION) return getDocumentId(change.path);
   if (collection === DATASETS_COLLECTION) return titles[change.path] || getDocumentId(change.path);
-  if (change.path === DASH_META_PATH) return 'Title';
-  if (change.path === DASH_PARAMS_PATH) return 'Filters';
-  if (change.path === DASH_LOOK_PATH) return 'Look';
-  if (change.path === DASH_SETTINGS_PATH) return 'Settings';
+  if (change.path === DASH_META_PATH) return uiText('Title');
+  if (change.path === DASH_PARAMS_PATH) return uiText('Filters');
+  if (change.path === DASH_LOOK_PATH) return uiText('Look');
+  if (change.path === DASH_SETTINGS_PATH) return uiText('Settings');
   return change.path;
 }
 
-const listFormat = new Intl.ListFormat('en', { style: 'long', type: 'conjunction' });
+const listFormat = new Intl.ListFormat(uiLocale('en'), { style: 'long', type: 'conjunction' });
 
 function sourceCount(count: number): string {
-  return count === 1 ? `${count} source` : `${count} sources`;
+  return count === 1 ? uiFormat`${count} source` : uiFormat`${count} sources`;
 }
 
 function startOfLocalDay(at: number): number {
@@ -139,42 +140,42 @@ function startOfLocalDay(at: number): number {
 
 /** "2:05 PM". */
 export function formatVersionTime(at: number): string {
-  return new Date(at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+  return new Date(at).toLocaleTimeString(uiLocale(globalThis.navigator?.language), { hour: 'numeric', minute: '2-digit' });
 }
 
 /** "Nov 3", with the year when it is not `now`'s. */
 export function formatVersionDate(at: number, now: number = Date.now()): string {
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
-  return new Date(at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
+  return new Date(at).toLocaleDateString(uiLocale(globalThis.navigator?.language), { month: 'short', day: 'numeric', ...(sameYear ? {} : { year: 'numeric' }) });
 }
 
 /** "Today", "Yesterday", "Monday" within a week, else "November 3" ("Nov 3, 2025" in another year). */
 export function versionDayLabel(at: number, now: number = Date.now()): string {
   const days = Math.round((startOfLocalDay(now) - startOfLocalDay(at)) / 86_400_000);
   const date = new Date(at);
-  if (days <= 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  if (days < 7) return date.toLocaleDateString(undefined, { weekday: 'long' });
+  if (days <= 0) return uiText('Today');
+  if (days === 1) return uiText('Yesterday');
+  if (days < 7) return date.toLocaleDateString(uiLocale(globalThis.navigator?.language), { weekday: 'long' });
   return date.toLocaleDateString(
-    undefined,
+    uiLocale(globalThis.navigator?.language),
     date.getFullYear() === new Date(now).getFullYear() ? { month: 'long', day: 'numeric' } : { month: 'short', day: 'numeric', year: 'numeric' },
   );
 }
 
 /** "Today at 2:05 PM", "Yesterday at …", "Monday at …" within a week, else "November 3 at …" ("Nov 3, 2025 at …" in another year). */
 export function formatVersionDay(at: number, now: number = Date.now()): string {
-  return `${versionDayLabel(at, now)} at ${formatVersionTime(at)}`;
+  return uiFormat`${versionDayLabel(at, now)} at ${formatVersionTime(at)}`;
 }
 
 /** "Nov 3, 2:05 PM", with the year when it is not `now`'s. */
 export function formatShortDateTime(at: number, now: number = Date.now()): string {
   const sameYear = new Date(at).getFullYear() === new Date(now).getFullYear();
-  return new Date(at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...(sameYear ? {} : { year: 'numeric' }) });
+  return new Date(at).toLocaleString(uiLocale(globalThis.navigator?.language), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', ...(sameYear ? {} : { year: 'numeric' }) });
 }
 
 /** The version bar's words while an earlier version is on the page. */
 export function viewingVersionMessage(at: number, now: number = Date.now()): string {
-  return `You’re viewing an earlier version (${formatShortDateTime(at, now)}) with today’s data.`;
+  return uiFormat`You\u2019re viewing an earlier version (${formatShortDateTime(at, now)}) with today\u2019s data.`;
 }
 
 /**
@@ -191,23 +192,23 @@ export function versionWho(author: VersionAuthor, options: { withAgent?: boolean
 
 /** A version row's spoken label: "{when}, current version, {who}" and its shorter forms. */
 export function describeVersionRowLabel(when: string, current: boolean, who: string): string {
-  if (who === '') return current ? `${when}, current version` : when;
-  return current ? `${when}, current version, ${who}` : `${when}, ${who}`;
+  if (who === '') return current ? uiFormat`${when}, current version` : when;
+  return current ? uiFormat`${when}, current version, ${who}` : `${when}, ${who}`;
 }
 
 /** The spoken name of a version row's Restore button. */
 export function restoreVersionLabel(when: string): string {
-  return `Restore the version from ${when}`;
+  return uiFormat`Restore the version from ${when}`;
 }
 
 /** The spoken name of a version row's Add a note button. */
 export function addNoteLabel(when: string): string {
-  return `Add a note to the version from ${when}`;
+  return uiFormat`Add a note to the version from ${when}`;
 }
 
 /** The spoken name of the button at the end of a version's note. */
 export function editNoteLabel(when: string): string {
-  return `Edit note on the version from ${when}`;
+  return uiFormat`Edit note on the version from ${when}`;
 }
 
 /** The note to save from what the field holds (`""` removes it), or null when it would not change. */
@@ -224,7 +225,7 @@ export function versionsWereRemoved(versions: readonly Pick<DescribedVersion, 'n
 
 /** What the question before restoring from the list says under its title. */
 export function restoreEarlierDescription(when: string): string {
-  return `${when}. Everyone will see it.`;
+  return uiFormat`${when}. Everyone will see it.`;
 }
 
 /** "{who} · {description}", or the description alone when no one is named. */
@@ -254,37 +255,37 @@ export function describeDataVersion(version: DescribedVersion, options: Describe
   const at = Date.parse(version.at);
   if (version.restoredFrom !== undefined && options.restoredAt !== undefined) {
     return formatVersionDate(options.restoredAt, now) === formatVersionDate(at, now)
-      ? `Restored the ${formatVersionTime(options.restoredAt)} version`
-      : `Restored the ${formatVersionDate(options.restoredAt, now)} version`;
+      ? uiFormat`Restored the ${formatVersionTime(options.restoredAt)} version`
+      : uiFormat`Restored the ${formatVersionDate(options.restoredAt, now)} version`;
   }
-  if (version.restoredFrom !== undefined) return `Restored version ${version.restoredFrom}`;
+  if (version.restoredFrom !== undefined) return uiFormat`Restored version ${version.restoredFrom}`;
   if (options.oldest === true && version.author.kind === 'system') return NO_HISTORY_BEFORE_MESSAGE;
   const changes = listVersionChanges(version);
   const sources = changes.filter((change) => getCollectionPath(change.path) === DATASETS_COLLECTION);
   const pageChanges = changes.filter((change) => isPageFilePath(change.path));
   const page = pageChanges.length > 0;
   const pageBefore = options.pageBefore ?? !pageChanges.some((change) => change.kind === 'added' && getDocumentId(change.path) === 'index.html');
-  if (page && !pageBefore) return 'Created the page';
+  if (page && !pageBefore) return uiText('Created the page');
   const source = sources.length === 1 ? sources[0] : undefined;
   const named = source === undefined ? undefined : { kind: source.kind, name: versionChangeName(source, options.titles) };
   const changed = (path: string): boolean => changes.some((change) => change.path === path);
   const filters = changed(DASH_PARAMS_PATH);
   const parts: string[] = [];
-  if (page) parts.push('the page');
+  if (page) parts.push(uiText('the page'));
   if (named !== undefined) parts.push(named.name);
   else if (sources.length > 1) parts.push(sourceCount(sources.length));
-  if (filters) parts.push('the filters');
-  if (changed(DASH_META_PATH)) parts.push('the title');
-  if (changed(DASH_LOOK_PATH)) parts.push('the look');
-  if (changed(DASH_SETTINGS_PATH)) parts.push('the settings');
-  if (parts.length === 0) return 'Edited the artifact';
-  if (parts.length > 1) return `Edited ${listFormat.format(parts)}`;
-  if (named?.kind === 'added') return `Added ${named.name}`;
-  if (named?.kind === 'removed') return `Removed ${named.name}`;
-  if (named !== undefined) return `Edited ${named.name}`;
-  if (page) return 'Edited the page';
-  if (sources.length > 1) return `Edited ${sourceCount(sources.length)}`;
-  return `Edited ${parts[0]!}`;
+  if (filters) parts.push(uiText('the filters'));
+  if (changed(DASH_META_PATH)) parts.push(uiText('the title'));
+  if (changed(DASH_LOOK_PATH)) parts.push(uiText('the look'));
+  if (changed(DASH_SETTINGS_PATH)) parts.push(uiText('the settings'));
+  if (parts.length === 0) return uiText('Edited the artifact');
+  if (parts.length > 1) return uiFormat`Edited ${listFormat.format(parts)}`;
+  if (named?.kind === 'added') return uiFormat`Added ${named.name}`;
+  if (named?.kind === 'removed') return uiFormat`Removed ${named.name}`;
+  if (named !== undefined) return uiFormat`Edited ${named.name}`;
+  if (page) return uiText('Edited the page');
+  if (sources.length > 1) return uiFormat`Edited ${sourceCount(sources.length)}`;
+  return uiFormat`Edited ${parts[0]!}`;
 }
 
 /** The spoken label of a folded page-file diff: "{name}: added, 3 lines added, 1 line removed". */

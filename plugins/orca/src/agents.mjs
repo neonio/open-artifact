@@ -4,7 +4,7 @@
  * The daemon knows a session by `<harness>:<session>`: a Claude Code session in an Orca terminal is the same
  * `claude-code` session its own plugin's hooks registered, so the worker attaches it under that name, with the id
  * Orca's agent hooks read from the agent itself (`agents.list`'s `sessionId`). Agents that have a full adapter of
- * their own (Pi, OMP, Hermes) are never attached here: two adapters would answer for one session.
+ * their own (Pi, OMP, OpenCode, Hermes) are never attached here: two adapters would answer for one session.
  */
 
 /** Orca's agent kinds the plugin can take, and the harness each is. */
@@ -21,7 +21,7 @@ export const AGENT_HARNESS = Object.freeze({
 export const DEFAULT_AGENTS = 'claude,codex,cursor,copilot,antigravity';
 
 /** Agents with an Open Artifacts adapter of their own: never attached, not even as `orca`. */
-export const OWN_ADAPTER = new Set(['pi', 'omp', 'hermes']);
+export const OWN_ADAPTER = new Set(['pi', 'omp', 'opencode', 'hermes']);
 
 /**
  * Harnesses whose idle sessions something else already wakes: Claude Code's plugin runs a monitor that starts a turn

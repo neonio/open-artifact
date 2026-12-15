@@ -1,8 +1,7 @@
-import { UNREADABLE_PATTERN_REFUSALS, sampleValueOfFormatKind, choiceOfPattern, EMPTY_SHOWN_UNDER_PATTERN } from './number-format-choices.ts';
+import { UNREADABLE_PATTERN_REFUSALS, sampleValueOfFormatKind, choiceOfPattern, EMPTY_SHOWN_UNDER_PATTERN, NUMBER_FORMAT_GROUPS, patternOfChoice } from './number-format-choices.ts';
 import { cellValueOf } from '../model/cell-values.ts';
 import { activeAnchorCell, isSameSelection } from '../selection/model.ts';
 import { isGeneralPattern, DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
-import { newAwaitedHold, asLandedHold } from './answer-holds.ts';
 import { checkAgentForFormulas } from '../formulas/from-words/offer.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { sanitizeCellText } from '../model/cell-text.ts';
@@ -20,7 +19,7 @@ import { dayMonthOrderOf } from '../import/import-basics.ts';
 import { DEFAULT_TIME_OF_DAY_PATTERN } from '../model/workbook.ts';
 import { ADDRESS_LIKE_PATTERN } from '../formulas/from-words/ask-agent.ts';
 import { cleanTextForAgent } from '../agent/prompt-text.ts';
-import type { AnswerHold, CustomNumberFormat, PageState } from '../state/initial-state.ts';
+import type { CustomNumberFormat, PageState } from '../state/initial-state.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { PageEvent } from '../state/event-reducer.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
@@ -99,12 +98,6 @@ export function readTypedPattern(state: PageState, reads: WorkbookReads, typed: 
         example: null,
       };
 }
-export function nextAnswerHold(agent: CustomFormatAgent | null, hold: AnswerHold | null, typedIn: CustomPatternTypedIn): AnswerHold | null {
-  if (agent?.kind === 'asked') return hold?.answerId === agent.askId ? hold : newAwaitedHold(agent.askId);
-  if (!(agent?.kind === 'wrote' || (agent?.kind === 'cameToNothing' && (agent.why === 'callFailed' || agent.why === 'beyondFormats' || typedIn === 'list'))))
-    return null;
-  return hold?.stands === 'seen' ? hold : asLandedHold(hold ?? newAwaitedHold(0));
-}
 export function sharedCustomPatternOf({ formatOfSelection }: Pick<PageState, 'formatOfSelection'>): string | null {
   let pattern = formatOfSelection.shared.numberFormat?.pattern;
   return pattern === undefined || pattern === DEFAULT_CELL_FORMAT.numberFormat.pattern ? null : pattern;
@@ -119,22 +112,6 @@ export function listAskOfPattern({ customNumberFormat }: Pick<PageState, 'custom
       }
     : null;
 }
-/** The list's answer is told already; the dialog opened from it waits for an answer of its own. */
-export function withAnswerHoldMovedOn(state: PageState): PageState {
-  let customNumberFormat = state.customNumberFormat;
-  return customNumberFormat === null || customNumberFormat.hold === null
-    ? state
-    : {
-        ...state,
-        customNumberFormat: {
-          ...customNumberFormat,
-          hold: {
-            ...asLandedHold(customNumberFormat.hold),
-            answerId: customNumberFormat.hold.answerId + 0.5,
-          },
-        },
-      };
-}
 export function openCustomFormatDialog(state: PageState, reads: WorkbookReads, pattern: string | null = null) {
   let opened = {
     ...state,
@@ -146,7 +123,7 @@ export function openCustomFormatDialog(state: PageState, reads: WorkbookReads, p
     return checkAgentForFormulas(
       withNoEffects(
         withCustomPatternTyped(
-          withAnswerHoldMovedOn(opened),
+          opened,
           reads,
           sanitizeCellText(pattern),
           {
@@ -291,6 +268,7 @@ export function askAgentForNumberFormat(state: PageState, reads: WorkbookReads):
           orderOfDayAndMonth: dayMonthOrderOf(reads),
           signsOfNumbers: reads.signsOfNumbers,
           currencySign: currencySignPlacement(reads.locale),
+          offeredMoney: NUMBER_FORMAT_GROUPS.currencies.map((choice) => patternOfChoice(choice, reads)),
           clock: reads.patternOfATimeOfDay === DEFAULT_TIME_OF_DAY_PATTERN ? 'twelveHours' : 'twentyFourHours',
           ownDate: ownDatePatternOf(
             reads.shownWithRoomForAll(
@@ -422,17 +400,9 @@ export function afterFormatApplied(customNumberFormat: CustomNumberFormat | null
     kind: 'refused',
     why: whyPatternRefused(refusal),
   };
-  let { hold, ...rest } = withPatternReading(customNumberFormat, reading);
-  let isNewHold = hold !== null && hold !== customNumberFormat.hold;
   return {
-    ...rest,
-    // A new hold is never null.
-    hold: isNewHold
-      ? {
-          ...hold!,
-          actsHeld: hold!.actsHeld + 1,
-        }
-      : hold,
+    ...customNumberFormat,
+    reading,
     isRefusalTold: true,
   };
 }
@@ -450,7 +420,10 @@ export function rereadCustomPattern(before: PageState, state: PageState, reads: 
     ? state
     : {
         ...state,
-        customNumberFormat: withPatternReading(customNumberFormat, reading),
+        customNumberFormat: {
+          ...customNumberFormat,
+          reading,
+        },
       };
 }
 export const patternToRead = ({ pattern, typedIn, agent }: Pick<CustomNumberFormat, 'pattern' | 'typedIn' | 'agent'>): string =>
@@ -476,7 +449,6 @@ export const withCustomPatternTyped = (
     ),
     isRefusalTold: false,
     agent,
-    hold: nextAnswerHold(agent, state.customNumberFormat?.hold ?? null, typedIn),
     hasHeldTextOfOthers: hasHeldTextOfOthers || (agent?.kind === 'wrote' && typedIn === 'dialog'),
     typedIn,
     shownUnderPattern: EMPTY_SHOWN_UNDER_PATTERN,
@@ -488,7 +460,6 @@ export const withAgentOfCustomFormat = (state: PageState, customNumberFormat: Cu
   customNumberFormat: {
     ...customNumberFormat,
     agent,
-    hold: nextAnswerHold(agent, customNumberFormat.hold, customNumberFormat.typedIn),
   },
 });
 export const PATTERN_TEST_VALUES: ValueIn[] = [
@@ -534,20 +505,6 @@ export const withRefusalTold = (customNumberFormat: CustomNumberFormat): CustomN
         isRefusalTold: true,
       }
     : customNumberFormat;
-export const withPatternReading = (customNumberFormat: CustomNumberFormat, reading: CustomPatternReading) => ({
-  ...customNumberFormat,
-  reading,
-  hold:
-    customNumberFormat.hold !== null &&
-    customNumberFormat.hold.stands !== 'awaited' &&
-    customNumberFormat.typedIn === 'list' &&
-    reading.kind !== customNumberFormat.reading.kind
-      ? {
-          ...asLandedHold(customNumberFormat.hold),
-          answerId: -customNumberFormat.hold.answerId - 1,
-        }
-      : customNumberFormat.hold,
-});
 export const isCustomPatternApplied = (customNumberFormat: CustomNumberFormat, edit: Edit): boolean =>
   customNumberFormat.reading.kind === 'numberFormat' &&
   edit.kind === 'formatCells' &&

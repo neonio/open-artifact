@@ -9,7 +9,7 @@ function videoFiles(): Map<string, { bytes?: ArrayBuffer; url?: string }> {
   const text = document.getElementById(OFFLINE_DATA_ID)?.textContent ?? null;
   const film = text === null ? null : readOfflineData(text);
   if (film === null || typeof film === 'string') return files;
-  for (const asset of film.assets) if (asset.mime.startsWith('video/')) files.set(asset.name, asset);
+  for (const asset of film.assets) if (asset.mime.startsWith('video/') || asset.mime.startsWith('audio/')) files.set(asset.name, asset);
   return files;
 }
 

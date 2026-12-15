@@ -5,6 +5,7 @@
  * then "Add a site…" and "Manage sites".
  */
 
+import { SiteIcon } from '@openartifactsai/library-page';
 import { LOCAL_SITE, type SiteCaps } from '@openartifactsai/protocol';
 import { Check, Globe, LoaderCircle, Plus, TriangleAlert } from 'lucide-react';
 import { useContext, useId, useState } from 'react';
@@ -30,10 +31,10 @@ function LingeringRow({ line }: { line: LingeringLine }) {
       <div className={ROW}>
         <TriangleAlert className="size-4 shrink-0 text-warning" />
         <div className="min-w-0 flex-1">
-          <div className="truncate">{t('lingering', { site: line.name })}</div>
+          <div className="truncate">{t(line.sync === 'live' ? 'lingeringLive' : 'lingering', { site: line.name })}</div>
           {line.url ? <div className="truncate text-xs text-fg-muted">{line.url}</div> : null}
         </div>
-        {line.url ? <CopyButton which={which} url={line.url} onCopy={() => void copySiteLink(which, line.url!)} /> : null}
+        {line.url ? <CopyButton which={which} url={line.url} label={t(line.sync === 'live' ? 'copyArtifactAddress' : 'copyLink')} onCopy={() => void copySiteLink(which, line.url!)} /> : null}
         <Button
           size="lg"
           variant="ghost"
@@ -142,7 +143,7 @@ function AddProbed() {
     >
       <div className="flex items-center gap-2.5">
         <span className="grid size-8 shrink-0 place-items-center rounded-full bg-surface-2">
-          {probe.icon ? <img src={probe.icon} alt="" className="size-5 rounded" /> : <Globe className="size-4" />}
+          <SiteIcon site={probe} size={20} className="size-5 rounded text-accent" fallback={<Globe className="size-4" />} />
         </span>
         <div className="min-w-0 flex-1">
           <div className="truncate font-medium" data-share-add-name="">

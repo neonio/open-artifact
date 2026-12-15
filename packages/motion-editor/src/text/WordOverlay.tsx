@@ -1,11 +1,14 @@
-import type { CSSProperties, ReactElement } from 'react';
+import { useEffect, type CSSProperties, type MouseEvent, type ReactElement } from 'react';
 import { Tip } from '@openartifactsai/editor-kit/react';
 import { cn } from '@openartifactsai/ui';
-import type { TextBox } from '@openartifactsai/motion-core';
+import type { EditableWord, TextBox } from '@openartifactsai/motion-core';
 import type { StageOverlayContext } from '../player/overlays.ts';
 import { useUi } from '../stores/ui.ts';
 import { useWorking } from '../stores/working.ts';
 import { useTextBar } from '../layers/text-bar.ts';
+import { directEditing, layerAt, layersActive, pickLayer } from '../layers/reader.ts';
+import { useLayers } from '../layers/store.ts';
+import { startTyping, useTyping } from './typing.ts';
 import { TWEAKS_PANEL } from '../tweaks/panel-id.ts';
 import { askForWord, isPlainTabKey, isWordTypingKey, tappedWord, useEditableWords, useText } from './text-store.ts';
 import * as words from './words.ts';
@@ -27,6 +30,29 @@ function fieldOf(page: Document, id: string): HTMLTextAreaElement | null {
   return null;
 }
 
+/**
+ * A press on words while the picture is edited directly. A first click types where it was pressed, unless a layer is
+ * picked, when it picks the layer under it; a second click (or a key) types with all of the words selected.
+ */
+function pressWord(word: EditableWord, box: TextBox, event: MouseEvent<HTMLButtonElement>, filmWidth: number, filmHeight: number): void {
+  const root = event.currentTarget.parentElement?.getBoundingClientRect();
+  const point = root === undefined || root.width === 0 ? null : { x: ((event.clientX - root.left) / root.width) * filmWidth, y: ((event.clientY - root.top) / root.height) * filmHeight };
+  const picks = layersActive();
+  const pickHere = (): void => {
+    if (!picks || point === null) return;
+    const row = layerAt({ ...point, slack: 0, deep: event.metaKey || event.ctrlKey }, filmWidth, filmHeight);
+    if (row !== null) pickLayer(row, 'keep');
+  };
+  if (event.detail === 0 || event.detail > 1) {
+    startTyping(word, box);
+    return;
+  }
+  const typesNow = !picks || useLayers.getState().pickedId === null;
+  pickHere();
+  if (typesNow) startTyping(word, box, point ?? 'end');
+  else askForWord(word.id, true);
+}
+
 /** The pointer that pressed a word last: a click reports the press that started it (a touch may end in a mouse click). */
 let pressedWith = '';
 
@@ -45,7 +71,9 @@ export function WordOverlay({ filmWidth, filmHeight }: StageOverlayContext): Rea
   const tapped = useText(tappedWord);
   const active = held ?? styled ?? tapped;
   const near = useText((s) => s.near);
+  const typingWord = useTyping((s) => s.session?.word ?? null);
   const { words: list, fieldless } = useEditableWords();
+  useEffect(() => useTyping.setState({ listed: list }), [list]);
   if (!(filmWidth > 0) || !(filmHeight > 0) || (!panelOpen && agentWorking)) return null;
   // Bigger boxes go under smaller ones, so a word inside a heading's box can still be pressed.
   const items = list
@@ -60,18 +88,19 @@ export function WordOverlay({ filmWidth, filmHeight }: StageOverlayContext): Rea
             </Tip>
           ))
         : null}
-      {items.map(({ word, box, key }, index) => (
+      {items.map(({ word, box, key }) => (
         <button
           key={key}
           type="button"
           tabIndex={-1}
           aria-label={words.changeWords(word.text)}
+          data-picture-word={word.id}
           className={cn(
             'absolute cursor-text rounded-[3px] outline-offset-2 transition-[outline-color] hover:outline-2 hover:outline-chrome-accent/70',
-            near === word.id && 'outline-2 outline-chrome-accent/70',
-            active === word.id && 'outline-2 outline-chrome-accent',
+            near === word.id && typingWord !== word.id && 'outline-2 outline-chrome-accent/70',
+            active === word.id && typingWord !== word.id && 'outline-2 outline-chrome-accent',
           )}
-          style={{ ...placed(box, filmWidth, filmHeight), zIndex: index + 1 }}
+          style={placed(box, filmWidth, filmHeight)}
           onPointerEnter={() => useText.setState({ near: word.id })}
           onPointerLeave={() => useText.setState((state) => (state.near === word.id ? { near: null } : state))}
           onPointerDown={(event) => {
@@ -90,9 +119,11 @@ export function WordOverlay({ filmWidth, filmHeight }: StageOverlayContext): Rea
           }}
           onClick={(event) => {
             event.stopPropagation();
-            // A tap scrolls Tweaks to the line's field without focusing it, so no keyboard comes up over the picture.
-            chooseWord(word.id, pressedWith === 'touch');
+            const touch = pressedWith === 'touch';
             pressedWith = '';
+            // A tap scrolls Tweaks to the line's field without focusing it, so no keyboard comes up over the picture.
+            if (touch || !directEditing()) chooseWord(word.id, touch);
+            else pressWord(word, box, event, filmWidth, filmHeight);
           }}
         />
       ))}

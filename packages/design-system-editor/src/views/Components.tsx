@@ -3,8 +3,9 @@
  * (editable in place) and the props read from its type declaration.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Bot, RotateCcw, SlidersHorizontal } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { componentProps, type ComponentInfo, type PropInfo } from '@openartifactsai/design-system-core';
 import { Button, CommitInput, Popover, Segmented, SelectInput, SwitchInput, TextInput } from '@openartifactsai/ui';
 import { controlFor, initialProps, type PropControl } from '../lib/live-props.ts';
@@ -15,7 +16,7 @@ import { anchorId, useView } from '../state/view.ts';
 import { EditableMarkdown } from '../components/Markdown.tsx';
 import { LivePropsFrame, PreviewFrame } from '../components/PreviewFrame.tsx';
 import { editText } from '../services/edit.ts';
-import { PageHeader, useFocusProps } from './common.tsx';
+import { PageHeader, counted, useFocusProps } from './common.tsx';
 import { maybeSession } from '../services/session.ts';
 
 /** The component's declared props (from its .d.ts or index.d.ts). */
@@ -55,6 +56,7 @@ function PropField({ prop, control, value, onChange }: { prop: PropInfo; control
     case 'json':
       field = (
         <CommitInput
+          keepDraft
           aria-label={prop.name}
           value={value === undefined ? '' : JSON.stringify(value)}
           onCommit={(text) => {
@@ -109,9 +111,9 @@ function LiveProps({ name, props }: { name: string; props: PropInfo[] }) {
         )}
       </div>
       <div className="flex items-center gap-2 text-[11px] text-fg-subtle">
-        <span className="min-w-0 flex-1 truncate">{skipped.length ? `Not editable here: ${skipped.join(', ')}` : 'Changes here are not saved.'}</span>
+        <span className="min-w-0 flex-1 truncate">{skipped.length ? uiFormat`Not editable here: ${skipped.join(', ')}` : uiText('Changes here are not saved.')}</span>
         <Button size="sm" icon={<RotateCcw className="size-3.5" />} onClick={() => setValues(start)}>
-          Reset
+          {uiText('Reset')}
         </Button>
       </div>
     </div>
@@ -120,18 +122,18 @@ function LiveProps({ name, props }: { name: string; props: PropInfo[] }) {
 
 function PropsTable({ name }: { name: string }) {
   const declared = useDeclaredProps(name);
-  if (!declared) return <p className="text-[12px] text-fg-subtle">No type declaration ({name}.d.ts or a {name}Props in index.d.ts).</p>;
+  if (!declared) return <p className="text-[12px] text-fg-subtle">{uiFormat`No type declaration (${name}.d.ts or a ${name}Props in index.d.ts).`}</p>;
   const { props, dts } = declared;
   if (!props) return <pre className="overflow-x-auto rounded-lg bg-surface-2 p-3 font-mono text-[12px] text-fg">{dts}</pre>;
-  if (!props.length) return <p className="text-[12px] text-fg-subtle">No props.</p>;
+  if (!props.length) return <p className="text-[12px] text-fg-subtle">{uiText('No props.')}</p>;
   return (
     <table className="w-full text-[12px]">
       <thead className="text-left text-fg-subtle">
         <tr>
-          <th className="py-1 pr-3 font-medium">Prop</th>
-          <th className="py-1 pr-3 font-medium">Type</th>
-          <th className="py-1 pr-3 font-medium">Default</th>
-          <th className="py-1 font-medium">Description</th>
+          <th className="py-1 pr-3 font-medium">{uiText('Prop')}</th>
+          <th className="py-1 pr-3 font-medium">{uiText('Type')}</th>
+          <th className="py-1 pr-3 font-medium">{uiText('Default')}</th>
+          <th className="py-1 font-medium">{uiText('Description')}</th>
         </tr>
       </thead>
       <tbody>
@@ -154,6 +156,10 @@ function PropsTable({ name }: { name: string }) {
 function ComponentCard({ component, readOnly }: { component: ComponentInfo; readOnly: boolean }) {
   const [tab, setTab] = useState<'readme' | 'props'>('readme');
   const focus = useFocusProps({ kind: 'component', name: component.name });
+  const requested = useView((view) => view.passage && view.anchor === anchorId('component', component.name));
+  useEffect(() => {
+    if (requested) setTab('readme');
+  }, [requested]);
   const readmePath = `components/${component.name}/README.md`;
   const readme = useFiles((s) => s.texts[readmePath]);
   const declared = useDeclaredProps(component.name);
@@ -171,7 +177,7 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
           <h3 className="text-[14px] font-semibold text-fg">{component.name}</h3>
           {component.marker?.subtitle || component.summary ? <p className="truncate text-[12px] text-fg-muted">{component.marker?.subtitle ?? component.summary}</p> : null}
         </div>
-        {component.page ? <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-muted">Page</span> : null}
+        {component.page ? <span className="rounded bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-muted">{uiText('Page')}</span> : null}
         <CommentBadge focus={{ kind: 'component', name: component.name }} />
         {live ? (
           <Popover
@@ -179,7 +185,7 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
             align="end"
             trigger={
               <Button size="sm" variant="ghost" icon={<SlidersHorizontal className="size-3.5" />} onClick={(event) => event.stopPropagation()}>
-                Try props
+                {uiText('Try props')}
               </Button>
             }
           >
@@ -196,7 +202,7 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
             useView.getState().openComposer();
           }}
         >
-          Ask agent
+          {uiText('Ask agent')}
         </Button> : null}
       </header>
       {component.hasPreview ? <PreviewFrame component={component.name} className="border-b border-line" /> : null}
@@ -206,9 +212,9 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
           onChange={setTab}
           options={[
             { value: 'readme', label: 'README' },
-            { value: 'props', label: 'Props' },
+            { value: 'props', label: uiText('Props') },
           ]}
-          aria-label={`${component.name} details`}
+          aria-label={uiFormat`${component.name} details`}
           className="mb-3 w-44"
         />
         {tab === 'readme' ? (
@@ -216,7 +222,7 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
             source={readme ?? ''}
             from={readmePath}
             readOnly={readOnly}
-            placeholder="No README. Double-click to write when and how to use it."
+            placeholder={uiText('No README. Double-click to write when and how to use it.')}
             onCommit={(text) => editText(readmePath, text, readmePath)}
           />
         ) : (
@@ -228,13 +234,13 @@ function ComponentCard({ component, readOnly }: { component: ComponentInfo; read
 }
 
 export function Components() {
-  const { components, index, files, tokens } = useModel();
+  const { components, index, files, tokens, missingPreviews } = useModel();
   const theme = useView((s) => s.theme);
   const readOnly = useFiles((s) => s.readOnly);
   const groups = useMemo(() => {
     const out = new Map<string, ComponentInfo[]>();
     for (const component of components) {
-      const group = component.group ?? (component.page ? 'Pages' : 'Components');
+      const group = component.group ?? (component.page ? uiText('Pages') : uiText('Components'));
       out.set(group, [...(out.get(group) ?? []), component]);
     }
     return [...out];
@@ -243,10 +249,10 @@ export function Components() {
   return (
     <div>
       <PageHeader
-        title="Components"
+        title={uiText('Components')}
         actions={tokens.themes.length > 1 && components.length ? (
-          <label className="flex items-center gap-2 text-sm">Preview theme
-            <select aria-label="Component preview theme" value={tokens.themes.find((t) => t.id === theme)?.id ?? tokens.themes[0]!.id}
+          <label className="flex items-center gap-2 text-sm">{uiText('Preview theme')}
+            <select aria-label={uiText('Component preview theme')} value={tokens.themes.find((t) => t.id === theme)?.id ?? tokens.themes[0]!.id}
               onChange={(event) => useView.getState().setTheme(event.target.value)} className="rounded border border-line bg-surface px-2 py-1">
               {tokens.themes.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
             </select>
@@ -254,11 +260,11 @@ export function Components() {
         ) : null}
         description={
           files.has('components/bundle.js') ? (
-            <>
-              {components.length} components on <code className="font-mono">window.{index.namespace}</code> once <code className="font-mono">components/bundle.js</code> is loaded.
-            </>
+            uiFormat`${counted(components.length, 'component')} on window.${index.namespace} once components/bundle.js is loaded.`
           ) : (
-            `${components.length} components. There is no bundle: these are documented, not loadable.`
+            missingPreviews.length || !components.some((component) => component.hasPreview)
+              ? uiFormat`${counted(components.length, 'component')}. Only documentation is available until you add a bundle.`
+              : `${counted(components.length, 'component')}.`
           )
         }
       />
@@ -274,7 +280,7 @@ export function Components() {
           </section>
         ))
       ) : (
-        <p className="text-[13px] text-fg-subtle">No components. Ask the agent to add them from your code or design files.</p>
+        <p className="text-[13px] text-fg-subtle">{uiText('No components. Ask the agent to add them from your code or design files.')}</p>
       )}
     </div>
   );

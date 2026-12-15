@@ -9,6 +9,7 @@ import {
   ArrowRight,
   ArrowUp,
   ArrowUpDown,
+  ArrowUpRight,
   BetweenHorizontalEnd,
   BetweenHorizontalStart,
   BetweenVerticalEnd,
@@ -67,6 +68,7 @@ import {
   LayoutDashboard,
   LayoutTemplate,
   LetterText,
+  Lightbulb,
   Link,
   List,
   ListChecks,
@@ -78,6 +80,7 @@ import {
   Maximize2,
   Menu,
   MessageSquare,
+  MessagesSquare,
   Minimize2,
   Minus,
   Monitor,
@@ -130,6 +133,7 @@ import {
   Unplug,
   Upload,
   User,
+  Users,
   WandSparkles,
   WrapText,
   X,
@@ -140,6 +144,7 @@ import {
   FoldVertical,
 } from 'lucide-react';
 import { useDensity } from './theme.tsx';
+import { cn } from './cn.ts';
 
 type DrawnIcon = React.ForwardRefExoticComponent<LucideProps & React.RefAttributes<SVGSVGElement>>;
 
@@ -182,6 +187,7 @@ const ICONS = {
   ArrowOutSquare: SquareArrowOutUpRight,
   ArrowRight,
   ArrowUp,
+  ArrowUpRight,
   ArrowsIn: Minimize2,
   ArrowsInVertical: FoldVertical,
   Automatic: WandSparkles,
@@ -208,6 +214,7 @@ const ICONS = {
   Chart: ChartColumn,
   ChartLine,
   Chat: MessageSquare,
+  Chats: MessagesSquare,
   Check,
   CheckCircleFilled: CircleCheck,
   CheckSquare: SquareCheck,
@@ -257,6 +264,7 @@ const ICONS = {
   Info,
   Keyboard,
   Layout: LayoutDashboard,
+  Lightbulb,
   Link,
   ListBullet: List,
   Lock,
@@ -318,6 +326,7 @@ const ICONS = {
   Ungroup,
   Upload,
   User,
+  Users,
   Warning: TriangleAlert,
   WarningCircle: CircleAlert,
   WarningCircleFilled: CircleAlert,
@@ -501,12 +510,13 @@ export interface LeadingIconProps {
   icon: IconName | React.ReactNode;
   /** Lines the icon up with the first line of wrapping text rather than the middle. */
   firstLine?: boolean;
+  className?: string;
 }
 
 /** An icon sized and aligned to sit before a line of text. */
-export function LeadingIcon({ icon, firstLine = false }: LeadingIconProps): React.ReactElement {
+export function LeadingIcon({ icon, firstLine = false, className }: LeadingIconProps): React.ReactElement {
   return (
-    <span className={firstLine ? LEADING_ICON_FIRST_LINE_CLASS_NAME : LEADING_ICON_CLASS_NAME}>
+    <span className={cn(firstLine ? LEADING_ICON_FIRST_LINE_CLASS_NAME : LEADING_ICON_CLASS_NAME, className)}>
       {isIconName(icon) ? <Icon name={icon} size="auto" /> : icon}
     </span>
   );

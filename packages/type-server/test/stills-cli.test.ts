@@ -76,7 +76,9 @@ test('stills draws another version or another listed aspect ratio when asked', (
     assert.throws(() => stillsRequest(['film'], flags([['at', '1'], ...entries])), (error: unknown) => error instanceof StillsError && message.test(error.message));
   refuses([['version', true]], /--version/);
   refuses([['version', 'Night-1']], /--version/);
-  refuses([['ratio', '3:2']], /--ratio/);
+  refuses([['ratio', 'tall']], /--ratio/);
+  refuses([['ratio', '2.395:1']], /--ratio/);
+  assert.equal(stillsRequest(['film'], flags([['at', '1'], ['ratio', '2.39:1']])).ratio, '2.39:1');
 });
 
 test('the documents stills draws for a version and a ratio', () => {
@@ -99,4 +101,7 @@ test('the documents stills draws for a version and a ratio', () => {
   assert.ok(size.width < size.height);
   assert.throws(() => stillsDocumentsFor(documents, { version: 'vday1' }), /No version vday1: the film's other versions are vnight1/);
   assert.throws(() => stillsDocumentsFor(documents, { ratio: '1:1' }), /not laid out in 1:1: it lists 9:16/);
+  const wide = { ...documents, 'modules/scenes.json': scenes(1920, 1080, { ratios: ['42:18'] }) };
+  const cinema = JSON.parse(JSON.parse(stillsDocumentsFor(wide, { ratio: '21:9' })['modules/scenes.json'] ?? '{}').text);
+  assert.deepEqual([cinema.width, cinema.height], [1920, 822]);
 });

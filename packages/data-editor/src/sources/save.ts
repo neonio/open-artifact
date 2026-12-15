@@ -1,5 +1,6 @@
 /** The source editors' saves and tests: a query's arguments, a source's name and description, and a file's rows. */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import {
   DATA_FILE_MIME_TYPES,
   DELETE_FIELD,
@@ -26,7 +27,7 @@ import { maybeSession } from '../services/session.ts';
 import { useDocument } from '../state/document.ts';
 import { LiveWriteError, writeDataset, writeOwnDocument } from '../sync/index.ts';
 import { datasetWithEditedArgs, type QueryArguments } from './args.ts';
-import { isSharedByMe, reshareAfterSave } from './run-as-actions.ts';
+import { approvalForEdit, reshareAfterSave } from './run-as-actions.ts';
 import { waitForDocumentEcho } from './run-as.ts';
 import type { SavedDataFile } from './files.ts';
 import {
@@ -138,14 +139,24 @@ function editStamp(at: number): { at: string; by: string } {
  * arguments changed since the editor opened (`base`), and records both versions in this viewer's history.
  */
 export async function saveQueryArguments(dataset: Dataset, base: string, args: QueryArguments, meta?: QueryMetaPatch): Promise<void> {
+  const original = getDatasetQuery(dataset);
+  const joint = isJointEditing();
   const readStored = (): { stored: Dataset; call: QuerySource } => {
     const stored = storedDataset(dataset.id);
     const call = stored === undefined ? undefined : getDatasetQuery(stored);
-    if (!canWrite() || stored === undefined || call === undefined || (call.template ?? call.args) !== base)
-      throw new QuerySaveRefusalError(QUERY_SAVE_FAILED_MESSAGE);
+    if (
+      !canWrite() || stored === undefined || call === undefined || (call.template ?? call.args) !== base ||
+      original?.connector !== call.connector || original.tool !== call.tool || joint !== isJointEditing()
+    ) throw new QuerySaveRefusalError(QUERY_SAVE_FAILED_MESSAGE);
+    const mark = useDocument.getState().content.shared?.[call.connector];
+    if (mark && mark.id !== maybeSession()?.viewer.id) {
+      const sharer = mark.name || uiText('another editor');
+      throw new QuerySaveRefusalError(uiFormat`${sharer} shares ${call.connector} access. Ask the owner to change live sharing in Sources before saving this query.`);
+    }
     return { stored, call };
   };
   const { stored, call } = readStored();
+  const approval = approvalForEdit(call.connector);
   const edited = datasetWithEditedArgs(stored, args, currentParams());
   if (typeof edited === 'string') throw new QuerySaveRefusalError(edited);
   const savedAt = Date.now();
@@ -167,13 +178,12 @@ export async function saveQueryArguments(dataset: Dataset, base: string, args: Q
   readStored();
   const metaPatch = meta === undefined ? {} : getChangedMetadataPatch(meta, stored);
   const before = useDocument.getState().content;
-  const joint = isJointEditing();
   await writeSource(dataset.id, { ...metaPatch, source, updated: editStamp(savedAt) });
   // A connector this viewer shares is shared again for the saved call, once the document has it (a change to the
   // shared draft goes live only when the draft is published).
-  if (!joint && isSharedByMe(call.connector)) {
+  if (!joint && before.shared?.[call.connector]) {
     await waitForDocumentEcho(before);
-    await reshareAfterSave(call.connector);
+    await reshareAfterSave(call.connector, approval, stored, edited);
   }
 }
 

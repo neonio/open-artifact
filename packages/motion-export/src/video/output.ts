@@ -1,3 +1,4 @@
+import type { MovieDestination } from '../types.ts';
 import { Mp4OutputFormat, Output, StreamTarget } from 'mediabunny';
 import type { StreamTargetChunk } from 'mediabunny';
 
@@ -42,4 +43,27 @@ export function createMp4Output(): Mp4Output {
       return bytes;
     },
   };
+}
+
+/**
+ * Reserve space for the index so a reader can start at the beginning. The stream
+ * applies back pressure, and the owner can still abandon the file after muxing.
+ */
+export async function fileOutput(target: MovieDestination): Promise<Mp4Output> {
+  await target.reset();
+  let count = 0;
+  const stream = new WritableStream<StreamTargetChunk>({
+    async write({ position, data }) {
+      await target.put(position, data);
+      count = Math.max(count, position + data.byteLength);
+    },
+  });
+  const output = withoutResizableArrayBuffers(
+    () =>
+      new Output({
+        target: new StreamTarget(stream, { chunked: true, chunkSize: 2 * 1024 * 1024 }),
+        format: new Mp4OutputFormat({ fastStart: 'reserve' }),
+      }),
+  );
+  return { output, file: () => (count > 0 ? new Uint8Array() : null) };
 }

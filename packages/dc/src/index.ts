@@ -16,3 +16,4 @@ export * from './rich-text.ts';
 export * from './check.ts';
 export type * from './protocol.ts';
 export * from './pseudo-style.ts';
+export * from './mounts.ts';

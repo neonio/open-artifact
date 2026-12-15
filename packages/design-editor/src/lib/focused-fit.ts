@@ -29,3 +29,23 @@ export function storeFit(fit: boolean, storage: () => Storage | undefined = () =
     /* storage may be unavailable */
   }
 }
+
+/** Fit is the home position. While inspecting, keep a strip of the artboard within reach. */
+const PAD = 48;
+
+interface Size { width: number; height: number }
+interface Placement { x: number; y: number; zoom: number }
+
+export function fittedBoard(board: Size, viewport: Size, minZoom: number): Placement {
+  const zoom = Math.max(minZoom, Math.min(1, (viewport.width - PAD * 2) / board.width, (viewport.height - PAD * 2) / board.height));
+  return { zoom, x: (viewport.width - board.width * zoom) / 2, y: (viewport.height - board.height * zoom) / 2 };
+}
+
+export function inspectBoard(board: Size, viewport: Size, fit: Placement, camera: Placement): Placement {
+  if (camera.zoom <= fit.zoom) return fit;
+  const keep = (position: number, side: number, screen: number) => {
+    const visible = Math.min(PAD, side, screen / 2);
+    return Math.max(visible - side, Math.min(position, screen - visible));
+  };
+  return { zoom: camera.zoom, x: keep(camera.x, board.width * camera.zoom, viewport.width), y: keep(camera.y, board.height * camera.zoom, viewport.height) };
+}

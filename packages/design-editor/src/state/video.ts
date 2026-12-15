@@ -1,5 +1,5 @@
 /**
- * Video notes playing on the canvas: who holds a play slot, what the viewer
+ * Videos playing on the canvas: who holds a play slot, what the viewer
  * chose for each (play or pause), which are on screen and which failed to
  * load. The `<video>` elements register here so the Inspector can scrub them.
  */
@@ -9,6 +9,9 @@ import { claimSlot, NO_SLOTS, releaseSlot, type PlaySlots } from '../lib/play-sl
 
 export interface VideoState {
   slots: PlaySlots;
+  /** Mounted note videos, keyed by note id. Mounting one wakes its time field. */
+  elements: Record<string, HTMLVideoElement>;
+  register(id: string, video: HTMLVideoElement | null): void;
   /** The viewer's choice per note: true plays, false pauses; unset follows the note's autoplay (when not editing). */
   chosen: Record<string, boolean>;
   /** Notes in view. */
@@ -29,6 +32,11 @@ function without<T>(record: Record<string, T>, id: string): Record<string, T> {
 
 export const useVideo = create<VideoState>((set, get) => ({
   slots: NO_SLOTS,
+  elements: {},
+  register(id, video) {
+    const { elements } = get();
+    if ((elements[id] ?? null) !== video) set({ elements: video ? { ...elements, [id]: video } : without(elements, id) });
+  },
   chosen: {},
   visible: {},
   failed: {},
@@ -53,6 +61,3 @@ export const useVideo = create<VideoState>((set, get) => ({
     set({ failed: failed ? { ...get().failed, [id]: true } : without(get().failed, id) });
   },
 }));
-
-/** The `<video>` element of each note that has one mounted. */
-export const videoElements = new Map<string, HTMLVideoElement>();

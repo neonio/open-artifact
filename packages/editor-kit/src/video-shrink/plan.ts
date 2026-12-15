@@ -4,6 +4,7 @@
  * at, and how each later try aims smaller when the result is still too big.
  */
 
+import { plainLabels, type MessageLabels } from '../messages.ts';
 
 /** Largest video that can be stored where the host gives no limit of its own (20 MB); larger ones are shrunk first. */
 export const MAX_VIDEO_BYTES = 20 * 1024 * 1024;
@@ -144,31 +145,55 @@ export function baselineCodec(codec: string): string {
   return match ? `avc1.4200${match[2]}` : codec;
 }
 
+/** Most bytes of sound copied into a shrunk video as it is (when it can't be written again). */
+export const SOUND_COPY_MAX_BYTES = 2 * 32 * 1024 * 1024;
+
+/** Whether a sound track of `bitrate` bits a second over `duration` seconds is small enough to copy as it is. */
+export function soundCopyFits(bitrate: number, duration: number): boolean {
+  if (!(bitrate > 0) || !(duration > 0)) return true;
+  return (bitrate * duration) / 8 <= SOUND_COPY_MAX_BYTES;
+}
+
+/** Whether `userAgent` is a WebKit browser other than the Chromium ones (Safari, and every browser on iOS but those that say otherwise). */
+export function isWebKitBrowser(userAgent: string): boolean {
+  return /AppleWebKit/.test(userAgent) && !/Chrome\/|Chromium\/|Edg\//.test(userAgent);
+}
+
+/**
+ * The encode queue to report for an encoder: what it says, or, while it has
+ * not yet shown that it counts its queue, the frames it took and has not
+ * given back.
+ */
+export function encoderQueueSize(reported: number, framesIn: number, chunksOut: number, counts: boolean): number {
+  return counts ? reported : Math.max(reported, framesIn - chunksOut);
+}
+
 const limitMb = (): number => Math.round(limitBytes / (1024 * 1024));
 
 /** The longest video that fits under `limit` at the smallest step's lowest bitrate, in words. */
-export function longestFittingLength(limit: number): string {
+export function longestFittingLength(limit: number, { uiText, uiFormat }: MessageLabels = plainLabels): string {
   const seconds = (shrinkTarget(limit) * 8) / SHRINK_STEPS[SHRINK_STEPS.length - 1]!.minBitrate;
   const halves = Math.floor(seconds / 30);
-  if (halves < 2) return 'under a minute';
-  if (halves < 3) return 'a minute';
-  if (halves < 20) return halves === 5 ? 'two and a half minutes' : `${halves / 2} minutes`;
-  return `${Math.floor(seconds / 60)} minutes`;
+  if (halves < 2) return uiText('under a minute');
+  if (halves < 3) return uiText('a minute');
+  if (halves < 20) return halves === 5 ? uiText('two and a half minutes') : uiFormat`${halves / 2} minutes`;
+  return uiFormat`${Math.floor(seconds / 60)} minutes`;
 }
 
-export function shrinkFailureMessage(failure: ShrinkFailure): string {
+export function shrinkFailureMessage(failure: ShrinkFailure, words: MessageLabels = plainLabels): string {
+  const { uiText, uiFormat } = words;
   const cap = limitMb();
   switch (failure) {
     case 'too-large':
-      return `Videos over ${cap} MB can’t be added. Trim or compress it first.`;
+      return uiFormat`Videos over ${cap} MB can\u2019t be added. Trim or compress this one first.`;
     case 'too-long':
-      return `This video is too long to fit in ${cap} MB. Trim it to about ${longestFittingLength(limitBytes)} or less.`;
+      return uiFormat`This video is too long to fit in ${cap} MB. Trim it to about ${longestFittingLength(limitBytes, words)} or less.`;
     case 'too-big':
-      return `Couldn’t get this video under ${cap} MB. Trim it first.`;
+      return uiFormat`Couldn\u2019t get this video under ${cap} MB. Trim it first.`;
     case 'sound-dropped':
-      return `This video was shrunk to fit, but its sound couldn’t be kept. To keep the sound, trim or compress the file to under ${cap} MB and use that file instead.`;
+      return uiFormat`This video was shrunk to fit, but its sound couldn\u2019t be kept. To keep the sound, trim or compress the file to under ${cap} MB and use that file instead.`;
     case 'failed':
-      return 'Couldn’t shrink this video. Trim or compress it first.';
+      return uiText('Couldn\u2019t shrink this video. Trim or compress it first.');
   }
 }
 
@@ -179,9 +204,10 @@ export const SHRINK_WORDS = {
   placing: 'Adding the video…',
   waiting: 'Video ready. It’ll be added when you click out of the text box.',
   progressLabel: 'Shrinking video',
-  limit: () => `Videos can be up to ${limitMb()} MB.`,
+  limit: ({ uiFormat }: MessageLabels = plainLabels) => uiFormat`Videos can be up to ${limitMb()} MB.`,
   keepOpen: 'Keep this tab open until it’s done.',
-  queued: (count: number) => `${count} more video${count === 1 ? '' : 's'} waiting.`,
+  queued: (count: number, { uiText, uiFormat }: MessageLabels = plainLabels) =>
+    count === 1 ? uiText('1 more video waiting.') : uiFormat`${count} more videos waiting.`,
   cancel: 'Cancel',
   encoderMissing: 'The video encoder could not be loaded.',
 } as const;

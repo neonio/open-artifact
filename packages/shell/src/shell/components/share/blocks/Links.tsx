@@ -49,6 +49,7 @@ export function LinkRow({ role, view, change, copy }: { role: ShareRole; view: S
     },
   ];
   const url = link.url ?? '';
+  const opens = !view.cloud && !view.lan;
   return (
     <div className={ROW} title={link.on ? link.url : undefined} data-share-link={role} data-share-standing="available">
       <Circle dim={!link.on}>{ROLE_ICON[role]}</Circle>
@@ -57,16 +58,23 @@ export function LinkRow({ role, view, change, copy }: { role: ShareRole; view: S
         <div className="truncate text-xs text-fg-muted">{link.on ? t(ROLE_NOTE[role]) : t('linkOff')}</div>
       </div>
       {link.on ? (
-        <CopyButton which={role} url={url} {...(copy ? { onCopy: () => copy(role, url) } : {})} />
+        <CopyButton
+          which={role}
+          url={url}
+          label={opens ? t('openNetworkCopy') : t('copyLink')}
+          onCopy={() => (copy ? copy(role, url) : void copyShareLink(role, url, opens))}
+        />
       ) : (
         <Button size="lg" variant="soft" className={PILL} onClick={() => void change({ links: { [role]: true } })}>
           {t('turnOn')}
         </Button>
       )}
-      <PanelMenu
-        items={items}
-        trigger={<IconButton label={t('moreFor', { role: t(LINK_TITLE[role]) })} title={t('more')} noTooltip size="lg" icon={<MoreHorizontal className="size-4" />} />}
-      />
+      {view.cloud?.canManage !== false && (
+        <PanelMenu
+          items={items}
+          trigger={<IconButton label={t('moreFor', { role: t(LINK_TITLE[role]) })} title={t('more')} noTooltip size="lg" icon={<MoreHorizontal className="size-4" />} />}
+        />
+      )}
     </div>
   );
 }

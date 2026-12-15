@@ -1,13 +1,14 @@
 import { TEXT_ALIGNS, TEXT_STYLE_BOUNDS } from '@openartifactsai/motion-core';
 import type { TextAlign } from '@openartifactsai/motion-core';
 import type { TypeLook } from '../../protocol.ts';
+import { familyList, pickedStack, wornFace } from '../fonts.ts';
 
 /*
  * The type of a line of words as a person sets it by hand: read off an element, held to a saved pair and written into
- * the retouch sheet. A typeface picked for one line is not laid on this stage.
+ * the retouch sheet.
  */
 
-export const TYPE_KEYS = ['weight', 'italic', 'px', 'leading', 'tracking', 'align'] as const;
+export const TYPE_KEYS = ['weight', 'italic', 'px', 'leading', 'tracking', 'align', 'face'] as const;
 export type TypeKey = (typeof TYPE_KEYS)[number];
 
 /** The CSS property each is read off. */
@@ -18,6 +19,7 @@ export const TYPE_PROPS: Record<TypeKey, readonly string[]> = {
   leading: ['line-height'],
   tracking: ['letter-spacing'],
   align: ['text-align'],
+  face: ['font-family'],
 };
 
 /** How close two readings must be to count as the same: engines round differently. */
@@ -28,6 +30,9 @@ const within =
   (value: unknown): value is number =>
     typeof value === 'number' && Number.isFinite(value) && value >= bounds[0] && value <= bounds[1];
 const isAlign = (value: string): value is TextAlign => TEXT_ALIGNS.some((align) => align === value);
+/** The characters a typeface's name may have in the record. */
+const NAME_CHARACTERS = new Set('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 _-');
+const isPlainName = (value: string): boolean => value.length > 0 && value.length <= 64 && [...value].every((c) => NAME_CHARACTERS.has(c));
 const round = (n: number, to: number): number => Math.round(n * to) / to;
 
 const spacing = (cs: CSSStyleDeclaration): number => (cs.letterSpacing === 'normal' ? 0 : round(parseFloat(cs.letterSpacing) / parseFloat(cs.fontSize), 1000));
@@ -48,6 +53,7 @@ export function typeSeen(cs: CSSStyleDeclaration): TypeLook {
   const leading = leadingOf(cs);
   const px = round(parseFloat(cs.fontSize), 100);
   const tracking = spacing(cs);
+  const face = wornFace(familyList(cs.fontFamily));
   return {
     weight: within(TEXT_STYLE_BOUNDS.weight.was)(weight) ? weight : null,
     italic: /^(italic|oblique)/.test(cs.fontStyle) ? 1 : 0,
@@ -55,6 +61,7 @@ export function typeSeen(cs: CSSStyleDeclaration): TypeLook {
     leading: leading === 'normal' || within(TEXT_STYLE_BOUNDS.leading.was)(leading) ? leading : null,
     tracking: within(TEXT_STYLE_BOUNDS.tracking.was)(tracking) ? tracking : null,
     align: isAlign(align) ? align : null,
+    face: face !== null && isPlainName(face) ? face : null,
   };
 }
 
@@ -91,6 +98,7 @@ export function typeHues(cs: CSSStyleDeclaration): Record<TypeKey, string> {
     leading: String(leadingOf(cs)),
     tracking: String(spacing(cs)),
     align: cs.textAlign,
+    face: cs.fontFamily,
   };
 }
 
@@ -100,8 +108,11 @@ export function sameType(key: TypeKey, now: string | number | null, was: string 
   return near === undefined || typeof now !== 'number' || typeof was !== 'number' ? now === was : Math.abs(now - was) <= near;
 }
 
-/** The declaration that lays value `v`. The record was parsed by the core, so `v` is within its bounds. */
-export function typeRule(key: TypeKey, v: string | number): string {
+/**
+ * The declaration that lays value `v`. The record was parsed by the core, so `v` is within its bounds. A typeface
+ * also needs `was`, what the words wore, which stands behind it; '' where this load has no file for it.
+ */
+export function typeRule(key: TypeKey, v: string | number, was: string | number = ''): string {
   switch (key) {
     case 'weight':
       return 'font-weight:' + Number(v) + '!important';
@@ -115,6 +126,10 @@ export function typeRule(key: TypeKey, v: string | number): string {
       return 'letter-spacing:' + Number(v) + 'em!important';
     case 'align':
       return 'text-align:' + (typeof v === 'string' && isAlign(v) ? v : 'left') + '!important';
+    case 'face': {
+      const stack = pickedStack(String(v), String(was));
+      return stack === null ? '' : 'font-family:' + stack + '!important';
+    }
     default: {
       const never: never = key;
       return never;

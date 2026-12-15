@@ -8,6 +8,7 @@
  * plan (`groupPlan`) decides what box a new group gets.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { StylePatch } from '@openartifactsai/dc';
 
 /** An element measured before the change: its box in the new container, and what it computes. */
@@ -210,25 +211,25 @@ export function carriedStyles(element: MeasuredElement, inheritedThere: Readonly
 
 /** Why the selection cannot be grouped, in the words the toast uses. */
 export const GROUP_REFUSALS = {
-  tableParts: 'List items and table cells can’t join a group.',
-  fixed: 'Can’t group these: one is fixed to the window.',
-  transformed: 'Can’t group these: one is inside a rotated or scaled box.',
-  unmeasured: 'Couldn’t group these right now. Try again.',
-  here: 'Can’t group these elements together here.',
+  tableParts: uiText('List items and table cells can\u2019t join a group.'),
+  fixed: uiText('Can\u2019t group these: one is fixed to the window.'),
+  transformed: uiText('Can\u2019t group these: one is inside a rotated or scaled box.'),
+  unmeasured: uiText('Couldn\u2019t group these right now. Try again.'),
+  here: uiText('Can\u2019t group these elements together here.'),
 } as const;
 
 /** Why the selection cannot be ungrouped. */
 export const UNGROUP_REFUSALS = {
-  nothing: 'Nothing to ungroup. Select a group, or a layer that holds other layers.',
-  managed: 'This component manages itself, so it can’t be ungrouped',
-  instance: 'A component instance can’t be ungrouped',
-  data: 'A repeated or conditional layer follows the layout’s data, so it can’t be ungrouped',
-  drawing: 'Parts of a drawing can’t be ungrouped',
-  unmeasured: 'Couldn’t ungroup these right now. Try again.',
+  nothing: uiText('Nothing to ungroup. Select a group, or a layer that holds other layers.'),
+  managed: uiText('This component manages itself, so it can\u2019t be ungrouped'),
+  instance: uiText('A component instance can\u2019t be ungrouped'),
+  data: uiText('A repeated or conditional layer follows the layout\u2019s data, so it can\u2019t be ungrouped'),
+  drawing: uiText('Parts of a drawing can\u2019t be ungrouped'),
+  unmeasured: uiText('Couldn\u2019t ungroup these right now. Try again.'),
 } as const;
 
 /** What a move out of a grid says when its boxes could not be measured. */
-export const MOVE_UNMEASURED = 'Couldn’t move. Nothing changed.';
+export const MOVE_UNMEASURED = uiText('Couldn\u2019t move. Nothing changed.');
 
 const TABLE_PARTS = new Set(['li', 'tr', 'td', 'th', 'thead', 'tbody', 'tfoot', 'caption', 'col', 'colgroup']);
 

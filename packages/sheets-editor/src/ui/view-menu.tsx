@@ -1,33 +1,37 @@
 import { SegmentedControl } from '../kit/segmented-control.tsx';
 import { Menu, menuItemVariants } from '../kit/menu.tsx';
 import { cn } from '../kit/cn.ts';
-import { Tooltip } from '../kit/tooltip.tsx';
+import { Tooltip, TooltipGroup } from '../kit/tooltip.tsx';
+import { InFormatMenuContext } from './toolbar-tooltip.tsx';
 import type { IconName } from '../kit/icon.tsx';
-import type { ThemeMode } from '../kit/theme.tsx';
 import type { CellDensity } from '../grid/cell-metrics-values.ts';
 import type { ZoomStore } from '../grid/zoom.ts';
+import type { MenuPopupProps } from '../kit/menu.tsx';
 import type { UndoAndRedoAvailability, WhyStepUnavailable } from '../history/steps-together.ts';
 import type { UndoOrRedoChosen } from '../state/event-reducer.ts';
-import type { CaretTarget } from '../tables/own-filter-bar-view.tsx';
-import type { MenuCommand } from './search-menu/matching.ts';
 import type { MenuOpenChange } from './sheet-tabs/add-sheet.tsx';
-import type { PressToSwallow } from './press-swallow.ts';
 import * as React from 'react';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { asThemeMode, THEME_CHOSEN_ATTRIBUTE, chooseSheetsTheme } from '../shell/root-theme.ts';
 import { useDocumentElementAttribute } from '../dom/use-document-element-attribute.ts';
 import { zoomPercent, ZOOM_STEPS, MAX_ZOOM, nextZoomStep, MIN_ZOOM, useZoom } from '../grid/zoom.ts';
+import { parseSingleShortcut } from '../kit/shortcut.tsx';
+import { IS_APPLE_PLATFORM } from './dom-events.ts';
+import { Icon } from '../kit/icon.tsx';
+import { KEY_TO_LIST_OF_KEYS_ID, FORMULAS_SHOWN_ID } from '../app/sheet-page.tsx';
 import { useCoarsePointerMedia } from '../app/media-queries.ts';
+import { runFramesUntilDone } from '../grid/zoom-gestures.ts';
 import { ToolbarMenu } from './format-toolbar.tsx';
+import { Button } from '../kit/button.tsx';
 import { MenuTriggerButton, ZoomPercent } from './menu-trigger.tsx';
+import { shortcutKeysFor } from '../keys/shortcut-list.ts';
 import { DensitySubmenu } from './density-menu.tsx';
 import { MenuItemWithWhyOff } from './menu-item-why-off.tsx';
 import { findBarMessages } from '../i18n/find-labels.ts';
 import { REPLACE_SHORTCUT } from './find-bar.tsx';
 import { shortcutListMessages } from '../messages/shortcut-labels.ts';
 import { LiveAnnouncer } from './live-announcer.tsx';
-import { toolSearchWords, toolLabelWithValue } from '../tools/search-words.ts';
-import { swallowRestOfPress } from './press-swallow.ts';
+import { useLayerFocusContext } from './repeated-key-guards.tsx';
 export type UndoOrRedoDirection = UndoOrRedoChosen['direction'];
 /** A choice in a segmented row of a menu: an icon with its name in a tooltip, or its name alone. */
 export interface MenuRowSegment<Value extends string> {
@@ -40,17 +44,54 @@ export interface SegmentedMenuRowProps<Value extends string> {
   segments: MenuRowSegment<Value>[];
   value: Value;
   onChange: (value: Value) => void;
-  wasPointerPressedLast: () => boolean;
 }
-export interface ThemeMenuRowProps {
-  wasPointerPressedLast: () => boolean;
+/** A step of the zoom by one of the row's buttons. */
+export interface ZoomRowStep {
+  name: string;
+  /** The keys that do the same, or `null` to show none. */
+  keys: string | null;
+  isOutOfUse: boolean;
+  onClick: () => void;
+}
+export interface ZoomRowProps {
+  label: string;
+  value: React.ReactNode;
+  down: ZoomRowStep;
+  up: ZoomRowStep;
+  onEscape: (event: KeyboardEvent) => void;
+}
+/** Runs a row of the shell's name menu; given whether it was chosen by key. */
+export type NameMenuRowHandler = (isByKey: boolean) => void;
+/** The view menu's rows the shell's name menu shows. */
+export interface NameMenuRows {
+  undo?: NameMenuRowHandler | null;
+  redo?: NameMenuRowHandler | null;
+  open_view_menu?: NameMenuRowHandler | null;
+}
+/** The menu of the sheet's name in the shell around the page, which takes the view menu's rows in its place. */
+export interface ShellNameMenu {
+  offerRowsInNameMenu(rows: NameMenuRows): void;
+  /** Says the view menu opened from the name menu closed by Escape. */
+  tellViewEscaped(): void;
+}
+/** The setting that leaves zoom to the page around the sheet. */
+export interface ZoomLeftToPage {
+  isOn: boolean;
+  onToggled: () => void;
 }
 export interface ViewMenuProps {
   gridZoom: ZoomStore;
   side: 'top' | 'bottom';
+  /** The button is the dots of a narrow bar, which holds undo and redo too. */
+  isDots: boolean;
+  /** The shell's name menu that takes the view menu's rows, or `null` for the menu's own button. */
+  nameMenu: ShellNameMenu | null;
+  isOutOfUse: boolean;
+  onAskedInNameMenu: (isByKey: boolean) => void;
   onOpenChange: MenuOpenChange;
-  whatHasCaretAfter: () => CaretTarget;
-  wasPointerPressedLast: () => boolean;
+  onFitToWidthAsked: (() => void) | null;
+  hasZoomKeys: boolean;
+  zoomLeftToPage: ZoomLeftToPage | null;
   onFitChartAsked: (() => void) | null;
   areFormulasShown: boolean;
   isEntryOpen: boolean;
@@ -63,46 +104,10 @@ export interface ViewMenuProps {
   onFindAndReplaceAsked: (() => void) | null;
   onListOfKeysAsked: () => void;
 }
-/** What the view commands of the search menu read of the page. */
-export interface ViewOfCommands {
-  areFormulasShown: boolean;
-  isEntryOpen: boolean;
-  density: CellDensity;
-  undoAndRedo: UndoAndRedoAvailability;
-  /** The theme chosen, or `null` when the sheet follows the system. */
-  theme: ThemeMode | null;
-}
-export interface ViewCommandActions
-  extends Pick<
-    ViewMenuProps,
-    | 'gridZoom'
-    | 'onFitChartAsked'
-    | 'onFormulasShownToggled'
-    | 'onDensityChosen'
-    | 'onUndoOrRedoChosen'
-    | 'onFindAsked'
-    | 'onFindAndReplaceAsked'
-    | 'onListOfKeysAsked'
-  > {
-  onThemeChosen(theme: ThemeMode | null): void;
-}
-export interface ThemeChoice {
-  theme: ThemeMode | null;
-  inId: string;
-  icon: IconName;
-  inWords: () => string;
-  /** The key of the words the choice is found by. */
-  foundBy: string;
-}
-export interface DensityChoice {
-  density: CellDensity;
-  inWords: () => string;
-}
-export interface UndoRedoChoice {
-  direction: UndoOrRedoDirection;
-  icon: IconName;
-  inWords: () => string;
-  keys: string;
+/** Which of the zoom rows the menu shows; kept from when it opened while it is in the format menu. */
+interface ZoomRowsShown {
+  now: boolean;
+  chart: boolean;
 }
 export function moveFocusAcrossSegments(event: React.KeyboardEvent<HTMLElement>) {
   if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
@@ -112,13 +117,8 @@ export function moveFocusAcrossSegments(event: React.KeyboardEvent<HTMLElement>)
   if (segmentToFocus instanceof HTMLElement) segmentToFocus.focus();
   event.preventDefault();
 }
-export function SegmentedMenuRow<Value extends string>({
-  label,
-  segments,
-  value,
-  onChange,
-  wasPointerPressedLast,
-}: SegmentedMenuRowProps<Value>) {
+export function SegmentedMenuRow<Value extends string>({ label, segments, value, onChange }: SegmentedMenuRowProps<Value>) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
   const labelId = React.useId();
   const rowRef = React.useRef<HTMLDivElement>(null);
   const [isFocusShown, setFocusShown] = React.useState(false);
@@ -136,7 +136,7 @@ export function SegmentedMenuRow<Value extends string>({
               )} value={value} onChange={onChange} /></div><div className="absolute inset-px grid auto-cols-fr grid-flow-col">{segments.map(
               (segment) =>
                 (<Tooltip key={segment.value} content={segment.icon === undefined ? undefined : segment.name} anchor={rowRef} side="left"><Menu.Item keepOpen role="menuitemradio" aria-checked={segment.value === value} aria-label={segment.name} label={segment.name} className={cn(
-                        'sheet-segment-in-menu min-w-0 not-aria-checked:hover:bg-fill-ghost-hover data-[highlighted]:bg-transparent active:bg-transparent active:bg-none',
+                        'sheet-segment-in-menu min-w-0 not-aria-checked:hover:bg-fill-ghost-hover data-[highlighted]:bg-transparent active:bg-transparent active:[--menu-row-held-layer-override:transparent]',
                         isFocusShown && 'focus:shadow-focus',
                       )} {...(isFocusShown && {
                         'data-is-focus-by-key': '',
@@ -149,8 +149,8 @@ export function SegmentedMenuRow<Value extends string>({
                       }} onKeyDown={moveFocusAcrossSegments} /></Tooltip>),
             )}</div></Menu.Group></div>;
 }
-export function ThemeMenuRow({ wasPointerPressedLast }: ThemeMenuRowProps) {
-  return <SegmentedMenuRow label={sheetMessages.sheetTheme()} segments={[
+export function ThemeMenuRow() {
+  return <SegmentedMenuRow label={React.useContext(InFormatMenuContext) ? sheetMessages.sheetAppearance() : sheetMessages.sheetTheme()} segments={[
       {
         value: 'automatic',
         icon: 'Computer',
@@ -166,7 +166,7 @@ export function ThemeMenuRow({ wasPointerPressedLast }: ThemeMenuRowProps) {
         icon: 'Moon',
         name: sheetMessages.themeDark(),
       },
-    ]} value={asThemeMode(useDocumentElementAttribute(THEME_CHOSEN_ATTRIBUTE)) ?? 'automatic'} onChange={(theme) => chooseSheetsTheme(document.documentElement, theme === 'automatic' ? null : theme)} wasPointerPressedLast={wasPointerPressedLast} />;
+    ]} value={asThemeMode(useDocumentElementAttribute(THEME_CHOSEN_ATTRIBUTE)) ?? 'automatic'} onChange={(theme) => chooseSheetsTheme(document.documentElement, theme === 'automatic' ? null : theme)} />;
 }
 /** The zoom to say once it has stopped changing, until it has been shown for a while. */
 export function useZoomSaid(gridZoom: ZoomStore) {
@@ -189,12 +189,46 @@ export function useZoomSaid(gridZoom: ZoomStore) {
   }, [zoomSaid]);
   return zoomSaid;
 }
+
+/** A menu row of zoom out and zoom in buttons, with the zoom between them. */
+export function ZoomRow({ label, value, down, up, onEscape }: ZoomRowProps) {
+  let [labelId, valueId] = [React.useId(), React.useId()],
+    stepButton = ({ name, keys, isOutOfUse, onClick }: ZoomRowStep, isUp: boolean) =>
+      <Tooltip content={name} {...(keys !== null && {
+          shortcut: keys,
+        })} side="top" hoverable={!1}><Menu.Item keepOpen={!0} aria-label={name} aria-describedby={valueId} {...(keys !== null && {
+            'aria-keyshortcuts': parseSingleShortcut(keys, IS_APPLE_PLATFORM),
+          })} label={name} disabled={isOutOfUse} className={cn(
+            'w-auto min-w-0 shrink-0 justify-center px-1.5 pointer-coarse:px-3',
+            isUp && 'order-last',
+          )} onClick={onClick} onPointerUp={({ pointerType, currentTarget }) => {
+            if (pointerType !== 'mouse')
+              currentTarget.focus({
+                preventScroll: !0,
+                focusVisible: !1,
+              });
+          }} onKeyDownCapture={moveFocusAcrossSegments}><Icon name={isUp ? 'Add' : 'Minus'} size="sm" className="block" /></Menu.Item></Tooltip>;
+  return <div className={cn(menuItemVariants(), 'justify-between gap-4 py-0 pe-0')}><span id={labelId}>{label}</span><Menu.Group aria-labelledby={labelId} className="flex items-center" onKeyDownCapture={(event) => {
+          if (event.key !== 'Escape') return;
+          (event.stopPropagation(), onEscape(event.nativeEvent));
+        }}><TooltipGroup>{stepButton(down, !1)}{stepButton(up, !0)}</TooltipGroup><span id={valueId} aria-hidden={!0} className="px-1">{value}</span></Menu.Group></div>;
+}
+/** The ids that describe the cell editor: the key to the list of keys, and that formulas are shown. */
+export function describedByOfCellEditor(isKeyToListSaid: boolean, areFormulasShown: boolean): string | undefined {
+  let ids = [...(isKeyToListSaid ? [KEY_TO_LIST_OF_KEYS_ID] : []), ...(areFormulasShown ? [FORMULAS_SHOWN_ID] : [])];
+  return ids.length === 0 ? void 0 : ids.join(' ');
+}
 export function ViewMenu({
   gridZoom,
   side,
+  isDots,
+  nameMenu,
+  isOutOfUse,
+  onAskedInNameMenu,
   onOpenChange,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
+  onFitToWidthAsked,
+  hasZoomKeys,
+  zoomLeftToPage,
   onFitChartAsked,
   areFormulasShown,
   isEntryOpen,
@@ -207,175 +241,120 @@ export function ViewMenu({
   onFindAndReplaceAsked,
   onListOfKeysAsked,
 }: ViewMenuProps) {
-  const zoom = useZoom(gridZoom);
-  const [isOpen, setIsOpen] = React.useState(false);
-  const buttonRef = React.useRef<HTMLElement>(null);
-  const findKind = findItemKind(useCoarsePointerMedia(), onFindAndReplaceAsked !== null);
-  const zoomSaid = useZoomSaid(gridZoom);
-  const isStepZoom = ZOOM_STEPS.some((step) => zoomPercent(step) === zoomPercent(zoom));
-  const setOpen = (isNowOpen: boolean, event: Event | null) => {
-    setIsOpen(isNowOpen);
-    onOpenChange(isNowOpen, event);
-  };
-  return <><ToolbarMenu isOpen={isOpen} button={<MenuTriggerButton ref={buttonRef} variant="ghost" aria-label={sheetMessages.zoomButton(zoomPercent(zoom))} chevron="toolbar" onDoubleClick={({ nativeEvent }) => {
-            gridZoom.set(1);
-            setOpen(false, nativeEvent);
-          }}><ZoomPercent zoom={zoom} /></MenuTriggerButton>} tooltip={sheetMessages.zoom()} onOpenChange={(isNowOpen: boolean, event: Event | null) => {
-          if (isNowOpen && event instanceof UIEvent && event.detail === 2) return;
-          setOpen(isNowOpen, event);
-        }} whatHasCaretAfter={whatHasCaretAfter} takesKeysAtPress toolbar={buttonRef} side={side}><Menu.Item keepOpen disabled={zoom >= MAX_ZOOM} onClick={() => gridZoom.set(nextZoomStep(zoom, 1))}>{sheetMessages.zoomIn()}</Menu.Item><Menu.Item keepOpen disabled={zoom <= MIN_ZOOM} onClick={() => gridZoom.set(nextZoomStep(zoom, -1))}>{sheetMessages.zoomOut()}</Menu.Item><Menu.Item onClick={menuItemPicked(() => gridZoom.set(1))}>{sheetMessages.zoomReset()}</Menu.Item>{onFitChartAsked !== null &&
-            <Menu.Item onClick={menuItemPicked(onFitChartAsked)}>{sheetMessages.zoomToChart()}</Menu.Item>}<Menu.Separator /><Menu.Group aria-label={sheetMessages.zoom()}>{!isStepZoom &&
-                <Menu.GroupLabel><span className="tabular-nums">{sheetMessages.zoomNow(zoomPercent(zoom))}</span></Menu.GroupLabel>}{ZOOM_STEPS.map(
-                (step) =>
-                  <Menu.Item key={step} checkedRole="radio" checked={zoomPercent(step) === zoomPercent(zoom)} onClick={menuItemPicked(() => gridZoom.set(step))}>{sheetMessages.zoomPercent(zoomPercent(step))}</Menu.Item>,
-              )}</Menu.Group><Menu.Separator /><Menu.Item checkedRole="checkbox" checked={areFormulasShown} {...(!isEntryOpen && {
-              shortcut: 'ctrl+`',
-            })} onClick={menuItemPicked(onFormulasShownToggled)}>{sheetMessages.showFormulas()}</Menu.Item><ThemeMenuRow wasPointerPressedLast={wasPointerPressedLast} /><DensitySubmenu density={density} onDensityChosen={onDensityChosen} picked={menuItemPicked} /><Menu.Separator />{undoAndRedo !== null &&
-            <><MenuItemWithWhyOff label="" disabled={undoAndRedo.undo !== null} whyOff={undoAndRedo.undo === null ? null : WHY_NO_UNDO_OR_REDO.undo[undoAndRedo.undo]()} shortcut="cmd+z" onClick={menuItemPicked(() => onUndoOrRedoChosen('undo'))}>{sheetMessages.undoInZoomMenu()}</MenuItemWithWhyOff><MenuItemWithWhyOff label="" disabled={undoAndRedo.redo !== null} whyOff={undoAndRedo.redo === null ? null : WHY_NO_UNDO_OR_REDO.redo[undoAndRedo.redo]()} shortcut="shift+cmd+z" onClick={menuItemPicked(() => onUndoOrRedoChosen('redo'))}>{sheetMessages.redoInZoomMenu()}</MenuItemWithWhyOff><Menu.Separator /></>}{findKind === 'find' &&
-            <Menu.Item onClick={menuItemPicked(onFindAsked)}>{findBarMessages.find()}</Menu.Item>}{findKind === 'findAndReplace' &&
-            onFindAndReplaceAsked !== null &&
-            <Menu.Item shortcut={REPLACE_SHORTCUT} onClick={menuItemPicked(onFindAndReplaceAsked)}>{findBarMessages.findAndReplace()}</Menu.Item>}<Menu.Item shortcut="cmd+/" onClick={menuItemPicked(onListOfKeysAsked)}>{shortcutListMessages.title()}</Menu.Item></ToolbarMenu><LiveAnnouncer words={zoomSaid !== null && sheetMessages.zoomSaid(zoomSaid)} /></>;
+  let zoom = useZoom(gridZoom),
+    [isOpen, setIsOpen] = React.useState(!1),
+    buttonRef = React.useRef<HTMLElement>(null),
+    findKind = findItemKind(useCoarsePointerMedia(), onFindAndReplaceAsked !== null),
+    zoomSaid = useZoomSaid(gridZoom),
+    isInFormatMenu = React.useContext(InFormatMenuContext),
+    isStepZoom = ZOOM_STEPS.some((step) => zoomPercent(step) === zoomPercent(zoom)),
+    [rowsShownAtOpen, setRowsShownAtOpen] = React.useState<ZoomRowsShown>({
+      now: !isStepZoom,
+      chart: onFitChartAsked !== null,
+    }),
+    rowsShown = isInFormatMenu
+      ? rowsShownAtOpen
+      : {
+          now: !isStepZoom,
+          chart: onFitChartAsked !== null,
+        },
+    setOpen = (isNowOpen: boolean, event: Event | null) => {
+      if (isNowOpen)
+        setRowsShownAtOpen({
+          now: !isStepZoom,
+          chart: onFitChartAsked !== null,
+        });
+      (setIsOpen(isNowOpen), onOpenChange(isNowOpen, event));
+    },
+    isInNameMenu = nameMenu !== null,
+    nameMenuAnchorRef = React.useRef<HTMLSpanElement>(null),
+    isAskedByKeyRef = React.useRef(!1),
+    [timesAskedInNameMenu, setTimesAskedInNameMenu] = React.useState(0),
+    onNameMenuRow = React.useEffectEvent((row: UndoOrRedoDirection | 'view', isByKey: boolean) => {
+      if (((isAskedByKeyRef.current = isByKey), onAskedInNameMenu(isByKey), row !== 'view')) return onUndoOrRedoChosen(row);
+      (setTimesAskedInNameMenu((times) => (isByKey ? times + 1 : 0)), setOpen(!0, null));
+    }),
+    tellViewEscaped = React.useEffectEvent(() => nameMenu?.tellViewEscaped()),
+    closeMenu = React.useEffectEvent(() => setOpen(!1, null));
+  React.useEffect(
+    () =>
+      timesAskedInNameMenu > 0
+        ? runFramesUntilDone(
+            () => tellViewEscaped(),
+            () => closeMenu(),
+          )
+        : void 0,
+    [timesAskedInNameMenu],
+  );
+  let [canUndo, canRedo] = [undoAndRedo?.undo === null && !isOutOfUse, undoAndRedo?.redo === null && !isOutOfUse],
+    hasUndoAndRedo = undoAndRedo !== null;
+  React.useEffect(
+    () => (
+      nameMenu?.offerRowsInNameMenu({
+        ...(hasUndoAndRedo && {
+          undo: canUndo ? (isByKey: boolean) => onNameMenuRow('undo', isByKey) : null,
+          redo: canRedo ? (isByKey: boolean) => onNameMenuRow('redo', isByKey) : null,
+        }),
+        open_view_menu: isOutOfUse ? null : (isByKey: boolean) => onNameMenuRow('view', isByKey),
+      }),
+      () => nameMenu?.offerRowsInNameMenu({})
+    ),
+    [nameMenu, hasUndoAndRedo, canUndo, canRedo, isOutOfUse],
+  );
+  let undoAndRedoItems =
+    undoAndRedo !== null &&
+    !isInNameMenu &&
+    (<><MenuItemWithWhyOff label="" disabled={undoAndRedo.undo !== null} whyOff={undoAndRedo.undo === null ? null : WHY_NO_UNDO_OR_REDO.undo[undoAndRedo.undo]()} shortcut="cmd+z" onClick={() => onUndoOrRedoChosen('undo')}>{sheetMessages.undoInZoomMenu()}</MenuItemWithWhyOff><MenuItemWithWhyOff label="" disabled={undoAndRedo.redo !== null} whyOff={undoAndRedo.redo === null ? null : WHY_NO_UNDO_OR_REDO.redo[undoAndRedo.redo]()} shortcut="shift+cmd+z" onClick={() => onUndoOrRedoChosen('redo')}>{sheetMessages.redoInZoomMenu()}</MenuItemWithWhyOff><Menu.Separator /></>);
+  return <>{isInNameMenu &&
+        <span ref={nameMenuAnchorRef} hidden={!0} />}<ToolbarMenu key={String(isInNameMenu)} isOpen={isOpen} {...(isInNameMenu && {
+            placedBy: VIEW_MENU_ANCHOR,
+            name: sheetMessages.zoom(),
+            isAskedByKey: () => isAskedByKeyRef.current,
+          })} button={isInNameMenu
+            ? <></>
+            : isDots
+              ? <Menu.Trigger render={<Button ref={buttonRef} variant="ghost" iconOnly={!0} icon="DotsHorizontal" tooltip={!1} aria-label={sheetMessages.moreActions()} />} />
+              : (<MenuTriggerButton ref={buttonRef} variant="ghost" aria-label={sheetMessages.zoomButton(zoomPercent(zoom))} chevron="toolbar" onDoubleClick={({ nativeEvent }) => {
+                    (gridZoom.set(1), setOpen(!1, nativeEvent));
+                  }}><ZoomPercent zoom={zoom} /></MenuTriggerButton>)} tooltip={isInNameMenu ? null : isDots ? sheetMessages.moreActions() : sheetMessages.zoom()} onOpenChange={setOpen} takesKeysAtPress={!0} toolbar={isInNameMenu ? nameMenuAnchorRef : buttonRef} side={isInNameMenu ? 'bottom' : side}>{isDots && undoAndRedoItems}{onFitToWidthAsked !== null
+              ? (<><ZoomRow label={sheetMessages.zoom()} value={<ZoomPercent zoom={zoom} />} onEscape={(event) => setOpen(!1, event)} down={{
+                        name: sheetMessages.zoomOut(),
+                        keys: hasZoomKeys ? shortcutKeysFor('zoomOut') : null,
+                        isOutOfUse: zoom <= MIN_ZOOM,
+                        onClick: () => gridZoom.set(nextZoomStep(zoom, -1)),
+                      }} up={{
+                        name: sheetMessages.zoomIn(),
+                        keys: hasZoomKeys ? shortcutKeysFor('zoomIn') : null,
+                        isOutOfUse: zoom >= MAX_ZOOM,
+                        onClick: () => gridZoom.set(nextZoomStep(zoom, 1)),
+                      }} /><Menu.Separator /><Menu.Group aria-label={sheetMessages.zoom()}><Menu.Item onClick={onFitToWidthAsked}>{sheetMessages.zoomFitToWidth()}</Menu.Item><Menu.Item checkedRole="radio" checked={zoomPercent(zoom) === 100} {...(hasZoomKeys && {
+                            shortcut: shortcutKeysFor('zoomToFullSize'),
+                          })} onClick={() => gridZoom.set(1)}>{sheetMessages.zoomPercent(100)}</Menu.Item></Menu.Group></>)
+              : (<><Menu.Item keepOpen={!0} disabled={zoom >= MAX_ZOOM} onClick={() => gridZoom.set(nextZoomStep(zoom, 1))}>{sheetMessages.zoomIn()}</Menu.Item><Menu.Item keepOpen={!0} disabled={zoom <= MIN_ZOOM} onClick={() => gridZoom.set(nextZoomStep(zoom, -1))}>{sheetMessages.zoomOut()}</Menu.Item><Menu.Item onClick={() => gridZoom.set(1)}>{sheetMessages.zoomReset()}</Menu.Item>{rowsShown.chart &&
+                      <Menu.Item disabled={onFitChartAsked === null} onClick={() => onFitChartAsked?.()}>{sheetMessages.zoomToChart()}</Menu.Item>}{!isDots && <Menu.Separator />}{!isDots &&
+                      (<Menu.Group aria-label={sheetMessages.zoom()}>{rowsShown.now &&
+                            <Menu.GroupLabel><span className="tabular-nums">{sheetMessages.zoomNow(zoomPercent(zoom))}</span></Menu.GroupLabel>}{ZOOM_STEPS.map((step) =>
+                            <Menu.Item key={step} checkedRole="radio" checked={zoomPercent(step) === zoomPercent(zoom)} onClick={() => gridZoom.set(step)}>{sheetMessages.zoomPercent(zoomPercent(step))}</Menu.Item>,
+                          )}</Menu.Group>)}</>)}<Menu.Separator /><Menu.Item checkedRole="checkbox" checked={areFormulasShown} {...(!isEntryOpen && {
+                shortcut: 'ctrl+`',
+              })} onClick={onFormulasShownToggled}>{sheetMessages.showFormulas()}</Menu.Item><ThemeMenuRow /><DensitySubmenu density={density} onDensityChosen={onDensityChosen} />{zoomLeftToPage !== null &&
+              <Menu.Item checkedRole="checkbox" checked={zoomLeftToPage.isOn} onClick={zoomLeftToPage.onToggled}>{sheetMessages.zoomLeftToPage()}</Menu.Item>}<Menu.Separator />{!isDots && undoAndRedoItems}{!isInNameMenu &&
+              findKind === 'find' &&
+              <Menu.Item onClick={onFindAsked}>{findBarMessages.find()}</Menu.Item>}{!isInNameMenu &&
+              findKind === 'findAndReplace' &&
+              onFindAndReplaceAsked !== null &&
+              <Menu.Item shortcut={REPLACE_SHORTCUT} onClick={onFindAndReplaceAsked}>{findBarMessages.findAndReplace()}</Menu.Item>}<Menu.Item shortcut="cmd+/" onClick={onListOfKeysAsked}>{shortcutListMessages.title()}</Menu.Item></ToolbarMenu><LiveAnnouncer words={zoomSaid !== null && sheetMessages.zoomSaid(zoomSaid)} /></>;
 }
-export function viewCommands(view: ViewOfCommands, actions: ViewCommandActions): MenuCommand[] {
-  const zoom = actions.gridZoom.now();
-  const { onFitChartAsked, onFindAndReplaceAsked } = actions;
-  const zoomCommand = (direction: 'zoomIn' | 'zoomOut', label: string, zoomTo: number): MenuCommand => ({
-    id: `view.${direction}`,
-    label,
-    otherWords: toolSearchWords(direction),
-    icon: direction === 'zoomIn' ? 'ZoomIn' : 'ZoomOut',
-    actsOn: 'view',
-    whyNot: null,
-    run: () => actions.gridZoom.set(zoomTo),
-  });
-  return [
-    ...(zoom < MAX_ZOOM ? [zoomCommand('zoomIn', sheetMessages.zoomIn(), nextZoomStep(zoom, 1))] : []),
-    ...(zoom > MIN_ZOOM ? [zoomCommand('zoomOut', sheetMessages.zoomOut(), nextZoomStep(zoom, -1))] : []),
-    ...(onFitChartAsked === null
-      ? []
-      : [
-          {
-            id: 'view.zoomToChart',
-            label: sheetMessages.zoomToChart(),
-            otherWords: toolSearchWords('zoomToChart'),
-            icon: 'ZoomFit',
-            actsOn: 'view',
-            whyNot: null,
-            run: onFitChartAsked,
-          } satisfies MenuCommand,
-        ]),
-    ...ZOOM_STEPS.map(
-      (step): MenuCommand => ({
-        id: `view.zoom.${zoomPercent(step)}`,
-        label: toolLabelWithValue(sheetMessages.zoom(), sheetMessages.zoomPercent(zoomPercent(step))),
-        otherWords: step === 1 ? [...toolSearchWords('zoomToFullSize'), sheetMessages.zoomReset()] : toolSearchWords('zoom'),
-        icon: null,
-        isTicked: zoomPercent(step) === zoomPercent(zoom),
-        actsOn: 'view',
-        whyNot: null,
-        run: () => actions.gridZoom.set(step),
-      }),
-    ),
-    {
-      id: 'view.showFormulas',
-      label: sheetMessages.showFormulas(),
-      otherWords: toolSearchWords('showFormulas'),
-      icon: null,
-      ...(!view.isEntryOpen && {
-        keys: 'ctrl+`',
-      }),
-      isTicked: view.areFormulasShown,
-      actsOn: 'view',
-      whyNot: null,
-      run: actions.onFormulasShownToggled,
-    } satisfies MenuCommand,
-    ...THEME_CHOICES.map(
-      ({ theme, inId, icon, inWords, foundBy }): MenuCommand => ({
-        id: `view.theme.${inId}`,
-        label: toolLabelWithValue(sheetMessages.sheetTheme(), inWords()),
-        otherWords: toolSearchWords(foundBy),
-        icon,
-        isTicked: view.theme === theme,
-        actsOn: 'view',
-        whyNot: null,
-        run: () => actions.onThemeChosen(theme),
-      }),
-    ),
-    ...DENSITY_CHOICES.map(
-      ({ density, inWords }): MenuCommand => ({
-        id: `view.layout.${density}`,
-        label: toolLabelWithValue(sheetMessages.layout(), inWords()),
-        otherWords: toolSearchWords('layout', `layout.${density}`),
-        icon: 'Layout',
-        isTicked: view.density === density,
-        actsOn: 'view',
-        whyNot: null,
-        run: () => actions.onDensityChosen(density),
-      }),
-    ),
-    ...(view.undoAndRedo === null ? [] : UNDO_REDO_CHOICES).map(
-      ({ direction, icon, inWords, keys }): MenuCommand => {
-        const whyNotKey = view.undoAndRedo?.[direction] ?? null;
-        return {
-          id: `view.${direction}`,
-          label: inWords(),
-          otherWords: toolSearchWords(direction),
-          icon,
-          keys,
-          actsOn: 'file',
-          whyNot: whyNotKey === null ? null : WHY_NO_UNDO_OR_REDO[direction][whyNotKey](),
-          isWeighty: true,
-          run: () => actions.onUndoOrRedoChosen(direction),
-        };
-      },
-    ),
-    {
-      id: 'view.find',
-      label: findBarMessages.find(),
-      otherWords: toolSearchWords('find'),
-      icon: 'Search',
-      keys: 'cmd+f',
-      actsOn: 'opens',
-      home: 'topBar',
-      whyNot: null,
-      run: actions.onFindAsked,
-    } satisfies MenuCommand,
-    ...(onFindAndReplaceAsked === null
-      ? []
-      : [
-          {
-            id: 'view.findAndReplace',
-            label: findBarMessages.findAndReplace(),
-            otherWords: toolSearchWords('findAndReplace'),
-            icon: 'Search',
-            keys: REPLACE_SHORTCUT,
-            actsOn: 'opens',
-            home: 'pane',
-            whyNot: null,
-            run: onFindAndReplaceAsked,
-          } satisfies MenuCommand,
-        ]),
-    {
-      id: 'view.keyboardShortcuts',
-      label: shortcutListMessages.title(),
-      otherWords: toolSearchWords('keyboardShortcuts'),
-      icon: 'Keyboard',
-      keys: 'cmd+/',
-      actsOn: 'opens',
-      whyNot: null,
-      run: actions.onListOfKeysAsked,
-    } satisfies MenuCommand,
-  ];
-}
+
+/** Where the view menu opens from the shell's name menu: the top left of the page. */
+export const VIEW_MENU_ANCHOR: Pick<MenuPopupProps, 'align' | 'anchor'> = {
+  align: 'start',
+  anchor: {
+    getBoundingClientRect: () => new DOMRect(8, 0, 0, 0),
+  },
+};
 export const ZOOM_SAID_SHOWN_MS = 5000;
 export const ZOOM_SAID_SETTLE_MS = 250;
-/** Wraps what a menu row does into its click handler, which also swallows the rest of the press. */
-export const menuItemPicked =
-  (act: () => void) =>
-  (event: PressToSwallow) => {
-    swallowRestOfPress(event);
-    act();
-  };
 export const WHY_NO_UNDO_OR_REDO: Record<UndoOrRedoDirection, Record<WhyStepUnavailable, () => string>> = {
   undo: {
     nothingLeft: sheetMessages.nothingToUndoYet,
@@ -388,50 +367,11 @@ export const WHY_NO_UNDO_OR_REDO: Record<UndoOrRedoDirection, Record<WhyStepUnav
 };
 export const findItemKind = (isPointerCoarse: boolean, canReplace: boolean) =>
   isPointerCoarse ? 'find' : canReplace ? 'findAndReplace' : null;
-export const THEME_CHOICES: ThemeChoice[] = [
-  {
-    theme: null,
-    inId: 'automatic',
-    icon: 'Computer',
-    inWords: sheetMessages.themeAutomatic,
-    foundBy: 'themeAutomatic',
-  },
-  {
-    theme: 'light',
-    inId: 'light',
-    icon: 'Sun',
-    inWords: sheetMessages.themeLight,
-    foundBy: 'themeLight',
-  },
-  {
-    theme: 'dark',
-    inId: 'dark',
-    icon: 'Moon',
-    inWords: sheetMessages.themeDark,
-    foundBy: 'themeDark',
-  },
-];
-export const DENSITY_CHOICES: DensityChoice[] = [
-  {
-    density: 'comfortable',
-    inWords: sheetMessages.comfortable,
-  },
-  {
-    density: 'compact',
-    inWords: sheetMessages.compact,
-  },
-];
-export const UNDO_REDO_CHOICES: UndoRedoChoice[] = [
-  {
-    direction: 'undo',
-    icon: 'ArrowCounterClockwise',
-    inWords: sheetMessages.undoInZoomMenu,
-    keys: 'cmd+z',
-  },
-  {
-    direction: 'redo',
-    icon: 'ArrowClockwise',
-    inWords: sheetMessages.redoInZoomMenu,
-    keys: 'shift+cmd+z',
-  },
-];
+
+export const DRAG_AFTER_PRESS_MS = 150;
+
+export const VIEW_SETTLE_MS = 1000;
+
+/** A key press that moves around the page rather than typing: a shortcut, an arrow, Home, End, a page key or a function key. */
+export const isNavigationKeyEvent = (event: Pick<KeyboardEvent, 'metaKey' | 'ctrlKey' | 'key'>): boolean =>
+  event.metaKey || event.ctrlKey || /^(?:Arrow(?:Up|Down|Left|Right)|Home|End|Page(?:Up|Down)|F\d{1,2})$/.test(event.key);

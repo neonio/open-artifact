@@ -6,7 +6,7 @@
  * import these before the board has loaded.
  */
 
-import { addInk, type HexColor } from '@openartifactsai/whiteboard-core';
+import { uiText } from '../i18n/locale.ts';
 import { changeBoard } from '../state/board.ts';
 
 /** What undo needs from the history service. */
@@ -35,20 +35,6 @@ export function redo(): void {
   undoHandler?.redo();
 }
 
-/** Adds a custom ink color for everyone (oldest drop off past the limit). */
-export function addBoardInk(color: HexColor): void {
-  const value = color.toLowerCase() as HexColor;
-  changeBoard(
-    (board) => {
-      const inks = board.content.inks ?? [];
-      const next = addInk(inks, value);
-      if (next === inks) return board;
-      return { ...board, content: { ...board.content, inks: [...next] } };
-    },
-    { label: 'Add color' },
-  );
-}
-
 /** Removes a custom ink color for everyone (what was drawn with it keeps it). */
 export function removeBoardInk(color: string): void {
   const value = color.toLowerCase();
@@ -62,6 +48,6 @@ export function removeBoardInk(color: string): void {
       else delete content.inks;
       return { ...board, content };
     },
-    { label: 'Remove color' },
+    { label: uiText('Remove color') },
   );
 }

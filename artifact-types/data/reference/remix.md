@@ -12,7 +12,7 @@ Every format is offered whatever the page is now, so picking the one it already 
 
 Other people may have this dashboard open, so the remix is written beside it as a draft, which changes nothing for them until an editor presses Save. Only that `request` starts a draft. If a person asks for another format in the chat there is none, and the change replaces the page for everyone as you write it, so they need to hear that before you write.
 
-Each request is a new draft with a new id, made from the dashboard and not from an earlier draft. The page wrote `drafts/<id>` when the format was picked, and the draft is wanted for as long as that document is there. The request's `selection` names it again as `writeTo: "drafts/<id>"`, the same id as in the request: that is where every write of this remix goes. So read it (`get` `drafts/<id>`) before each round of writes. If it's missing, the draft was saved, canceled, replaced or never begun, and no page would show what you write. Tell the person, who can pick a format under Design again.
+Each request is a new draft with a new id, made from the dashboard and not from an earlier draft. The page wrote `drafts/<id>` when the format was picked, and the draft is wanted for as long as that document is there. Use the `writeTo` line in the request for every write in this remix. It takes priority over an older draft in the view context. The format tag in `selection.chip` only identifies the format. Read the draft head with `get drafts/<id>` before each round of writes. If it's missing, the draft was saved, canceled, replaced or never begun, and no page would show what you write. Tell the person: they can choose a format again from the side panel.
 
 A draft holds these documents, and anything else you write in it, such as a title or a look, is ignored:
 
@@ -28,7 +28,7 @@ Everyone who can edit the dashboard can see the draft, and nobody else can. The 
 
 While the view context holds `writeTo: "drafts/<id>"`, the person is looking at that draft (`showing` and `draft` name it too), so the changes they ask for belong in it. Without `writeTo` they see the dashboard itself, even if a draft exists, and mean that unless they speak of the draft. Say which of the two you changed. The heading on the page is the draft's own, but the dashboard's name, `dash/meta`, isn't part of a draft. A new name shows to everyone at once, so change it only when they ask for the name, and tell them that first.
 
-In the top bar, Save copies the draft over the dashboard for everyone and removes the old page's files. Other sources stay, and History keeps the dashboard as it was. Cancel discards the draft for good, and Undo and Redo switch between the dashboard and the draft. They decide whether to press Save from what you tell them as you hand it over: that people who can edit the dashboard can see the draft, what those buttons do, and what the new page leaves out.
+Save copies the draft over the dashboard for everyone and removes the old page's files. Other sources stay, and History keeps the dashboard as it was. Cancel discards the draft for good, and Undo and Redo switch between the dashboard and the draft. They decide whether to press Save from what you tell them as you hand it over: that people who can edit the dashboard can see the draft, what those buttons do (say what they do, not where to find them: that depends on the screen), and what the new page leaves out.
 
 ## What carries over
 

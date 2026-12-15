@@ -9,10 +9,9 @@ import { describe, it } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { SHARES_ROUTES, SITES_ROUTES } from '@openartifactsai/protocol';
 import type { PageApi } from '../src/api.ts';
-import { en, zh } from '../src/i18n.ts';
+import { en, ptBR, SETTINGS_EN, SETTINGS_PT_BR, SETTINGS_ZH, zh } from '../src/i18n.ts';
 import { SETTINGS_ROUTES, settingsRouteOf } from '../src/library/index.ts';
 import { DEFAULT_USAGE_SORT, draftProblem, emptyDraft, limitsRequestOf, runtimeStanding, siteTypeOffer, sortUsageRows, usageCsv, type UsageRow } from '../src/settings/logic/index.ts';
-import { SETTINGS_EN, SETTINGS_ZH } from '../src/settings/words.ts';
 import { createPageStore, type PageHost } from '../src/store.ts';
 import { PAGE_CSS } from '../src/styles.ts';
 
@@ -177,18 +176,21 @@ describe('settings state in the store', () => {
 describe('settings words', () => {
   const params = (text: string) => [...text.matchAll(/\{(\w+)\}/g)].map((m) => m[1]).sort();
 
-  it('has every word in both languages, with the same placeholders', () => {
-    assert.deepEqual(Object.keys(SETTINGS_EN).sort(), Object.keys(SETTINGS_ZH).sort());
-    for (const [key, text] of Object.entries(SETTINGS_ZH)) {
-      const english = SETTINGS_EN[key as keyof typeof SETTINGS_EN];
-      assert.ok(text.trim() && english.trim(), key);
-      assert.deepEqual(params(text), params(english), key);
-    }
-  });
+  for (const [locale, words] of Object.entries({ 'zh-CN': SETTINGS_ZH, 'pt-BR': SETTINGS_PT_BR })) {
+    it(`has every settings word in ${locale} with the same placeholders as English`, () => {
+      assert.deepEqual(Object.keys(words).sort(), Object.keys(SETTINGS_EN).sort());
+      for (const [key, text] of Object.entries(words)) {
+        const english = SETTINGS_EN[key as keyof typeof SETTINGS_EN];
+        assert.ok(text.trim() && english.trim(), key);
+        assert.deepEqual(params(text), params(english), key);
+      }
+    });
+  }
 
   it("are the page's words as they are, none of them taken by a word of the page's own", () => {
     for (const [key, text] of Object.entries(SETTINGS_ZH)) assert.equal((zh as Record<string, string>)[key], text, key);
     for (const [key, text] of Object.entries(SETTINGS_EN)) assert.equal((en as Record<string, string>)[key], text, key);
+    for (const [key, text] of Object.entries(SETTINGS_PT_BR)) assert.equal((ptBR as Record<string, string>)[key], text, key);
   });
 });
 

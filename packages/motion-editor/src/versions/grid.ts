@@ -1,5 +1,5 @@
 import type { StagePhase } from '../stores/film.ts';
-import { filmViewKey, sameFilmView, type FilmSize, type FilmView } from '@openartifactsai/motion-core';
+import { filmViewKey, sameFilmView, sizeRatioName, type FilmSize, type FilmView } from '@openartifactsai/motion-core';
 import type { StripModel } from './model.ts';
 
 /** A board's picture is this tall at 100%. */
@@ -7,8 +7,9 @@ export const GRID_FULL_HIGH = 540;
 export const GRID_NAME_HEIGHT = 32;
 export const GRID_RAIL_HEIGHT = 34;
 export const GRID_GAP = 32;
+export const GRID_CONTROLS = 56;
 export const GRID_MIN_ZOOM = 0.3;
-export const GRID_MAX_LIVE = 6;
+export const GRID_MAX_LIVE = 10;
 
 /** One board: a view (or a version still being made), its name and where it sits. */
 export interface GridBoard {
@@ -60,7 +61,7 @@ const boardWidth = (size: FilmSize | null, high: number): number => (size === nu
 export function fitGridHigh(boards: readonly GridBoard[], room: { width: number; height: number }): number {
   if (boards.length === 0) return GRID_FULL_HIGH;
   const rows = Math.max(...boards.map((board) => board.row)) + 1;
-  const byHeight = (room.height - GRID_GAP - rows * (GRID_NAME_HEIGHT + GRID_RAIL_HEIGHT) - (rows - 1) * GRID_GAP) / rows;
+  const byHeight = (room.height - GRID_GAP - GRID_CONTROLS - rows * (GRID_NAME_HEIGHT + GRID_RAIL_HEIGHT) - (rows - 1) * GRID_GAP) / rows;
   let byWidth = Number.POSITIVE_INFINITY;
   for (let row = 0; row < rows; row++) {
     const inRow = boards.filter((board) => board.row === row);
@@ -72,30 +73,26 @@ export function fitGridHigh(boards: readonly GridBoard[], room: { width: number;
 
 export const gridBoardWidth = boardWidth;
 
-/** The boards that play (the open one first, then the nearest), {@link GRID_MAX_LIVE} at most. */
-export function liveBoards(boards: readonly GridBoard[], view: FilmView): Set<string> {
+/** The boards that play, each with its turn to load (the open one first, then the nearest), {@link GRID_MAX_LIVE} at most. */
+export function liveBoards(boards: readonly GridBoard[], view: FilmView): Map<string, number> {
   const open = Math.max(
     0,
     boards.findIndex((board) => board.view !== null && sameFilmView(board.view, view)),
   );
-  return new Set(
+  return new Map(
     boards
       .map((board, index) => ({ board, index }))
       .filter(({ board }) => board.view !== null)
       .sort((a, b) => Number(b.index === open) - Number(a.index === open) || Math.abs(a.index - open) - Math.abs(b.index - open))
       .slice(0, GRID_MAX_LIVE)
-      .map(({ board }) => board.key),
+      .map(({ board }, rank): [string, number] => [board.key, rank]),
   );
 }
 
 export const clampZoom = (zoom: number, most: number): number => Math.min(most, Math.max(GRID_MIN_ZOOM, zoom));
 
 /** `9:16` from a size. */
-export function reducedRatio({ width, height }: FilmSize): string {
-  const gcd = (a: number, b: number): number => (b === 0 ? a : gcd(b, a % b));
-  const d = gcd(width, height) || 1;
-  return `${width / d}:${height / d}`;
-}
+export const reducedRatio = (size: FilmSize): string => sizeRatioName(size);
 
 /** How a wheel turn without Ctrl or Meta moves the grid: Shift turns it sideways. `null`: it doesn't move it. */
 export function wheelPan(event: { deltaX: number; deltaY: number; shiftKey: boolean }): { x: number; y: number } | null {

@@ -12,6 +12,7 @@ export interface ChartCodeSource {
   follow(chartId: string, listener: () => void): () => void;
   tookCaret(chartId: string): void;
   tookTooLong(chartId: string): void;
+  askAgainIfItDidNotCome(): void;
 }
 export interface ChartCodeStore extends ChartCodeSource, Required<StreamListener> {
   isAsked(chartId: string): boolean;
@@ -112,6 +113,14 @@ export function createChartCodeStore(host: ChartCodeHost): ChartCodeStore {
       forgiveNoAnswers();
       askIfStale(chartId, entry);
       return () => void entry.listeners.delete(listener);
+    },
+    askAgainIfItDidNotCome() {
+      forgiveNoAnswers();
+      for (let [e, n] of chartsById) {
+        if (n.code.kind !== 'none' || n.code.why !== 'notFetched') continue;
+        setCode(e, n, CHART_CODE_AWAITED);
+        askIfStale(e, n);
+      }
     },
     tookCaret(chartId) {
       caretChartId ??= chartId;

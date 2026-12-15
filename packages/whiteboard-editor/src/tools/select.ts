@@ -16,6 +16,7 @@
  * Moves write the board on every frame under one coalesced undo step.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   applyMoveDrag,
   carriedArrowEnds,
@@ -36,31 +37,38 @@ import {
   unionBounds,
   withoutLockedIds,
   withoutLockedIdsUnlessAll,
+  type ArrowElement,
   type BoardElement,
   type Box,
   type CarriedArrowEnds,
   type ElementId,
 } from '@openartifactsai/whiteboard-core';
 import type { Point, Rect } from '../lib/camera.ts';
-import { announce, duplicatedMessage, movedMessage, selectionCountMessage } from '../services/announce.ts';
+import { LOCKED_MESSAGE, announce, duplicatedMessage, movedMessage, refuse, selectionCountMessage } from '../services/announce.ts';
 import { boardElements, canEditBoard, duplicateIds, editContent, selectedIds } from '../services/actions.ts';
-import { cancelPendingLinkOpen, clickBoardLink, openLink } from '../services/link-card.ts';
+import { boardLinkNode, cancelPendingLinkOpen, clickBoardLink, openLink } from '../services/link-card.ts';
 import { enterLayerAt, pressWhilePicked } from '../services/drawing-layers.ts';
+import { layerDragGesture } from '../services/layer-place.ts';
+import { enterScreenPartAt, pressWhilePartPicked } from '../services/screen-parts.ts';
 import { useAsk } from '../state/ask.ts';
 import { currentMeasures } from '../state/measures.ts';
 import { useSelection } from '../state/selection.ts';
 import { useTool } from '../state/tool.ts';
 import { useInteraction } from '../selection/store.ts';
-import { setLiftedElements } from '../elements/view-state.ts';
+import { setLiftedElements, setRisingElements } from '../elements/view-state.ts';
+import { cropAvailable, MISSING_CROP_IMAGE } from '../selection/crop-guard.ts';
 import { videoClickedRecently } from '../elements/video-playback.ts';
+import { inOrder, notesThatRise, withNotesRisen, type RisingNotes } from '../lib/rising-notes.ts';
+import { ARROW_LIFT_DISTANCE_PX, arrowLiftOnPress, liftedArrowAt, type LiftDrag } from './arrow-lift.ts';
+import { scrollAtEdges } from './edge-scroll.ts';
 import { gestureKey, pastThreshold, type Gesture, type PointerSample } from './gesture.ts';
 import { panGesture } from './hand.ts';
-import { containerAtPoint, hitContext, hitElementAt, pressTargetAt, type HitContext } from './hit.ts';
+import { containerAtPoint, hitContext, hitElementAt, pressTargetAt, secondPressPick, type HitContext } from './hit.ts';
 import { LASSO, isGathering, lassoPick, setGathering } from './lasso.ts';
 import { PEN_DOUBLE_TAP, isTouchScreenPen, pressKind } from './pen-input.ts';
 import { penPressWhileTyping } from './pen-text.ts';
-import { DOUBLE_TAP, MARQUEE_START_SLOP_PX, createTextAt, placeElement } from './place.ts';
-import { guideLines, snapCandidatesNear, snapDistanceFor, stillBoxes, type SnapBox } from './snap.ts';
+import { DOUBLE_TAP, MARQUEE_START_SLOP_PX, boardSnaps, createTextAt, placeElement } from './place.ts';
+import { gridSnapNear, guideLines, snapCandidatesNear, snapDistanceFor, stillBoxes, type SnapBox } from './snap.ts';
 import { TOUCH_LONG_PRESS_MS, isQuickTap, movedPastTouchSlop, reduceTouchPress, type TouchPress } from './touch.ts';
 
 /* ------------------------------------------------------------------------ */
@@ -120,10 +128,29 @@ let touchClearedAt = Number.NEGATIVE_INFINITY;
 /** How long after a finger clears the selection a double tap makes no text, ms. */
 const NO_TEXT_AFTER_TOUCH_CLEAR_MS = 700;
 
+/**
+ * A press on an arrow's middle handle let go without dragging: a tap like one on the arrow itself. A second one in
+ * time, with no modifier key held, starts typing the arrow's label.
+ */
+export function tapArrowHandle(sample: PointerSample, arrowId: ElementId): void {
+  const event = sample.event;
+  const bare = !event.shiftKey && !event.altKey && !event.metaKey && !event.ctrlKey;
+  if (bare && isSecondTap(sample, arrowId)) {
+    lastTap = null;
+    useSelection.getState().edit({ kind: 'arrow-label', id: arrowId });
+    return;
+  }
+  if (bare) rememberTap(sample, arrowId);
+  else lastTap = null;
+}
+
 /** Forgets the last tap (another tool ran in between). */
 export function forgetTap(): void {
   lastTap = null;
 }
+
+/** Items a double tap types into (a locked one says so instead). */
+const TYPED_INTO: ReadonlySet<BoardElement['type']> = new Set(['note', 'shape', 'text', 'container', 'html', 'arrow', 'table']);
 
 /**
  * What a double tap on an element does: enter its group, start typing into
@@ -131,7 +158,7 @@ export function forgetTap(): void {
  * A drawing with layers picks the layer at `at` instead of cropping.
  * Returns `true` when it did something.
  */
-export function openElement(element: BoardElement, node: Element | null, at?: { point: Point; pointerType: string }): boolean {
+export function openElement(element: BoardElement, node: Element | null, at?: { point: Point; pointerType: string; client?: { x: number; y: number } }): boolean {
   const elements = boardElements();
   const selection = selectedIds();
   if (outermostGroupOf(elements, element.id) !== undefined) {
@@ -146,14 +173,19 @@ export function openElement(element: BoardElement, node: Element | null, at?: { 
     if (typeof window !== 'undefined') openLink(element.href);
     return true;
   }
-  if (!canEditBoard() || isElementLocked(element)) return false;
+  if (!canEditBoard()) return false;
+  if (isElementLocked(element)) {
+    if (!TYPED_INTO.has(element.type)) return false;
+    refuse(LOCKED_MESSAGE);
+    return true;
+  }
   switch (element.type) {
     case 'note':
     case 'shape':
     case 'text':
     case 'container':
     case 'html':
-      useSelection.getState().edit({ kind: 'element', id: element.id });
+      useSelection.getState().edit({ kind: 'element', id: element.id, ...(at?.pointerType === 'mouse' && at.client !== undefined ? { caretAt: at.client } : {}) });
       return true;
     case 'arrow':
       useSelection.getState().edit({ kind: 'arrow-label', id: element.id });
@@ -168,8 +200,14 @@ export function openElement(element: BoardElement, node: Element | null, at?: { 
     }
     case 'image':
       if (at !== undefined && enterLayerAt(element, at.point, at.pointerType)) return true;
-      // A double click on a video that just started or paused it does not crop it.
+      if (at !== undefined && enterScreenPartAt(element, at.point, at.pointerType)) return true;
+      // A double click on a video that just started or paused it does not crop it; a screen sketch has no crop.
       if (element.video !== undefined && videoClickedRecently()) return false;
+      if (element.sketch !== undefined) return false;
+      if (!cropAvailable(element.id)) {
+        refuse(MISSING_CROP_IMAGE);
+        return false;
+      }
       useSelection.getState().select([element.id]);
       useSelection.getState().setCropping(element.id);
       return true;
@@ -225,6 +263,7 @@ function marqueeGesture(sample: PointerSample, base: ReadonlySet<ElementId>, tog
     move(next) {
       if (!armed && Math.hypot(next.screen.x - startScreen.x, next.screen.y - startScreen.y) < MARQUEE_START_SLOP_PX) return;
       armed = true;
+      scrollAtEdges();
       rect = rectBetween(start, next.board);
       useSelection.getState().setMarquee(rect);
       const picked = marqueePick(hitContext(), rect, base, toggle, editable);
@@ -353,10 +392,16 @@ export interface MoveState {
   freeEnds: CarriedArrowEnds;
   /** Boxes of the moving items at the start (riders and arrows left out), for snapping. */
   startBoxes: Box[];
+  /** The same without drawings and stickers: what snaps to the grid while the board snaps for everyone. */
+  gridBoxes: Box[];
+  /** True when a note is among the moving items (it lines up with the grid, not with guides). */
+  movesNote: boolean;
   /** Boxes of the items staying put. */
   still: SnapBox[];
   /** How many top-level items were copied (an ⌥-drag), for the announcement. */
   copies: number;
+  /** Notes that rise over what they are dragged onto, with the board's order at the start to put back on cancel (not for an ⌥-drag). */
+  rising?: { notes: RisingNotes; order: readonly ElementId[] };
 }
 
 /**
@@ -378,7 +423,7 @@ export function startMove(hit: ElementId, start: Point, options: { additive: boo
   let copyIds: Set<ElementId> | undefined;
   let copies = 0;
   if (options.duplicate) {
-    const made = duplicateIds(ids, 0, 'Duplicate', key);
+    const made = duplicateIds(ids, 0, uiText('Duplicate'), key);
     if (made === undefined) return undefined;
     copyIds = new Set(made);
     elements = boardElements();
@@ -389,26 +434,33 @@ export function startMove(hit: ElementId, start: Point, options: { additive: boo
   const moving = collectMovingSet(elements, ids, measures, copyIds ? { among: (id) => copyIds.has(id) } : {});
   const origins = new Map<ElementId, Point>();
   const startBoxes: Box[] = [];
+  const gridBoxes: Box[] = [];
   for (const element of elements) {
     if (!moving.ids.has(element.id) || element.type === 'arrow') continue;
     origins.set(element.id, { x: element.x, y: element.y });
     if (moving.riders.has(element.id)) continue;
     const box = elementBounds(element, measures);
-    if (box) startBoxes.push(box);
+    if (!box) continue;
+    startBoxes.push(box);
+    if (element.type !== 'stroke' && element.type !== 'sticker') gridBoxes.push(box);
   }
   const freeEnds = carriedArrowEnds(copyIds ? elements.filter((element) => copyIds.has(element.id)) : elements, moving.ids, moving.frames);
   if (origins.size === 0 && freeEnds.size === 0) return undefined;
   for (const id of freeEnds.keys()) moving.ids.add(id);
+  const notes = copyIds === undefined ? notesThatRise(elements, ids, moving.ids, measures) : undefined;
   return {
+    ...(notes !== undefined && notes.size > 0 ? { rising: { notes, order: elements.map((element) => element.id) } } : {}),
     hit,
     key,
-    label: options.duplicate ? 'Duplicate' : 'Move',
+    label: options.duplicate ? uiText('Duplicate') : uiText('Move'),
     start,
     ids: moving.ids,
     riders: moving.riders,
     origins,
     freeEnds,
     startBoxes,
+    gridBoxes,
+    movesNote: elements.some((element) => element.type === 'note' && moving.ids.has(element.id)),
     still: stillBoxes(elements, moving.ids, measures),
     copies,
   };
@@ -425,20 +477,26 @@ export function stepMove(move: MoveState, point: Point, free: boolean, straight 
   let dx = axis === 'x' ? 0 : point.x - move.start.x;
   let dy = axis === 'y' ? 0 : point.y - move.start.y;
   const context = hitContext();
-  const union = unionBounds(move.startBoxes.map((box) => ({ ...box, x: box.x + dx, y: box.y + dy })));
+  const shifted = (boxes: readonly Box[]): Box | undefined => unionBounds(boxes.map((box) => ({ ...box, x: box.x + dx, y: box.y + dy })));
+  // While the board snaps for everyone, drawings and stickers ride along and the rest lines up with the grid.
+  const gridded = boardSnaps() ? shifted(move.gridBoxes) : undefined;
+  const union = gridded ?? shifted(move.startBoxes);
   let snappedGuides = false;
   if (union && !free) {
-    const candidates = snapCandidatesNear(move.still, union, context.view, context.zoom);
-    const snap = snapRectToGuidesStraight(union, candidates, snapDistanceFor(union, context.zoom), axis);
+    const lined = gridded !== undefined && move.movesNote ? { dx: 0, dy: 0, guides: [] } : snapRectToGuidesStraight(union, snapCandidatesNear(move.still, union, context.view, context.zoom), snapDistanceFor(union, context.zoom), axis);
+    const held = [...(axis !== undefined ? [axis] : []), ...lined.guides.map((guide) => guide.axis)];
+    const grid = gridded !== undefined ? gridSnapNear(move.still, { ...union, x: union.x + lined.dx, y: union.y + lined.dy }, context.view, context.zoom, held) : undefined;
+    const snap = { dx: lined.dx + (grid?.dx ?? 0), dy: lined.dy + (grid?.dy ?? 0), guides: [...lined.guides, ...(grid?.guides ?? [])] };
     dx += snap.dx;
     dy += snap.dy;
-    snappedGuides = snap.guides.length > 0;
+    snappedGuides = grid !== undefined || snap.guides.length > 0;
     useInteraction.getState().setGuides(guideLines(snap.guides, move.still, { ...union, x: union.x + snap.dx, y: union.y + snap.dy }, context.view, context.zoom));
   } else useInteraction.getState().setGuides([]);
   const lone = move.ids.size - move.riders.size === 1 ? move.hit : undefined;
   editContent(
     (content) => {
-      const moved = applyMoveDrag(content, { dx, dy, origins: move.origins, freeEnds: move.freeEnds });
+      const dragged = applyMoveDrag(content, { dx, dy, origins: move.origins, freeEnds: move.freeEnds });
+      const moved = move.rising === undefined ? dragged : withNotesRisen(dragged, move.rising.notes, move.ids, context.measures);
       if (!snappedGuides || lone === undefined) return moved;
       return {
         ...moved,
@@ -470,13 +528,17 @@ function moveGesture(move: MoveState): Gesture {
     window.removeEventListener('keydown', onShift, true);
     window.removeEventListener('keyup', onShift, true);
     useInteraction.getState().reset();
+    setRisingElements([]);
   };
   window.addEventListener('keydown', onShift, true);
   window.addEventListener('keyup', onShift, true);
   useInteraction.getState().setTransform('move');
+  // A dragged note and what goes up with it are drawn over the rest while the drag lasts.
+  if (move.rising !== undefined) setRisingElements(move.rising.notes.keys());
   return {
     cursor: 'grabbing',
     move(next) {
+      scrollAtEdges();
       last = { board: next.board, free: hasModifier(next.event), straight: next.event.shiftKey };
       step();
     },
@@ -487,7 +549,49 @@ function moveGesture(move: MoveState): Gesture {
     },
     cancel() {
       stop();
-      editContent((content) => applyMoveDrag(content, { dx: 0, dy: 0, origins: move.origins, freeEnds: move.freeEnds }), { label: move.label, coalesce: move.key });
+      editContent(
+        (content) => {
+          const back = applyMoveDrag(content, { dx: 0, dy: 0, origins: move.origins, freeEnds: move.freeEnds });
+          return move.rising === undefined ? back : inOrder(back, move.rising.order);
+        },
+        { label: move.label, coalesce: move.key },
+      );
+    },
+  };
+}
+
+/** The drag a pointer sample makes on an arrow pressed at `press`. */
+function liftDrag(press: PointerSample, next: PointerSample): LiftDrag {
+  return { from: press.board, to: next.board, free: hasModifier(next.event), straight: next.event.shiftKey, pointerType: next.event.pointerType };
+}
+
+/**
+ * Moves an arrow lifted off its items (see `tools/arrow-lift.ts`) as one
+ * undo step; dropped back on its items it stays as it was. Undoes on
+ * cancel.
+ */
+function liftedArrowGesture(arrow: ArrowElement, lifted: ArrowElement, press: PointerSample): Gesture {
+  const key = gestureKey('move', arrow.id);
+  const put = (next: ArrowElement): void => {
+    editContent((content) => ({ ...content, elements: content.elements.map((element) => (element.id === arrow.id ? next : element)) }), { label: uiText('Move'), coalesce: key });
+  };
+  let moved = false;
+  useInteraction.getState().setTransform('move');
+  return {
+    cursor: 'grabbing',
+    move(next) {
+      scrollAtEdges();
+      const placed = liftedArrowAt(arrow, lifted, liftDrag(press, next), hitContext());
+      moved = placed !== undefined;
+      put(placed ?? arrow);
+    },
+    up(end) {
+      useInteraction.getState().reset();
+      if (moved) announce(movedMessage(end.board.x - press.board.x, end.board.y - press.board.y));
+    },
+    cancel() {
+      useInteraction.getState().reset();
+      put(arrow);
     },
   };
 }
@@ -515,16 +619,21 @@ export function selectPress(sample: PointerSample): Gesture | null {
   }
   const hit = pressTargetAt(context, sample.board, pressKind(event), editable && !event.shiftKey && !mod);
   if (editing && editing.id !== hit?.id) stopTyping();
-  if (useSelection.getState().layer !== null && event.button === 0 && !event.shiftKey && !mod && !event.altKey && pressWhilePicked(hit, sample.board, event.pointerType)) {
-    lastTap = null;
-    return SWALLOW;
+  if (useSelection.getState().layer !== null && event.button === 0 && !event.shiftKey && !mod && !event.altKey) {
+    const onLayer = pressWhilePicked(hit, sample.board, event.pointerType);
+    if (onLayer !== false || pressWhilePartPicked(hit, sample.board, event.pointerType)) {
+      lastTap = null;
+      return onLayer === false ? SWALLOW : layerDragGesture(sample, onLayer, editable);
+    }
   }
 
-  if (isSecondTap(sample, hit?.id ?? null)) {
+  // A double press on a highlight opens what it is drawn on.
+  const opened = hit?.type === 'stroke' && hit.brush === 'highlighter' ? (hitElementAt(context, sample.board, pressKind(event), 'through') ?? hit) : hit;
+  if (isSecondTap(sample, opened?.id ?? null)) {
     lastTap = null;
     cancelPendingLinkOpen();
-    if (hit) openElement(hit, sample.node, { point: sample.board, pointerType: event.pointerType });
-    else if (editable && event.timeStamp - touchClearedAt > NO_TEXT_AFTER_TOUCH_CLEAR_MS) placeElement(createTextAt(sample.board), { label: 'Add text', keepTool: true });
+    if (opened) openElement(opened, sample.node, { point: sample.board, pointerType: event.pointerType, client: { x: event.clientX, y: event.clientY } });
+    else if (editable && event.timeStamp - touchClearedAt > NO_TEXT_AFTER_TOUCH_CLEAR_MS) placeElement(createTextAt(sample.board), { label: uiText('Add text'), keepTool: true });
     return SWALLOW;
   }
   if (event.pointerType === 'mouse') setGathering(false);
@@ -550,7 +659,10 @@ export function selectPress(sample: PointerSample): Gesture | null {
         togglePicked(expandSelectionToGroups(boardElements(), new Set([pressed.id]), new Set()), selectedIds());
         rememberTap(end, pressed.id);
         return;
-      } else useSelection.getState().select([...expandSelectionToGroups(boardElements(), new Set([pressed.id]), useSelection.getState().ids)]);
+      } else {
+        const picked = event.altKey ? pressed : secondPressPick(context, pressed, sample.board, event.pointerType);
+        useSelection.getState().select([...expandSelectionToGroups(boardElements(), new Set([picked.id]), useSelection.getState().ids)]);
+      }
       rememberTap(end, pressed?.id ?? null);
       if (pressed !== null && isQuickTap(sample.screen, sample.event.timeStamp, end.screen, end.event.timeStamp) && clickStartsTyping(pressed)) {
         useSelection.getState().edit({ kind: 'element', id: pressed.id });
@@ -594,9 +706,8 @@ export function selectPress(sample: PointerSample): Gesture | null {
       },
       up(end) {
         if (dragging) return marquee.up?.(end);
-        const picked = expandSelectionToGroups(elements, new Set([hit.id]), selection);
-        if (event.shiftKey) togglePicked(picked, selection);
-        else useSelection.getState().select([...picked]);
+        if (event.shiftKey) shiftToggle(elements, hit.id, selection);
+        else useSelection.getState().select([...expandSelectionToGroups(elements, new Set([hit.id]), selection)]);
         rememberTap(end, hit.id);
         clickBoardLink(sample, end);
       },
@@ -606,10 +717,18 @@ export function selectPress(sample: PointerSample): Gesture | null {
     };
   }
 
+  // A press on the line of an arrow selected alone may move it whole, letting go of its items.
+  const lifted = !event.altKey && !isGathering() && event.pointerType !== 'touch' ? arrowLiftOnPress(hit, selection, sample.board, context) : undefined;
   let move: Gesture | null = null;
   return {
     move(next) {
       if (move) return move.move?.(next);
+      if (lifted !== undefined && hit.type === 'arrow') {
+        if (Math.hypot(next.screen.x - sample.screen.x, next.screen.y - sample.screen.y) < ARROW_LIFT_DISTANCE_PX) return;
+        move = liftedArrowGesture(hit, lifted, sample);
+        move.move?.(next);
+        return;
+      }
       if (!pastThreshold(sample.screen, next.screen, next.event)) return;
       const state = startMove(hit.id, sample.board, { additive: event.shiftKey && !event.altKey, duplicate: event.altKey });
       if (!state) {
@@ -621,7 +740,11 @@ export function selectPress(sample: PointerSample): Gesture | null {
     },
     up(end) {
       if (move) return move.up?.(end);
-      if (event.shiftKey || (isGathering() && isTouchScreenPen(event))) togglePicked(expandSelectionToGroups(elements, new Set([hit.id]), event.shiftKey ? selection : new Set()), selection);
+      const highlight =
+        fresh || event.altKey || editing?.id === hit.id || boardLinkNode(sample.node) !== null ? hit : secondPressPick(context, hit, sample.board, event.pointerType);
+      if (event.shiftKey) shiftToggle(elements, hit.id, selection);
+      else if (isGathering() && isTouchScreenPen(event)) togglePicked(expandSelectionToGroups(elements, new Set([hit.id]), new Set()), selection);
+      else if (highlight !== hit) useSelection.getState().select([highlight.id]);
       else {
         useSelection.getState().select([...expandSelectionToGroups(elements, new Set([hit.id]), useSelection.getState().ids)]);
         if (clickStartsTyping(hit)) useSelection.getState().edit({ kind: 'element', id: hit.id });
@@ -629,6 +752,7 @@ export function selectPress(sample: PointerSample): Gesture | null {
         else if (
           hit.type === 'container' &&
           hit.text.trim() === '' &&
+          !isElementLocked(hit) &&
           useSelection.getState().ids.length === 1 &&
           containerAtPoint([hit], sample.board, hitSlop(event.pointerType, context.zoom), context.measures, context.zoom, true)
         )
@@ -732,4 +856,21 @@ function touchGesture(sample: PointerSample, hit: BoardElement | null, movable: 
 function togglePicked(picked: ReadonlySet<ElementId>, selection: ReadonlySet<ElementId>): void {
   const has = [...picked].every((id) => selection.has(id));
   useSelection.getState().select(has ? [...selection].filter((id) => !picked.has(id)) : [...selection, ...picked]);
+}
+
+/**
+ * The selection a Shift click last made by taking in a whole group (`made`, the store's own array) and the selection
+ * it started from: the next Shift click picks against the earlier one, so a second click on a member can take back
+ * what the first click added.
+ */
+let shiftGrew: { made: readonly ElementId[]; from: ReadonlySet<ElementId> } | null = null;
+
+/** A Shift click on `id`: adds or removes it (with its group, as seen from the selection before the last such click). */
+function shiftToggle(elements: readonly BoardElement[], id: ElementId, selection: ReadonlySet<ElementId>): void {
+  const store = useSelection.getState();
+  const from = shiftGrew !== null && shiftGrew.made === store.ids ? shiftGrew.from : selection;
+  togglePicked(expandSelectionToGroups(elements, new Set([id]), from), selection);
+  const now = useSelection.getState().ids;
+  const fromWhole = expandSelectionToGroups(elements, from);
+  shiftGrew = fromWhole.size > from.size && now.some((each) => fromWhole.has(each)) ? { made: now, from } : null;
 }

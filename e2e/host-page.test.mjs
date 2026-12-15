@@ -177,7 +177,7 @@ describe('a page artifact on the site in Chrome', { skip: skip() }, () => {
       type_url: 'open-artifacts://type/page',
       title: 'Team poll',
       open: 'never',
-      capabilities: { db: { rules: [{ path: 'votes', write: 'view' }] }, comments: true, user: true, artifact: true },
+      capabilities: { db: { rules: [{ path: 'votes', write: 'view' }] }, comments: true, user: true, artifact: true, downloads: true },
     });
     const id = /art_[0-9a-z]+/.exec(made.url)?.[0];
     const root = made.root;
@@ -251,6 +251,20 @@ describe('a page artifact on the site in Chrome', { skip: skip() }, () => {
     assert.equal(await inPage(join, 'pageTest.comments()'), false, 'no comments for a viewer');
     assert.ok(await until(() => /soup/.test(local('db/votes/vic.json') ?? ''), 30000), 'the viewer\'s vote did not come home');
 
+    // The same page and SDK object must respect a change to export access without reloading.
+    const folder = tmpDir('viewer-downloads');
+    await guest.downloadsTo(folder);
+    await inPage(join, "window.openArtifacts.use('downloads').then(d => { window.downloads = d; return !!d; })");
+    const save = () => inPage(join, "window.downloads.save({ filename: 'poll.txt', data: 'Lunch' }).then(r => r.status, e => e.code)");
+    await share({ settings: { viewersCanExport: false } });
+    assert.equal(await save(), 'not_writer');
+    await share({ settings: { viewersCanExport: true } });
+    assert.equal(await save(), 'saved');
+    assert.ok(await until(() => fs.existsSync(path.join(folder, 'poll.txt')), 10000), 'no download');
+    await share({ settings: { viewersCanExport: false } });
+    assert.equal(await save(), 'not_writer');
+    assert.deepEqual(fs.readdirSync(folder), ['poll.txt']);
+
     // 9. The owner makes them a commenter, then an editor; each time their page opens again with the new level.
     const guestId = async () => (await share({})).guests?.find(g => g.name === 'Vic')?.id;
     const gid = await guestId();
@@ -270,6 +284,20 @@ describe('a page artifact on the site in Chrome', { skip: skip() }, () => {
     assert.equal(await inPage(asEditor, "pageTest.ask('Dinner?')"), 'ok', 'an editor changes the question');
     assert.ok(await until(async () => (await inPage(page, "document.getElementById('question').textContent")) === 'Dinner?', 20000), 'the owner does not see the editor\'s change');
     assert.ok(await until(() => /Dinner\?/.test(local('db/config/main.json') ?? ''), 30000), 'the editor\'s change did not come home');
+
+    // Keep the composer open while the owner changes the setting. The SDK and the checkbox must agree.
+    await clickOn(asEditor, `document.querySelector('button[aria-label="More comment options"]')`);
+    await clickOn(asEditor, "[...document.querySelectorAll('[role=menuitem]')].find(e => e.textContent.includes('Show all comments'))");
+    const panel = "document.querySelector('[data-comments-panel-layer]')?.shadowRoot";
+    const add = `${panel}?.querySelector('[data-comments-compose]')`;
+    assert.ok(await asEditor.waitFor(add, 15000), 'no Add comment');
+    await asEditor.evaluateAll(`${add}?.click()`);
+    const composer = `${panel}?.querySelector('[data-comments-composer]')`;
+    for (const enabled of [false, true, false]) {
+      await share({ settings: { editorsCanAskAgent: enabled } });
+      assert.equal(await inPage(asEditor, "window.openArtifacts.use('comments').then(c => c.canSendToAgent())"), enabled ? 'available' : 'off');
+      assert.ok(await asEditor.waitFor(`${composer} && !!${composer}.querySelector('[role=checkbox]') === ${enabled}`, 15000), 'stale send checkbox');
+    }
 
     // 10. Access gone: the guest's page host reads nothing.
     await share({ guests: { [gid]: null } });

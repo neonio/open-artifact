@@ -5,9 +5,11 @@
  * a Shell the same exports run from the page's own controls through {@link downloadDashboardExport}.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { DEFAULT_DASHBOARD_TITLE, type Dataset } from '@openartifactsai/data-core';
-import { assertMayExport, saveFile, type SavedFile } from '@openartifactsai/editor-kit';
+import { assertMayExport, downloadCancelled, saveRefusal, type SavedFile } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
+import { announceDownload, deliverFile } from './delivery.ts';
 import { maybeDataEngine, type DataEngine } from '../data/engine.ts';
 import { partitionUsedDatasets } from '../data/status.ts';
 import { pageExportSnapshot, usePageRuntime, type PageHandle } from '../page/runtime.ts';
@@ -29,8 +31,8 @@ import { buildDashboardPdf } from './pdf.ts';
 import { installDashboardPrint, hasPagePrintLayout, printDashboard } from './print.ts';
 import { buildStaticHtmlCopy, canCopyStaticPage } from './static-html.ts';
 
-const NOT_SETTLED_REASON = 'Available once the page has finished loading.';
-const NO_PAGE_REASON = 'The dashboard has no page yet.';
+const NOT_SETTLED_REASON = uiText('Available once the page has finished loading.');
+const NO_PAGE_REASON = uiText('The dashboard has no page yet.');
 /** How long an export waits for a pending redraw before copying the page as it is. */
 const REDRAW_WAIT_MS = 1000;
 
@@ -88,7 +90,7 @@ export async function produceDashboardFile(format: DashboardFileFormat): Promise
   const engine = maybeDataEngine();
   await waitForRedraw(usePageRuntime.getState().page);
   const page = pageExportSnapshot();
-  if (engine === null || page === null) throw new Error('The dashboard isn’t showing yet.');
+  if (engine === null || page === null) throw new Error(uiText('The dashboard isn\u2019t showing yet.'));
   const context = exportContext(engine);
   if (format === 'pdf') return { filename: exportFilename(context.title, 'pdf'), data: await buildDashboardPdf({ root: page.root, title: context.title }) };
   const at = Date.now();
@@ -101,8 +103,8 @@ export async function produceDashboardFile(format: DashboardFileFormat): Promise
   };
 }
 
-/** What an export did: printed, or saved a file (through the host or as a browser download). */
-export type DashboardExportOutcome = { format: 'print'; printed: true } | { format: DashboardFileFormat; filename: string; saved: SavedFile };
+/** A null destination means the person declined or was offered another way to save the file. */
+export type DashboardExportOutcome = { format: 'print'; printed: true } | { format: DashboardFileFormat; filename: string; saved: SavedFile | null };
 
 let busy = false;
 
@@ -116,18 +118,11 @@ export async function exportDashboard(format: DashboardExportFormat): Promise<Da
     return { format, printed: true };
   }
   // Drawing the PDF's pages takes a while: a viewer the owner refuses hears so before it starts, not after.
-  if (format === 'pdf') await assertMayExport(maybeSession()?.downloads);
+  await assertMayExport(maybeSession()?.downloads);
   const file = await produceDashboardFile(format);
-  const saved = await saveFile(maybeSession()?.downloads, file.filename, file.data);
+  const saved = await deliverFile(file.filename, file.data);
   return { format, filename: file.filename, saved };
 }
-
-const isDeclined = (error: unknown): boolean =>
-  (error instanceof DOMException && error.name === 'AbortError') ||
-  (typeof error === 'object' && error !== null && 'code' in error && (error as { code: unknown }).code === 'declined');
-
-/** The host said no (a viewer, while the owner does not let viewers export): its words are the whole message. */
-const isRefused = (error: unknown): boolean => typeof error === 'object' && error !== null && 'code' in error && (error as { code: unknown }).code === 'not_writer';
 
 const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -142,11 +137,10 @@ export async function downloadDashboardExport(format: DashboardExportFormat): Pr
   busy = true;
   try {
     const outcome = await exportDashboard(format);
-    if (outcome.format !== 'print')
-      toast.add({ title: outcome.saved.to === 'host' ? `Saved ${outcome.filename}` : `Downloaded ${outcome.filename}` });
+    if (outcome.format !== 'print' && outcome.saved) announceDownload(outcome.filename, outcome.saved);
   } catch (error) {
-    if (isRefused(error)) toast.add({ title: errorText(error), type: 'error' });
-    else if (!isDeclined(error)) toast.add({ title: 'Export failed. Try again.', description: errorText(error), type: 'error' });
+    if (saveRefusal(error) === 'withheld') toast.add({ title: errorText(error), type: 'error' });
+    else if (!downloadCancelled(error)) toast.add({ title: uiText('Export failed. Try again.'), description: errorText(error), type: 'error' });
   } finally {
     busy = false;
   }
@@ -168,13 +162,15 @@ async function runShellExport(request: string, format: string, variant: string |
   // The Shell closes its panel on the click and says nothing more unless the export fails. Drawing the PDF's pages
   // takes seconds, so the page says it is at work; and a file the host saved shows no download in the browser, so
   // the page says where it went.
-  const progress = format === 'pdf' ? toast.add({ title: 'Exporting PDF…', timeout: 0 }) : undefined;
+  const progress = format === 'pdf' ? toast.add({ title: uiText('Exporting PDF\u2026'), timeout: 0 }) : undefined;
   try {
     const outcome = await exportDashboard(format);
+    if (outcome.format !== 'print' && !outcome.saved) return shell.exportState(request, 'declined');
     shell.exportState(request, 'done');
-    if (outcome.format !== 'print' && outcome.saved.to === 'host') toast.add({ title: `Exported ${outcome.filename}`, description: outcome.saved.savedTo });
+    if (outcome.format !== 'print' && outcome.saved?.to === 'host') toast.add({ title: uiFormat`Exported ${outcome.filename}`, description: outcome.saved.savedTo });
   } catch (error) {
-    if (isDeclined(error)) shell.exportState(request, 'declined');
+    if (downloadCancelled(error)) shell.exportState(request, 'declined');
+    else if (saveRefusal(error) === 'withheld') shell.exportState(request, 'declined', errorText(error));
     else shell.exportState(request, 'failed', errorText(error));
   } finally {
     if (progress !== undefined) toast.close(progress);
@@ -220,9 +216,9 @@ export function startDashboardExports(): () => void {
     if (!files || files.length === 0 || hasPagePrintLayout(files)) return;
     hintedPrintLayout = true;
     toast.add({
-      title: 'Some parts might not print.',
+      title: uiText('Some parts might not print.'),
       actionProps: {
-        children: 'Add a print layout',
+        children: uiText('Add a print layout'),
         onClick: () => {
           void sendPageRequest({
             title: 'Add a print layout',

@@ -1,12 +1,12 @@
 /**
- * The page's words, in two languages (`zh`, `en`), the settings view's among them (settings/words.ts, also exported on
- * their own for a host that keeps its own dictionary) and a folder's sharing (folder-words.ts). The host's locale service picks one ({@link translator});
- * without one (tests, an app without the service) {@link fallbackTranslate} uses English.
+ * The page's words include the settings view and folder sharing. The host picks a language
+ * with {@link translator}. Without a host lookup, {@link fallbackTranslate} uses English.
  */
 import { FOLDER_SHARE_EN, FOLDER_SHARE_ZH } from './folder-words.ts';
-import { SETTINGS_EN, SETTINGS_ZH } from './settings/words.ts';
+import ptBRWords from './locales/pt-BR.json' with { type: 'json' };
+import { SETTINGS_EN, SETTINGS_PT_BR, SETTINGS_ZH } from './settings/words.ts';
 
-export { SETTINGS_EN, SETTINGS_ZH, type SettingsKey } from './settings/words.ts';
+export { SETTINGS_EN, SETTINGS_PT_BR, SETTINGS_ZH, type SettingsKey } from './settings/words.ts';
 
 /** Chinese. The keys of every dictionary. */
 export const zh = {
@@ -61,6 +61,7 @@ export const zh = {
   'card.opening': '正在打开…',
   'card.shared': '已在局域网共享',
   'card.webShared': '已分享到网上',
+  'card.shareUnknown': '共享状态待确认',
   'card.sharedOn': '已分享到：{sites}',
   'sharing.on': '在 {site} 上',
   'site.local': '这个网络',
@@ -75,6 +76,7 @@ export const zh = {
   'action.delete': '删除',
   'rename.title': '重命名作品',
   'rename.save': '保存',
+  'rename.locked': '文档已锁定，请先解锁再重命名。',
   'dialog.cancel': '取消',
   'dialog.close': '关闭',
   'changelog.title': '更新日志',
@@ -92,7 +94,7 @@ export const zh = {
   'changelog.section.fixed': '修复',
   'changelog.section.removed': '移除',
   'delete.title': '删除“{title}”？',
-  'delete.moves': '这会移除这个作品，它的文件夹移到 Open Artifacts 的回收站，可以在提示里撤销。',
+  'delete.moves': '作品会移到回收站，电脑上的文件仍在原处。你可以在提示里撤销。',
   'delete.confirm': '删除',
   'delete.webShared': '它已分享到网上，删除不会停止分享：{url} 仍然可以打开。要停止，先在它的分享面板里点“停止分享”，或者去 {manage}。',
   'toast.copied': '链接已复制到剪贴板。',
@@ -119,10 +121,16 @@ export const zh = {
   'importLink.invalid': '这不是分享到网上的作品链接，也不是 claude.ai 上的设计画布、幻灯片、设计系统或网页的链接。',
   'importLink.copy': '复制一份',
   'importLink.copying': '正在复制…',
-  'importLink.done': '已复制一份“{title}”',
+  'importLink.done': '已复制一份“{title}”。',
   'importLink.doneNotes': '已复制一份“{title}”，但有些内容没带过来：',
   'importLink.doneNotesToast': '已复制一份“{title}”。有些内容没带过来：{notes}',
   'importLink.open': '打开',
+  'importLink.uploaded': '已上传“{title}”。',
+  'importLink.atTop': '作品在作品库顶层。',
+  'importLink.inFolder': '作品在“{folder}”里。',
+  'importLink.noAccess': '你无法向这个文件夹添加作品。',
+  'importLink.needsConfirmation': '移入共享文件夹前需要你确认。',
+  'importLink.retryMove': '重试移动',
   'importLink.notFound': '这个链接上没有分享的作品：可能已经停止分享，或者链接有误。',
   'importLink.claudeNotFound': '这个 claude.ai 链接上没有公开分享的内容：可能作者只分享给了指定的人、已经删除，或者链接有误。',
   'importLink.unsupported': 'claude.ai 上只能复制设计画布、幻灯片、设计系统和网页，这个是别的类型的作品。Claude 文档、表格、白板和数据看板的内容留在 claude.ai 上，要换个办法带过来：文档从导出菜单把标签页导出为 Word 或 Markdown，再导入到这里的文档；表格导出为 CSV，再导入到这里的表格；白板下载为 PNG 图片，再拖到这里的白板上；数据看板可以让 Agent 在这里重新做一个。',
@@ -315,6 +323,7 @@ export const en: Record<Key, string> = {
   'card.opening': 'Opening…',
   'card.shared': 'Shared on the local network',
   'card.webShared': 'Shared on the web',
+  'card.shareUnknown': 'Sharing status unknown',
   'card.sharedOn': 'Shared on {sites}',
   'sharing.on': 'On {site}',
   'site.local': 'This network',
@@ -329,6 +338,7 @@ export const en: Record<Key, string> = {
   'action.delete': 'Delete',
   'rename.title': 'Rename artifact',
   'rename.save': 'Save',
+  'rename.locked': 'This document is locked. Unlock it before renaming it.',
   'dialog.cancel': 'Cancel',
   'dialog.close': 'Close',
   'changelog.title': 'Changelog',
@@ -346,7 +356,7 @@ export const en: Record<Key, string> = {
   'changelog.section.fixed': 'Fixed',
   'changelog.section.removed': 'Removed',
   'delete.title': 'Delete {title}?',
-  'delete.moves': "This removes the artifact and moves its folder to Open Artifacts' trash. You can undo it from the notice.",
+  'delete.moves': "The artifact goes to the trash. Its files stay where they are on disk. You can undo this from the notice.",
   'delete.confirm': 'Delete',
   'delete.webShared': 'It is shared to the web, and deleting it does not stop that: {url} keeps working. To stop it, use Stop sharing in its Share panel first, or go to {manage}.',
   'toast.copied': 'Link copied to clipboard.',
@@ -373,10 +383,16 @@ export const en: Record<Key, string> = {
   'importLink.invalid': 'This is not the link of an artifact shared to the web, or of a design canvas, slide deck, design system or page on claude.ai.',
   'importLink.copy': 'Make a copy',
   'importLink.copying': 'Copying…',
-  'importLink.done': 'Made a copy of “{title}”',
+  'importLink.done': 'Made a copy of “{title}”.',
   'importLink.doneNotes': 'Made a copy of “{title}”, but not everything came over:',
   'importLink.doneNotesToast': 'Made a copy of “{title}”. Not everything came over: {notes}',
   'importLink.open': 'Open',
+  'importLink.uploaded': 'Uploaded “{title}”.',
+  'importLink.atTop': 'It’s at the top level of your library.',
+  'importLink.inFolder': 'It’s in “{folder}”.',
+  'importLink.noAccess': 'You can’t add artifacts to this folder.',
+  'importLink.needsConfirmation': 'Confirm before moving it into a shared folder.',
+  'importLink.retryMove': 'Retry move',
   'importLink.notFound': 'Nothing is shared at this link: sharing stopped, or the link is wrong.',
   'importLink.claudeNotFound': 'Nothing is shared publicly at this claude.ai link: its owner shares it only with people they chose, it is gone, or the link is wrong.',
   'importLink.unsupported': "Only design canvases, slide decks, design systems and pages can be copied from claude.ai, and this is another kind of artifact. A Claude doc, sheet, whiteboard or dashboard keeps its content on claude.ai, so bring it over another way: export a doc's tabs as Word or Markdown from its Export menu and import them into a doc here; export a sheet as CSV and import it into a sheet here; download a whiteboard as a PNG and drop it on a whiteboard here; ask an agent to rebuild a dashboard here.",
@@ -458,7 +474,7 @@ export const en: Record<Key, string> = {
   'folder.inPath': 'in {path}',
   'folder.moveTitle': 'Move {name}',
   'folder.nowIn': 'Now in {name}.',
-  'folder.nowTop': 'Now in No folder.',
+  'folder.nowTop': 'Not in a folder.',
   'folder.choosePlace': 'Choose a place',
   'folder.chooseFirst': 'Choose where to move it.',
   'folder.move': 'Move',
@@ -509,6 +525,9 @@ export const en: Record<Key, string> = {
   'move.stale': 'Something changed while you were deciding. Check this again.',
   'move.changes': 'Moving it changes who can open it.',
 };
+
+/** Brazilian Portuguese. */
+export const ptBR: Record<Key, string> = { ...SETTINGS_PT_BR, ...ptBRWords };
 
 /** Words with `{name}` placeholders filled. */
 export type Translate = (key: Key, params?: Record<string, string>) => string;

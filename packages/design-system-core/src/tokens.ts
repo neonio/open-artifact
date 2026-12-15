@@ -103,11 +103,9 @@ export interface TokensFile {
 /* Grammar                                                                     */
 /* -------------------------------------------------------------------------- */
 
-/** Token and style names. */
-export const TOKEN_NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
-
 /** Limits. */
 export const TOKEN_LIMITS = {
+  name: 64,
   themes: 8,
   colors: 600,
   fonts: 4096,
@@ -123,6 +121,9 @@ export const TOKEN_LIMITS = {
   shadow: 400,
   plainValue: 200,
 } as const;
+
+/** Token and style names. */
+export const TOKEN_NAME = new RegExp(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,${TOKEN_LIMITS.name - 1}}$`);
 
 /** Families with their own section and rules. */
 export const KNOWN_FAMILIES = ['color', 'type', 'spacing', 'radius', 'shadow'] as const;
@@ -637,7 +638,7 @@ export function normalizeTokens(input: unknown): NormalizeResult {
         break;
       }
       const groupName = typeof group?.name === 'string' ? group.name : 'Styles';
-      const groupFamily = typeof group?.family === 'string' ? group.family : null;
+      const groupFamily = typeof group?.family === 'string' ? group.family.trim() || null : null;
       const styles: NormalizedStyle[] = [];
       const seenStyles = new Set(out.groups.flatMap((g) => g.styles.map((s) => s.name)));
       for (const style of Array.isArray(group?.styles) ? group.styles : []) {
@@ -651,9 +652,11 @@ export function normalizeTokens(input: unknown): NormalizeResult {
           note(`type: more than ${TOKEN_LIMITS.typeStyles} styles; the rest dropped.`);
           break;
         }
-        const familyRef = (typeof style.family === 'string' ? style.family : groupFamily)?.toLowerCase() ?? null;
+        // An empty override uses the group's family, just as an omitted one does.
+        const stack = (typeof style.family === 'string' && style.family.trim()) || groupFamily;
+        const familyRef = stack?.toLowerCase();
         const familyKey = familyRef && out.families[familyRef] ? familyRef : null;
-        const inlineStack = !familyKey && familyRef ? familyStack(style.family ?? group.family) : null;
+        const inlineStack = familyKey ? null : familyStack(stack);
         const normalized: NormalizedStyle = {
           name,
           group: groupName,

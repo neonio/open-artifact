@@ -1,6 +1,7 @@
 # Publishes the npm packages (scripts/build-npm.mjs, scripts/publish-npm.mjs): the @openartifactsai/* libraries,
-# @openartifactsai/cli, dsh-open-artifacts, pi-open-artifacts and omp-open-artifacts. Each version npm already has is skipped,
-# so bump the versions you want released, then push a tag (v0.2.0) or run the workflow by hand.
+# @openartifactsai/cli, dsh-open-artifacts, pi-open-artifacts, omp-open-artifacts and opencode-open-artifacts. Each version
+# npm already has is skipped, so bump the versions you want released, then push a tag (v0.2.0) or run the workflow by
+# hand.
 #
 # On a tag, CHANGELOG.md must have that version's entry (written from `node scripts/changelog.mjs`): the run stops
 # before publishing without one. The GitHub release gets those notes, a prebuilt plugin bundle and the Doubao Work

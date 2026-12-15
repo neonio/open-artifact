@@ -83,37 +83,30 @@ export function isAreaJustActiveCell(state: PageState, reads: WorkbookReads, are
   let activeArea = mergedAreaOrCellOf(reads, state.activeCell);
   return activeArea !== null && isSameArea(area, activeArea);
 }
+/** Where the button offered beside the selection goes: right of it, and right of `side` (the end of text cut short) when that is given; null when it does not fit. */
 export function placeOfSelectionOffer(
   { across, down }: ReturnType<typeof rangeSpansOnScreen>,
   view: { width: number; height: number },
   zoom: number,
-  { side = 'full', endOfCutText = null }: { side?: SelectionOfferSide; endOfCutText?: number | null } = {},
+  side: number | null = null,
 ): SelectionOfferPlace | null {
   if (!isSpanInSight(across) || !isSpanInSight(down)) return null;
-  let [margin, size] = [SELECTION_OFFER_MARGIN / zoom, SELECTION_OFFER_SIZE[side] / zoom];
+  let [margin, size] = [SELECTION_OFFER_MARGIN / zoom, OFFER_AT_SELECTION_GAP / zoom];
   let [top, bottomShown] = [Math.max(down.start, down.showFrom), Math.min(down.end, down.showTo, view.height)];
   if (bottomShown <= top) return null;
-  let [left, maxLeft] = [Math.max(across.end, endOfCutText ?? 0) + Math.max(margin, SELECTION_OFFER_MIN_GAP), view.width - size - margin];
-  if (endOfCutText !== null && left > maxLeft) return null;
-  let isTucked = left > maxLeft && across.end <= view.width;
-  let bottom = isTucked
-    ? Math.min(view.height - margin, down.end - SELECTION_OFFER_LIFT / zoom)
-    : Math.max(view.height - margin, side === 'short' ? bottomShown : 0);
+  let left = Math.max(across.end, side ?? 0) + Math.max(margin, SELECTION_OFFER_MIN_GAP);
+  if (left + size + margin > view.width) return null;
+  let bottom = Math.max(view.height - margin, bottomShown);
   if (bottom - top < size) return null;
   return {
-    left: Math.min(left, maxLeft),
-    middle: (top + (isTucked ? Math.min(bottomShown, bottom) : bottomShown)) / 2,
+    left,
+    middle: (top + bottomShown) / 2,
     top,
     bottom,
   };
 }
-export function isSelectionOfferCovered(
-  { left, middle, top, bottom }: SelectionOfferPlace,
-  rects: readonly PaneRect[],
-  zoom: number,
-  side: SelectionOfferSide = 'full',
-): boolean {
-  let size = SELECTION_OFFER_SIZE[side] / zoom;
+export function isSelectionOfferCovered({ left, middle, top, bottom }: SelectionOfferPlace, rects: readonly PaneRect[], zoom: number): boolean {
+  let size = OFFER_AT_SELECTION_GAP / zoom;
   let buttonTop = Math.max(top, Math.min(middle - size / 2, bottom - size));
   return rects.some(
     (rect: PaneRect) =>
@@ -134,15 +127,12 @@ export const isChosenCellAlone = (state: PageState, reads: WorkbookReads, area: 
   state.otherRanges.length === 0 &&
   state.placementSelected === null &&
   isAreaJustActiveCell(state, reads, area);
-export const SELECTION_OFFER_SIZE = {
-  full: 36,
-  short: 24,
-};
+
+export const OFFER_AT_SELECTION_GAP = 24;
+/** How much of an offer by the selection is shown: all of it, or its short form. */
+export type SelectionOfferSide = 'full' | 'short';
 export const SELECTION_OFFER_MARGIN = 6;
 export const SELECTION_OFFER_MIN_GAP = 8;
-export const SELECTION_OFFER_LIFT = 18;
-/** How big the button offered beside the selection is drawn. */
-export type SelectionOfferSide = keyof typeof SELECTION_OFFER_SIZE;
 /** Where the button offered beside the selection goes, in pixels of the page. */
 export interface SelectionOfferPlace {
   left: number;

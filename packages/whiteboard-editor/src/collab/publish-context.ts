@@ -10,6 +10,9 @@
  * context older than the request.
  */
 
+import { FIRST_PAGE_ID, boardPages, screenPartPlace } from '@openartifactsai/whiteboard-core';
+import { pickedDrawingLayer } from '../services/drawing-layers.ts';
+import { pickedScreenPart } from '../services/screen-parts.ts';
 import { maybeSession } from '../services/session.ts';
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
@@ -20,6 +23,7 @@ import { currentClaimKey, useAsks } from './asks.ts';
 import { activeCommentPin, useComments } from './comments.ts';
 import { useMoving } from './moving.ts';
 import { flushPresence, publishPresence } from './presence.ts';
+import { currentPickedWords, useWordPick } from './word-pick.ts';
 import { buildViewContext, VIEW_CONTEXT_DEBOUNCE_MS, type BoardViewContext } from './view-context.ts';
 
 let lastSent: string | null = null;
@@ -30,10 +34,14 @@ let running = false;
 export function currentViewContext(): BoardViewContext | undefined {
   const session = maybeSession();
   if (!session) return undefined;
-  const { board, byId, pending, status } = useBoard.getState();
+  const { board, whole, page, byId, pending, status } = useBoard.getState();
   const { camera, width, height, insets } = useCamera.getState();
   const selection = useSelection.getState();
   const pin = activeCommentPin();
+  const layer = pickedDrawingLayer();
+  const part = layer === undefined ? pickedScreenPart() : undefined;
+  const picked = layer !== undefined ? { n: layer.layer.n, id: layer.layer.id } : part !== undefined ? screenPartPlace(part.scene.screen.every, part.part) : undefined;
+  const words = currentPickedWords();
   return buildViewContext({
     viewer: { id: session.viewer.id, name: session.viewer.name },
     elements: board.content.elements,
@@ -48,6 +56,10 @@ export function currentViewContext(): BoardViewContext | undefined {
     ...(pin ? { pin } : {}),
     moving: useMoving.getState().ids,
     claim: currentClaimKey(),
+    ...(boardPages(whole.content).length > 1 || page !== FIRST_PAGE_ID ? { page } : {}),
+    ...(picked !== undefined ? { picked } : {}),
+    ...(words !== undefined ? { words } : {}),
+    pinnedStyle: board.content.pinnedStyle ?? false,
     dirty: pending > 0 || status === 'offline' || status === 'cached',
   });
 }
@@ -89,13 +101,13 @@ export function startViewContext(): () => void {
   lastSent = null;
   const stops = [
     useSelection.subscribe((state, previous) => {
-      if (state.ids !== previous.ids || state.editing !== previous.editing) schedule();
+      if (state.ids !== previous.ids || state.editing !== previous.editing || state.layer !== previous.layer) schedule();
     }),
     useCamera.subscribe((state, previous) => {
       if (state.camera !== previous.camera || state.width !== previous.width || state.height !== previous.height || state.insets !== previous.insets) schedule();
     }),
     useBoard.subscribe((state, previous) => {
-      if (state.board !== previous.board || state.pending !== previous.pending || state.status !== previous.status) schedule();
+      if (state.board !== previous.board || state.page !== previous.page || state.whole.content.pages !== previous.whole.content.pages || state.pending !== previous.pending || state.status !== previous.status) schedule();
     }),
     useMeasures.subscribe(schedule),
     useTool.subscribe(schedule),
@@ -105,6 +117,7 @@ export function startViewContext(): () => void {
     useAsks.subscribe((state, previous) => {
       if (state.asks !== previous.asks) schedule();
     }),
+    useWordPick.subscribe(schedule),
     // Moving starts and ends matter at once: the agent must not touch held items.
     useMoving.subscribe(() => void publish()),
   ];

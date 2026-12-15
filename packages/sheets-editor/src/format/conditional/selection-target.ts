@@ -10,6 +10,7 @@ import type {
 } from '@openartifactsai/sheets-core';
 import { areasOfRuleRanges } from './descriptions.ts';
 import { measureOfColumn } from '../../words/column-holds.ts';
+import { conditionalFormatSuggestionsOf, formatsGivenIfWorkedOut } from './agent-prompts.ts';
 import { cornerCellIdsOf, tableColumnsInAbout, isSameRulesJson } from './pane-state.ts';
 import { dropdownColorRuleLists, suggestionsForCells } from './suggestions.ts';
 import { isSelectionOneCell } from '../../selection/keyboard.ts';
@@ -83,7 +84,7 @@ export function mainTableCornersOnSheet(reads: WorkbookReads, sheetId: SheetId):
       rowId,
       columnId: leftmostCell.columnId,
     };
-    let table = reads.conditionalFormatSuggestions(cell, cell)?.table ?? null;
+    let table = conditionalFormatSuggestionsOf(reads, cell, cell)?.table ?? null;
     if (table === null) return null;
     let [recordsArea] = areasOfRuleRanges(reads, sheetId, [table.records]);
     if (recordsArea === undefined) return cornerCellIdsOf(sheetId, table.records);
@@ -123,8 +124,7 @@ export function tableInPlaceOfSelection(
 ): [CellId, CellId] | null {
   let inPlaceOfEmpty = tableInPlaceOfEmptySelection(reads, sheetId, suggestions);
   if (!hasOneCellSelected || !isOneTextColumnTable(reads, sheetId, suggestions.table)) return inPlaceOfEmpty;
-  let mainTable = mainTableCornersOnSheet(reads, sheetId);
-  let mainSuggestions = mainTable === null ? null : reads.conditionalFormatSuggestions(...mainTable);
+  let mainTable = mainTableCornersOnSheet(reads, sheetId), mainSuggestions = mainTable === null ? null : conditionalFormatSuggestionsOf(reads,...mainTable);
   return mainSuggestions !== null && looksLikeRecordsTable(reads, sheetId, mainSuggestions.table) ? mainTable : inPlaceOfEmpty;
 }
 export function stretchRangeToAreaEnd(
@@ -225,7 +225,7 @@ export function doesSelectionGoPastTable(
   { about, table }: Pick<ConditionalFormatSuggestionsAnswer, 'about' | 'table'>,
 ): boolean {
   let [, bottomRightCell] = cornerCellIdsOf(sheetId, about);
-  let topRowOfTableThere = reads.conditionalFormatSuggestions(bottomRightCell, bottomRightCell)?.table.records.topLeft.r;
+  let topRowOfTableThere = conditionalFormatSuggestionsOf(reads,bottomRightCell, bottomRightCell)?.table.records.topLeft.r;
   let [aboutArea] = areasOfRuleRanges(reads, sheetId, [about]);
   let rows = reads.linesOf(sheetId)?.rows;
   if (topRowOfTableThere !== table.records.topLeft.r || aboutArea === undefined || rows === undefined) return true;
@@ -308,7 +308,7 @@ export const withRuleRangesMapped = (rules: RuleInIds[], mapRange: (range: Range
   return [withRangesMapped(firstRule), ...otherRules.map(withRangesMapped)];
 };
 export const matchesOfRules = (reads: WorkbookReads, sheetId: SheetId, rules: RuleInIds[]): (Matches | null)[] | null =>
-  reads.formatsGivenAsIf(sheetId, asNewRules(rules))?.matches.slice(0, rules.length) ?? null;
+  formatsGivenIfWorkedOut(reads,sheetId, asNewRules(rules))?.matches.slice(0, rules.length) ?? null;
 export const rangeStretchedToRow =
   (rowId: RowId) =>
   (range: RangeCorners): RangeCorners => ({

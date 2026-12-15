@@ -1,32 +1,51 @@
-import type { ValueContents } from '@openartifactsai/sheets-core';
+import type { ColumnId, ValueContents } from '@openartifactsai/sheets-core';
 import type { ColumnHolds, TableHolds } from '../state/initial-state.ts';
 import type { TypedWord } from './tokens.ts';
+import type { SignsOfNumbers } from '../model/workbook.ts';
+import type { SortKeyOfColumn } from '../state/event-reducer.ts';
+import type { ConditionRead } from './conditions.ts';
+import type { AsksOfColumn, ConditionReadForColumn, TestRead } from './read-filter.ts';
 import { splitIntoWords, plainWordsOf, wordsMatchAt, NO_WORD_TOKEN, isSymbolForNotOrIs, isWordOrItsPlural } from './tokens.ts';
-import {
-  COMMAND_WORDS,
-  FILTER_FILLER_WORDS,
-  EQUALS_WORDS,
-  SHOW_VERBS,
-  NEGATING_WORDS,
-  BLANK_WORDS,
-  QUESTION_FILLER_WORDS,
-  LIST_JOINERS,
-  TASK_NOUNS,
-  WORDS_AFTER_COLUMN_NAME,
-  UNASSIGNED_PHRASES,
-  FILLED_WORDS,
-  DATE_CONDITION_WORDS,
-  NUMBER_CONDITION_WORDS,
-  TEXT_TEST_WORDS,
-  LARGEST_SMALLEST_WORDS,
-  CHECKED_RULE_WORDS,
-  UNCHECKED_WORDS,
-  WORDS_NOT_TAKEN_AS_VALUES,
-  wordSetWith,
-} from './vocabulary.ts';
+import { COMMAND_WORDS, FILTER_FILLER_WORDS, EQUALS_WORDS, SHOW_VERBS, NEGATING_WORDS, BLANK_WORDS, QUESTION_FILLER_WORDS, LIST_JOINERS, TASK_NOUNS, WORDS_AFTER_COLUMN_NAME, UNASSIGNED_PHRASES, FILLED_WORDS, DATE_CONDITION_WORDS, NUMBER_CONDITION_WORDS, TEXT_TEST_WORDS, LARGEST_SMALLEST_WORDS, CHECKED_RULE_WORDS, UNCHECKED_WORDS, WORDS_NOT_TAKEN_AS_VALUES, wordSetWith, SORT_BY_PHRASES, FIRST_PERSON_WORDS, SET_STATE_WORDS, ALL_WORDS, NONE_OR_ANY_WORDS, NOT_VERBS, RECORD_NOUNS, TABLE_SUBJECT_NOUNS, LINKING_VERBS, DUE_WORDS, RANK_WORDS } from './vocabulary.ts';
 import { valuesOfUserInColumn, isPeopleColumn, measureOfColumn } from './column-holds.ts';
+import {
+  testPhraseWordCountAt,
+  columnComparisonAt,
+  startsNumberComparisonAt,
+  readTextCondition,
+  readCellTestCondition,
+  readMeasureCondition,
+  readEqualsNumberCondition,
+} from './conditions.ts';
+import { sortDirectionAt, numbersOfCondition } from './read-filter.ts';
+import { saysOverdueAt, isMonthName } from './dates.ts';
+import { dateToSerial } from '../model/date-serials.ts';
 import { columnNameWords } from './numbers.ts';
 /** A column, or a part of its name, as words may name it. */
+export interface WordsBeingRead {
+  typed: string;
+  table: TableHolds;
+  words: readonly TypedWord[];
+  today: string | null;
+  given: ColumnHolds | null;
+}
+export interface CheckboxWordsRead {
+  next: number;
+  notBefore: TypedWord | undefined;
+  said: TypedWord;
+  isOfBoxes: boolean;
+  isNoOfEither: boolean;
+}
+export interface CheckboxColumnNamed {
+  column: ColumnHolds;
+  wordCount: number;
+  denied: TypedWord | undefined;
+}
+export interface NumberPartsRead {
+  notPlaced: TypedWord[];
+  areSomeLeftAsTheyStand: boolean;
+  hasDecimalComma: boolean;
+}
 export interface ColumnNamed {
   column: ColumnHolds;
   /** The plain words of the name or of the part. */
@@ -42,7 +61,7 @@ export type ColumnNameCounting = 'sureOnes' | 'evenAWord' | 'evenIfUnsure' | 'ne
 interface WordsForValues {
   words: string[];
   values: (ValueContents | null)[];
-  userId?: string;
+  userId?: string | null;
   isFirstName?: boolean;
 }
 /** Words that name values of a column. */
@@ -236,10 +255,9 @@ export function isSingleWordValueOf(column: ColumnHolds, word: string): boolean 
 export function valueLabelsOf(column: ColumnHolds): ValueLabel[] {
   let cached = valueLabelsCache.get(column);
   if (cached !== undefined) return cached;
-  let valueLabels = column.values.flatMap(({ value, userIds: [userId, ...moreUserIds] }) => {
+  let valueLabels = column.values.flatMap(({ value, userId }) => {
     if (value === null || value.kind === 'error' || value.kind === 'boolean') return [];
-    if (moreUserIds.length > 0) return [];
-    let values = userId === undefined ? [value] : valuesOfUserInColumn(column, userId);
+    let values = userId === null ? [value] : valuesOfUserInColumn(column, userId);
     return [
       {
         words: nameWordsWithBreaks(String(value.value)),
@@ -267,27 +285,12 @@ export function valueLabelsOf(column: ColumnHolds): ValueLabel[] {
   let wordCounts = new Map<string, number>();
   for (let { words } of [...valueLabels, ...dropdownLabels])
     for (let word of words) wordCounts.set(word, (wordCounts.get(word) ?? 0) + 1);
-  let sharedValues = column.values.flatMap(
-    ({ value, userIds }) =>
-      value === null || userIds.length < 2
-        ? []
-        : [
-            {
-              words: plainWordsOf(String(value.value)),
-              userIds,
-            },
-          ],
-  );
   let firstNameLabels = valueLabels.flatMap(
     ({ words: [firstWord = '', ...moreWords], values, userId }) => {
-      if (userId === undefined || moreWords.length === 0 || !/^\p{L}{2,}$/u.test(firstWord)) return [];
+      if (userId === null || moreWords.length === 0 || !/^\p{L}{2,}$/u.test(firstWord)) return [];
       let forms = pluralFormsOf(firstWord);
       return !forms.some((form) => COMMAND_WORD_SETS.some((wordSet) => wordSet.has(form))) &&
-        forms.reduce((sum, form) => sum + (wordCounts.get(form) ?? 0), 0) === 1 &&
-        sharedValues.every(
-          ({ words, userIds }) =>
-            words.filter((word) => forms.includes(word)).length <= Number(userIds.includes(userId)),
-        )
+        forms.reduce((sum, form) => sum + (wordCounts.get(form) ?? 0), 0) === 1
         ? [
             {
               words: [firstWord],
@@ -407,6 +410,465 @@ export function columnNamedBeforeValueAt(holds: TableHolds, words: readonly Type
     ? null
     : named.column;
 }
+
+export function isSortPhraseAt({ table, words }: WordsBeingRead, at: number): boolean {
+  let phrase = SORT_BY_PHRASES.find((sortByPhrase) => wordsMatchAt(words, at, sortByPhrase));
+  return phrase !== void 0 && columnNamedAt(table, words, at + phrase.length, 'evenIfUnsure') !== null;
+}
+
+export function isColumnConditionAt(being: WordsBeingRead, at: number): boolean {
+  let { table, words } = being,
+    named = columnNamedAt(table, words, at, 'evenAWord');
+  if (named === null) return !1;
+  let testAt = at + named.wordCount;
+  while (EQUALS_WORDS.has(words[testAt]?.plain ?? '')) testAt += 1;
+  return (
+    testPhraseWordCountAt(words, testAt) > 0 ||
+    columnComparisonAt(words, testAt, named.column) !== null ||
+    sortDirectionAt(words, testAt, named.column) !== void 0 ||
+    (columnNamedAt(table, words, at) !== null && valueOrMeasureAt(being, named.column, testAt) !== null)
+  );
+}
+
+export function isListGoingOnAt(being: WordsBeingRead, at: number): boolean {
+  let { table, words } = being,
+    { plain } = words[at] ?? NO_WORD_TOKEN;
+  if (plain === ',' || isColumnConditionAt(being, at)) return !0;
+  let nextAt = at + 1;
+  return (
+    LIST_JOINERS.has(plain) &&
+    (isColumnConditionAt(being, nextAt) ||
+      valueNamedAt(table, words, nextAt, {
+        only: null,
+        rather: null,
+        wholeLabelsOnly: !0,
+      }) !== null)
+  );
+}
+
+export function isEndOfColumnWords({ table, words }: WordsBeingRead, at: number): boolean {
+  let plainWords = words.slice(at).map(({ plain }) => plain),
+    lastPlain = plainWords.at(-1);
+  if (lastPlain === void 0) return !0;
+  return [
+    ...columnNamesOf(table.columns).map(({ name }) => name),
+    ...table.columns.filter(isColumnOfFewValues).flatMap((column) => valueLabelsOf(column).map((label) => label.words)),
+  ].some(
+    (nameWords) =>
+      nameWords.length >= plainWords.length &&
+      plainWords.slice(0, -1).every((plain, index) => plain === nameWords[index]) &&
+      nameWords[plainWords.length - 1]?.startsWith(lastPlain) === !0,
+  );
+}
+
+export function doesSentenceEndAt(being: WordsBeingRead, at: number, isQuoted: boolean): boolean {
+  let { typed, table, words } = being,
+    { plain } = words[at] ?? NO_WORD_TOKEN;
+  if (plain === 'or' || plain === 'but' || NEGATING_WORDS.has(plain) || FIRST_PERSON_WORDS.has(plain)) return !0;
+  if (startsNumberComparisonAt(words, at) || isSortPhraseAt(being, at)) return !0;
+  if (LARGEST_SMALLEST_WORDS.has(plain) && /^\d/.test(words[at + 1]?.plain ?? '')) return !0;
+  if (LIST_JOINERS.has(plain) && (columnNamedAt(table, words, at + 1, 'evenAWord') !== null || isEndOfColumnWords(being, at + 1)))
+    return !0;
+  return at === words.length - 1 && !/\s$/.test(typed) && !isQuoted && 'and'.startsWith(plain);
+}
+
+export function conditionOfColumnAt(being: WordsBeingRead, column: ColumnHolds, at: number): ConditionRead | null {
+  let { table, words, given } = being;
+  if (column.kind === 'checkbox') return null;
+  let comparison = columnComparisonAt(words, at, column),
+    testWordCount = Math.max(testPhraseWordCountAt(words, at), comparison?.wordCount ?? 0);
+  for (let wordAt = at; wordAt < at + testWordCount; wordAt += 1)
+    if (
+      columnNamedAt(table, words, wordAt) !== null ||
+      valuesNamedAt(table, words, wordAt, {
+        only: given,
+        rather: null,
+        wholeLabelsOnly: !0,
+      }).length > 0
+    )
+      return null;
+  let { plain } = words[at] ?? NO_WORD_TOKEN,
+    isNotText =
+      testWordCount === 0 &&
+      (!/^\p{L}/u.test(plain) ||
+        [COMMAND_WORDS, BLANK_WORDS, FILLED_WORDS, TASK_NOUNS, NUMBER_CONDITION_WORDS, DATE_CONDITION_WORDS].some(
+          (wordSet) => wordSet.has(plain) && !SET_STATE_WORDS.has(plain),
+        ) ||
+        columnNamedAt(table, words, at, 'evenAWord')?.isPart === !1 ||
+        valuesNamedAt(table, words, at, {
+          only: given,
+          rather: null,
+          wholeLabelsOnly: !0,
+        }).length > 0),
+    test =
+      (measureOfColumn(column) !== null || isNotText
+        ? null
+        : readTextCondition(
+            words,
+            at,
+            (textAt: number) => isListGoingOnAt(being, textAt),
+            (textAt: number, isQuoted: boolean) => doesSentenceEndAt(being, textAt, isQuoted),
+          )) ?? readCellTestCondition(words, at);
+  if (test !== null) return test;
+  let otherColumn = comparison === null ? null : columnNamedAt(table, words, at + comparison.wordCount, 'evenIfUnsure');
+  if (comparison === null || otherColumn === null || otherColumn.column === column) return null;
+  if (measureOfColumn(otherColumn.column) !== measureOfColumn(column)) return null;
+  return {
+    condition: {
+      kind: 'numberIs',
+      comparison: comparison.meant,
+      operand: {
+        kind: 'sameRowInColumn',
+        c: otherColumn.column.c,
+      },
+    },
+    wordCount: comparison.wordCount + otherColumn.wordCount,
+  };
+}
+
+export function valueOrMeasureAt(being: WordsBeingRead, column: ColumnHolds, at: number): TestRead | null {
+  let { table, words, today, given } = being,
+    condition = readMeasureCondition(words, at, column, today);
+  if (condition !== null)
+    return {
+      kind: 'condition',
+      ...condition,
+    };
+  let valueNamed = valueNamedAt(table, words, at, {
+    only: column,
+    rather: null,
+  });
+  if (valueNamed !== null)
+    return {
+      kind: 'values',
+      values: valueNamed.values,
+      wordCount: valueNamed.wordCount,
+    };
+  if (given === null && wordsMatchAt(words, at, ['set', 'to']) && words[at]?.isInQuotes !== !0) {
+    let setToTest = valueOrMeasureAt(being, column, at + 2);
+    if (setToTest !== null)
+      return {
+        ...setToTest,
+        wordCount: setToTest.wordCount + 2,
+      };
+    let setToValue = valueNamedAt(table, words, at + 1, {
+      only: column,
+      rather: null,
+    });
+    if (setToValue !== null)
+      return {
+        kind: 'values',
+        values: setToValue.values,
+        wordCount: setToValue.wordCount + 1,
+      };
+    let isNegatedOrAll =
+      [NEGATING_WORDS, ALL_WORDS].some((wordSet) => wordSet.has(words[at + 2]?.plain ?? '')) || words[at + 2]?.plain === 'anything';
+    if (!isColumnOrValueAt(being, at + 1) && !isNegatedOrAll) return null;
+  }
+  let { plain } = words[at] ?? NO_WORD_TOKEN;
+  if (FIRST_PERSON_WORDS.has(plain) && isPeopleColumn(column))
+    return {
+      kind: 'viewer',
+      wordCount: 1,
+    };
+  let unassignedLength = isPeopleColumn(column) ? unassignedPhraseLengthAt(words, at) : 0;
+  if (unassignedLength > 0)
+    return {
+      kind: 'values',
+      values: blankValuesOfColumn(column),
+      wordCount: unassignedLength,
+    };
+  let isSetState = SET_STATE_WORDS.has(plain) && (given !== null || words[at]?.isInQuotes === !0),
+    isAnythingBut = plain === 'anything' && words[at + 1]?.plain === 'but',
+    isBlankOrFilled = column.kind !== 'checkbox' && !isSetState && !isAnythingBut,
+    blankValues = NONE_OR_ANY_WORDS.has(plain) ? blankValuesOfColumn(column) : [null];
+  if (isBlankOrFilled && BLANK_WORDS.has(plain))
+    return {
+      kind: 'values',
+      values: blankValues,
+      wordCount: 1,
+    };
+  if (isBlankOrFilled && FILLED_WORDS.has(plain))
+    return {
+      kind: 'values',
+      values: blankValues,
+      wordCount: 1,
+      isNot: !0,
+    };
+  let equalsNumber = readEqualsNumberCondition(words, at, column);
+  return equalsNumber === null
+    ? null
+    : {
+        kind: 'condition',
+        ...equalsNumber,
+      };
+}
+
+export function valueOrConditionAt(being: WordsBeingRead, column: ColumnHolds, at: number): TestRead | null {
+  let { given } = being,
+    test = valueOrMeasureAt(being, column, at);
+  if (test !== null || given !== null) return test;
+  let textTest = conditionOfColumnAt(being, column, at);
+  return textTest === null
+    ? null
+    : {
+        kind: 'condition',
+        ...textTest,
+      };
+}
+
+export function isMeasureLongerAt({ words, today }: WordsBeingRead, column: ColumnHolds, at: number, test: TestRead | null): boolean {
+  if (test?.kind !== 'condition') return !1;
+  let longerTest = readMeasureCondition(words, at, column, today);
+  return longerTest?.wordCount === test.wordCount + 1 && JSON.stringify(longerTest.condition) !== JSON.stringify(test.condition);
+}
+
+export function numberConditionColumnAt({ table, words, today }: WordsBeingRead, at: number): ConditionReadForColumn | null {
+  for (let column of table.columns) {
+    let largest = measureOfColumn(column) === 'numbers' ? readMeasureCondition(words, at, column, today) : null,
+      kind = largest?.condition?.kind;
+    if (largest === null || (kind !== 'isAmongTheLargest' && kind !== 'isAmongTheSmallest')) continue;
+    let afterLargest = at + largest.wordCount,
+      byColumn = words[afterLargest]?.plain === 'by' ? columnNamedAt(table, words, afterLargest + 1) : null,
+      wordAfter = words[afterLargest + 1 + (byColumn?.wordCount ?? 0)]?.plain;
+    if (byColumn?.column === column && (wordAfter === void 0 || LIST_JOINERS.has(wordAfter)))
+      return {
+        ...largest,
+        column,
+        wordCount: largest.wordCount + 1 + byColumn.wordCount,
+      };
+  }
+  return null;
+}
+
+export function sortedColumnAt(being: WordsBeingRead, at: number): ColumnNamed | null {
+  let { table, words, today } = being,
+    named = columnNamedAt(table, words, at, 'evenIfUnsure');
+  if (named === null) return null;
+  let testAt = at + named.wordCount;
+  if (sortDirectionAt(words, testAt, named.column) !== void 0) return named;
+  while (EQUALS_WORDS.has(words[testAt]?.plain ?? '')) testAt += 1;
+  if (NEGATING_WORDS.has(words[testAt]?.plain ?? '') && conditionOfColumnAt(being, named.column, testAt) === null) testAt += 1;
+  return conditionOfColumnAt(being, named.column, testAt) !== null ||
+    (named.isPart && readMeasureCondition(words, testAt, named.column, today) !== null)
+    ? named
+    : null;
+}
+
+export function isUnassignedValueAt({ table, words }: WordsBeingRead, at: number): boolean {
+  let nameAt = words[at]?.plain === 'to' ? at + 1 : at,
+    valueNamed = valueNamedAt(table, words, nameAt, {
+      only: null,
+      rather: null,
+    });
+  return (
+    FIRST_PERSON_WORDS.has(words[nameAt]?.plain ?? '') ||
+    unassignedPhraseLengthAt(words, nameAt) > 0 ||
+    (valueNamed !== null && isPeopleColumn(valueNamed.column))
+  );
+}
+
+export function rangeColumnAt(being: WordsBeingRead, at: number): ColumnNamed | null {
+  let { table, words } = being,
+    named = columnNamedAt(table, words, at);
+  if (named === null || named.column.kind === 'checkbox' || isOnlyTextColumn(table, named.column)) return null;
+  let saysDate = named.column.kind === 'date' && words[at + named.wordCount]?.plain === 'date';
+  return isColumnConditionAt(being, at)
+    ? null
+    : {
+        ...named,
+        wordCount: named.wordCount + Number(saysDate),
+      };
+}
+
+export function checkboxRuleAt(being: WordsBeingRead, at: number): CheckboxWordsRead {
+  let { table, words } = being,
+    next = at;
+  while (EQUALS_WORDS.has(words[next]?.plain ?? '')) next += 1;
+  let hadEqualsWord = next > at,
+    notBefore =
+      NOT_VERBS.has(words[next]?.plain ?? '') &&
+      (CHECKED_RULE_WORDS.has(words[next + 1]?.plain ?? '') || UNCHECKED_WORDS.has(words[next + 1]?.plain ?? ''))
+        ? words[next]
+        : void 0;
+  if (notBefore !== void 0) next += 1;
+  let said =
+      columnNamedAt(table, words, next) !== null || valuesNamedAtWord(being, next).some(({ wordCount }) => wordCount > 1)
+        ? NO_WORD_TOKEN
+        : (words[next] ?? NO_WORD_TOKEN),
+    endsHere =
+      words[next + 1] === void 0 ||
+      LIST_JOINERS.has(words[next + 1]?.plain ?? '') ||
+      SORT_BY_PHRASES.some((phrase) => wordsMatchAt(words, next + 1, phrase)),
+    isUnassigned = unassignedPhraseLengthAt(words, next) > 0 && !isColumnOrValueAt(being, next + 1),
+    nextColumn = columnNamedAt(table, words, next + 1),
+    isSetCheckbox =
+      nextColumn !== null &&
+      words[next + 1 + nextColumn.wordCount]?.plain === 'set' &&
+      valueOrConditionAt(being, nextColumn.column, next + 1 + nextColumn.wordCount)?.wordCount === 1,
+    isNoBeforeName = said.plain === 'no' && !hadEqualsWord && (rangeColumnAt(being, next + 1) !== null || isSetCheckbox || isUnassigned),
+    isNoOfEither = said.plain === 'no' && !hadEqualsWord && !endsHere && !isNoBeforeName,
+    isOfBoxes = CHECKED_RULE_WORDS.has(said.plain) || (UNCHECKED_WORDS.has(said.plain) && !isNoBeforeName);
+  return {
+    next,
+    notBefore,
+    said,
+    isOfBoxes,
+    isNoOfEither,
+  };
+}
+
+export function isCheckboxRuleAlone(being: WordsBeingRead, at: number): boolean {
+  let { next, isOfBoxes } = checkboxRuleAt(being, at);
+  return isOfBoxes && !isColumnOrValueAt(being, next);
+}
+
+export function conditionWithoutColumnAt(being: WordsBeingRead, at: number): ConditionReadForColumn | null {
+  let { typed, table, words, today } = being,
+    { plain } = words[at] ?? NO_WORD_TOKEN;
+  if (!/^[\d.<>≤≥$€£¥]/.test(plain) && !NUMBER_CONDITION_WORDS.has(plain) && !DATE_CONDITION_WORDS.has(plain)) return null;
+  let saysOverdue = saysOverdueAt(words, at),
+    readings: ConditionReadForColumn[] = [];
+  for (let column of table.columns) {
+    if (saysOverdue && !isDueColumn(column)) continue;
+    let reading = readMeasureCondition(words, at, column, today);
+    if (reading?.condition?.kind === 'isAmongTheLargest' || reading?.condition?.kind === 'isAmongTheSmallest') continue;
+    if (reading === null || reading.wordCount < (readings[0]?.wordCount ?? 0)) continue;
+    readings =
+      reading.wordCount === readings[0]?.wordCount
+        ? [
+            ...readings,
+            {
+              ...reading,
+              column,
+            },
+          ]
+        : [
+            {
+              ...reading,
+              column,
+            },
+          ];
+  }
+  let [only, ...others] = readings;
+  if (only === void 0 || others.length > 0) return null;
+  let slice = words.slice(at, at + only.wordCount),
+    [lastWord, wordAfter] = [slice.at(-1) ?? NO_WORD_TOKEN, words[at + only.wordCount] ?? NO_WORD_TOKEN];
+  if (
+    slice.some(
+      (word) =>
+        valuesNamedAtWord(being, word.at).length > 0 ||
+        table.columns.some((column) => isPeopleColumn(column) && leadingNameWordsOf(column).has(word.plain)) ||
+        (word.plain.length > 2 &&
+          columnNamesOf(table.columns).some(({ column, name }) => column !== only.column && name.includes(word.plain))),
+    )
+  )
+    return null;
+  if (only.column.kind === 'date') {
+    if (lastWord === words.at(-1) && !/\s$/.test(typed) && /^\p{L}/u.test(lastWord.plain) && isEndOfColumnWords(being, lastWord.at)) return null;
+    let saysMonthOrSlash = slice.some((word) => isMonthName(word.plain) || word.said === '/') && !slice.some((word) => /^\d{4}$/.test(word.plain)),
+      isNearToday = today !== null && numbersOfCondition(only.condition).some((dayNumber) => Math.abs(dayNumber - dateToSerial(today)) <= DATE_NEAR_DAYS),
+      isNearDates =
+        only.column.areMoreValuesLeftOut ||
+        (today !== null &&
+          only.column.values.some(({ value }) => value?.kind === 'number' && Math.abs(value.value - dateToSerial(today)) <= 366));
+    return (saysMonthOrSlash && !isNearToday) || plain === 'starting' || !isNearDates || table.columns.some(looksLikeDateColumn) ? null : only;
+  }
+  let letterWords = slice.filter((word) => /^\p{L}/u.test(word.plain) && !NUMBER_CONDITION_WORDS.has(word.plain)),
+    named = columnNamedAt(table, words, letterWords[0]?.at ?? -1, 'evenIfUnsure'),
+    namesOtherColumn = letterWords.length > 0 && (named?.column !== only.column || named.wordCount !== letterWords.length),
+    isFollowedByNoun =
+      [RECORD_NOUNS, TABLE_SUBJECT_NOUNS, TASK_NOUNS, FIRST_PERSON_WORDS].some((wordSet) => wordSet.has(wordAfter.plain)) ||
+      isColumnOrValueAt(being, wordAfter.at),
+    isOverdueNear = [wordAfter.at, at - 1, at - 2].some((nearAt) => saysOverdueAt(words, nearAt)),
+    isOtherCurrency =
+      letterWords.length === 0 &&
+      only.column.kind !== 'currency' &&
+      slice.some((word) => /^[$€£¥]$/.test(word.plain)) &&
+      table.columns.some((column) => column !== only.column && measureOfColumn(column) === 'numbers');
+  return namesOtherColumn || isFollowedByNoun || isOverdueNear || isOtherCurrency ? null : only;
+}
+
+export function checkboxColumnNamedAt({ table, words }: WordsBeingRead, at: number): CheckboxColumnNamed | null {
+  for (let { column, name } of checkboxColumnNames(table.columns))
+    for (let count = 1; count < name.length; count += 1) {
+      let end = at + count;
+      while (LINKING_VERBS.has(words[end]?.plain ?? '') || NOT_VERBS.has(words[end]?.plain ?? '')) end += 1;
+      let [denied, ...moreDenied] = words.slice(at + count, end).filter(({ plain }) => NOT_VERBS.has(plain));
+      if (end > at + count && moreDenied.length === 0 && nameMatchesAt(words, at, name.slice(0, count)) && wordsMatchAt(words, end, name.slice(count)))
+        return {
+          column,
+          wordCount: end + name.length - count - at,
+          denied,
+        };
+    }
+  return null;
+}
+
+export function numberPartsOf(words: readonly TypedWord[], signsOfNumbers: SignsOfNumbers | undefined, isMonthFirst: boolean): NumberPartsRead {
+  let isDecimalComma = signsOfNumbers?.decimalSign === 'comma',
+    isGroupNotPoint = isDecimalComma && signsOfNumbers!.groupSign !== 'point',
+    isGroupSpace = isDecimalComma && signsOfNumbers!.groupSign.endsWith('Space'),
+    notPlaced: TypedWord[] = [],
+    areSomeLeftAsTheyStand = !1,
+    leaveAsTheyStand = (...doubted: TypedWord[]) => {
+      ((areSomeLeftAsTheyStand = !0), notPlaced.push(...doubted));
+    };
+  for (let [at, word] of words.entries()) {
+    let [wordBefore, wordAfter] = [words[at - 1] ?? NO_WORD_TOKEN, words[at + 1] ?? NO_WORD_TOKEN];
+    if (isGroupNotPoint && /^-?(?!0)\d{1,3}(?:\.\d{3})+$/.test(word.said)) leaveAsTheyStand(word);
+    let isDigitJustAfter = !wordAfter.isAfterBlank && /^\d/.test(wordAfter.said),
+      isNumberJustBefore = !word.isAfterBlank && isNumberSaid(wordBefore);
+    if (isDecimalComma && word.said === ',' && isDigitJustAfter && isNumberJustBefore && (isNumberSaid(wordAfter) || /[.,]/.test(wordBefore.said)))
+      leaveAsTheyStand(wordBefore, word, wordAfter);
+    else if (isDecimalComma && word.said === ',' && isDigitJustAfter && isNumberSaid(wordAfter)) notPlaced.push(word, wordAfter);
+    let isShortNumberLast =
+        !isGroupNotPoint &&
+        wordAfter === words.at(-1) &&
+        wordAfter.tail === '' &&
+        /^\d{1,2}$/.test(wordAfter.said) &&
+        /^-?[1-9]\d{0,2}(?:\.\d{3})*$/.test(word.said),
+      isPointBetweenNumbers =
+        isDecimalComma &&
+        wordAfter.gap === '.' &&
+        isNumberSaid(word) &&
+        (isNumberSaid(wordAfter) || (/[.,]/.test(word.said) && /^\d/.test(wordAfter.said)));
+    if (isPointBetweenNumbers && isShortNumberLast) notPlaced.push(wordAfter);
+    else if (isPointBetweenNumbers) leaveAsTheyStand(word, wordAfter);
+    if (isGroupSpace && /^\d{1,3}$/.test(word.said) && /^\s+$/.test(wordAfter.gap) && /^\d{3},\d+$/.test(wordAfter.said))
+      leaveAsTheyStand(word, wordAfter);
+    let isNumberAfter = !wordAfter.isAfterBlank && /^\d+$/.test(wordAfter.plain),
+      isNumberBefore = !word.isAfterBlank && /^\d+$/.test(wordBefore.plain);
+    if (!isMonthFirst && word.said === '/' && isNumberBefore && isNumberAfter) notPlaced.push(word);
+  }
+  return {
+    notPlaced,
+    areSomeLeftAsTheyStand,
+    hasDecimalComma: isDecimalComma,
+  };
+}
+
+export function emojiConditionsOf(
+  { typed, table, given }: WordsBeingRead,
+  asksByColumn: ReadonlyMap<ColumnId, AsksOfColumn>,
+  sortBy: readonly SortKeyOfColumn[],
+): string[] {
+  let emojiSaid = [...new Set(given === null ? emojiInText(typed) : [])].filter(
+      (emoji) => CROSS_MARK_EMOJI.has(emoji) || isColumnEmoji(table, emoji),
+    ),
+    textsOfAsks = (emojiSaid.length === 0 ? [] : table.columns).flatMap(({ c, name }) => {
+      let { oneOf = [], noneOf = [], meets = [] } = asksByColumn.get(c) ?? {},
+        isAsked = asksByColumn.has(c) || sortBy.some((key) => key.c === c);
+      return oneOf
+        .concat(noneOf)
+        .map((value) => String(value?.value ?? ''))
+        .concat(
+          meets.map((condition) => ('text' in condition ? condition.text : '')),
+          isAsked ? (name ?? '') : '',
+        );
+    });
+  return emojiSaid.filter((emoji) => !textsOfAsks.some((text) => text.includes(emoji)));
+}
 export const LEAST_LETTERS_TO_COMPLETE_NAME = 3;
 export const isWordBreakAt = (words: readonly TypedWord[], at: number, isFirst: boolean = false): boolean => {
   let word = words[at] ?? NO_WORD_TOKEN;
@@ -493,6 +955,10 @@ export const isColumnOfFewValues = (column: ColumnHolds): boolean =>
     !column.areMoreValuesLeftOut &&
     column.values.length <= MOST_LISTED_VALUES &&
     column.values.some(({ value, records }) => value !== null && records > 1));
+
+export const isDueColumn = (column: ColumnHolds): boolean => columnNameWords(column).some((word) => DUE_WORDS.has(word));
+
+export const isRankColumn = (column: ColumnHolds): boolean => columnNameWords(column).some((word) => RANK_WORDS.has(word));
 export const NUMBER_SIGN_OR_HYPHEN_PATTERN = /(?<=\d)[-+−]+(?!\S)|(?<=[\p{L}\p{N}])-(?=[\p{L}\p{N}])/gu;
 export const PLAINLY_TYPED_PATTERN = /^(?!.*(?:\.\.|\b(?:plus|minus)\b))[\p{L}\p{N}\s,/&'’"“”()?!.]*$/isu;
 export const valueLabelsCache = new WeakMap<ColumnHolds, ValueLabel[]>();
@@ -525,3 +991,18 @@ export const leadingNameWordsOf = cachedPerObject(
     ),
 );
 export const valuesNamedCache = new WeakMap<TableHolds, WeakMap<readonly TypedWord[], Map<string, ValueNamed[]>>>();
+
+export const DATE_NEAR_DAYS = 92;
+export const checkboxColumnNames = cachedPerObject((columns: ColumnHolds[]): ColumnNamed[] =>
+  columnNamesOf(columns).filter(({ column, name }) => column.kind === 'checkbox' && name.length > 1),
+);
+export const valuesNamedAtWord = ({ table, words }: Pick<WordsBeingRead, 'table' | 'words'>, at: number): ValueNamed[] =>
+  valuesNamedAt(table, words, at, {
+    only: null,
+    rather: null,
+  });
+export const isColumnOrValueAt = (being: Pick<WordsBeingRead, 'table' | 'words'>, at: number): boolean =>
+  columnNamedAt(being.table, being.words, at, 'evenAWord') !== null || valuesNamedAtWord(being, at).length > 0;
+export const isNumberSaid = ({ said }: TypedWord): boolean => /^-?[\d.,]*\d$/.test(said);
+export const isColumnEmoji = ({ columns }: Pick<TableHolds, 'columns'>, emoji: string): boolean =>
+  columns.some((column) => isColumnOfFewValues(column) && emojiInColumn(column).has(emoji));

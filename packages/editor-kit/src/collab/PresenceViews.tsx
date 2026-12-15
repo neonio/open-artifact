@@ -55,12 +55,26 @@ export function PeerBoxes({ camera, boxes }: { camera: Camera; boxes: readonly P
 }
 
 /** Peers' pointers with their names, in screen space. `shown` filters peers (another page…). */
-export function PeerCursors<S>({ camera, peers, shown, interpolate = true }: { camera: Camera; peers: readonly PeerView<S>[]; shown?(peer: PeerView<S>): boolean; interpolate?: boolean }): ReactNode {
+export function PeerCursors<S>({
+  camera,
+  peers,
+  shown,
+  interpolate = true,
+  message,
+}: {
+  camera: Camera;
+  peers: readonly PeerView<S>[];
+  shown?(peer: PeerView<S>): boolean;
+  interpolate?: boolean;
+  /** A line the peer is typing at their pointer, shown in place of their name while there is one. */
+  message?(peer: PeerView<S>): string;
+}): ReactNode {
   return (
     <>
       {peers.map((peer) => {
         const c = peer.cursor;
         if (!c || (shown && !shown(peer))) return null;
+        const line = message?.(peer) ?? '';
         return (
           <div
             key={`cursor:${peer.id}`}
@@ -73,9 +87,15 @@ export function PeerCursors<S>({ camera, peers, shown, interpolate = true }: { c
             <svg width="18" height="18" viewBox="0 0 18 18" className="drop-shadow">
               <path d="M2 1.5 L15 8.5 L9 10 L6.5 16 Z" fill={peer.color} stroke="white" strokeWidth="1.2" strokeLinejoin="round" />
             </svg>
-            <span className="absolute left-3.5 top-4 whitespace-nowrap rounded-full px-1.5 py-px text-[11px] font-medium text-white" style={{ background: peer.color }}>
-              {peer.name}
-            </span>
+            {line ? (
+              <span data-peer-line="" dir="auto" className="absolute left-3.5 top-4 w-max max-w-[240px] whitespace-pre-wrap rounded-[12px] px-2.5 py-1 text-[13px] leading-[18px] font-medium text-white [overflow-wrap:anywhere]" style={{ background: peer.color }}>
+                {line}
+              </span>
+            ) : (
+              <span className="absolute left-3.5 top-4 whitespace-nowrap rounded-full px-1.5 py-px text-[11px] font-medium text-white" style={{ background: peer.color }}>
+                {peer.name}
+              </span>
+            )}
           </div>
         );
       })}

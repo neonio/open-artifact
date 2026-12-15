@@ -25,21 +25,30 @@ export interface SuggestState {
   hoveredText: string | null;
   /** The suggestion whose card the pointer is over. */
   hoveredCard: string | null;
+  /** The suggestions of the Accept / Reject choice the pointer or keyboard is on. */
+  hoveredChoice: readonly string[] | null;
   last: LastDecision | null;
   /** A decision or undo is on its way. */
   busy: boolean;
+  /** An undo of a decision is on its way. */
+  restoring: boolean;
   notice: DecisionNotice | null;
   /** The cards fit beside the text; otherwise the looked-at one floats over the page. */
   margin: boolean;
+  /** Suggestion cards are drawn beside the text (Show suggestion cards); the suggested words show either way. */
+  cardsShown: boolean;
 }
 
 export const useSuggest = create<SuggestState>(() => ({
   hoveredText: null,
   hoveredCard: null,
+  hoveredChoice: null,
   last: null,
   busy: false,
+  restoring: false,
   notice: null,
   margin: true,
+  cardsShown: true,
 }));
 
 export const setSuggest = useSuggest.setState;

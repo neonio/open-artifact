@@ -113,8 +113,13 @@ export function sqlScalarLiteral(value: JsonPrimitive, quotes?: SqlQuoteMode): s
   if (value === null) return 'NULL';
   if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE';
   if (typeof value === 'number') return value < 0 ? `(${String(value)})` : String(value);
-  const escaped = quotes !== 'doubled' ? value.replace(/\\/g, '\\\\').replace(/'/g, "\\'") : value.replace(/'/g, "''");
-  return `'${escaped}'`;
+  if (quotes !== 'doubled') return `'${value.replace(/[\\']/g, "\\$&")}'`;
+  // A backslash run immediately before a delimiter must have even length when
+  // read by a driver with escape sequences enabled. Leave interior paths alone.
+  const parts = value.split("'").map(piece => piece.endsWith('\\') ? piece.replace(/\\+$/, '$&$&') : piece);
+  const content = parts.join("''");
+  // Separate an initial apostrophe from the opener in dialects with multiline literals.
+  return parts[0] === '' && parts.length > 1 ? `LTRIM(' ${content}')` : `'${content}'`;
 }
 
 /** A filter's value as SQL: a scalar literal, or a list as `(a, b)` (`(NULL)` when empty). */

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { checkBoardDocuments, drawingFindings, ideaDocumentProblem, MAX_DRAWING_GROUP_DEPTH, MAX_DRAWING_OPACITY } from '../src/check.ts';
-import { savedIdeaPath, VERSION_OPTION_LIMITS } from '../src/ideas.ts';
+import { checkBoardDocuments, drawingFindings, MAX_DRAWING_GROUP_DEPTH, MAX_DRAWING_OPACITY } from '../src/check.ts';
 
 const base64 = (svg: string): string => `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`;
 const svg = (body: string): string => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">${body}</svg>`;
@@ -57,29 +56,3 @@ describe('drawing check', () => {
   });
 });
 
-describe('idea check', () => {
-  const path = savedIdeaPath('u1');
-  const option = (label: string, edits = 1) => ({ label, edits: Array.from({ length: edits }, (_, i) => ({ id: `n${i}`, x: i })) });
-  const idea = (options: unknown[]) => ({ says: 'Group the notes by theme.', about: ['n0'], options });
-
-  it('accepts 2 to 4 options', () => {
-    assert.equal(ideaDocumentProblem(idea([option('A'), option('B')]), path), undefined);
-    assert.equal(ideaDocumentProblem(idea([option('A'), option('B'), option('C'), option('D')]), path), undefined);
-  });
-
-  it('refuses with a code', () => {
-    assert.equal(ideaDocumentProblem(idea([option('A')]), path)?.code, 'IDEA_OPTIONS');
-    assert.equal(ideaDocumentProblem(idea(['A', 'B', 'C', 'D', 'E'].map((l) => option(l))), path)?.code, 'IDEA_OPTIONS');
-    assert.equal(ideaDocumentProblem(idea([option('A'), option('B', VERSION_OPTION_LIMITS.edits + 1)]), path)?.code, 'IDEA_EDITS');
-    assert.equal(ideaDocumentProblem(idea([option('A'), option('A')]), path)?.code, 'INVALID_IDEA');
-    assert.equal(ideaDocumentProblem(idea([option('x'.repeat(61)), option('B')]), path)?.code, 'INVALID_IDEA');
-    assert.equal(ideaDocumentProblem({ ...idea([option('A'), option('B')]), extra: 1 }, path)?.code, 'INVALID_IDEA');
-    const heavy = { label: 'Big', edits: [{ id: 'n1', text: 'x'.repeat(VERSION_OPTION_LIMITS.bytes) }] };
-    assert.equal(ideaDocumentProblem(idea([option('A'), heavy]), path)?.code, 'IDEA_EDITS_TOO_LARGE');
-  });
-
-  it('reports a stored idea the page drops', () => {
-    const findings = checkBoardDocuments(new Map<string, Record<string, unknown>>([['board/meta', { v: 1, title: 'B', order: [] }], [path, idea([option('A')])]]));
-    assert.ok(findings.some((f) => f.path === path && f.level === 'error' && f.message.includes('drops the idea')));
-  });
-});

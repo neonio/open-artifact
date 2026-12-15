@@ -71,6 +71,10 @@ type Any = any;
   const SNAPSHOT_HOLD_MS = 5_000;
   /** How long a reload for a file change waits for the page to take down what it puts back afterwards. */
   const RELOAD_CAPTURE_MS = 250;
+  /** The same, for a page that hands its own state over (`hot.snapshot`): its snapshot has this long. */
+  const HOT_SNAPSHOT_MS = 1500;
+  /** How long a page that decides about a change of its files (`hot.accept`) has to answer. */
+  const HOT_VERDICT_MS = 2000;
   /** The shortest time between two notices that the page could not open something. */
   const BLOCKED_NOTICE_MS = 5000;
   /** Alt+C turns comment mode on and off; the page passes it up while it has focus (outside its fields). */
@@ -78,6 +82,8 @@ type Any = any;
 
   let session: FrameSession | null = null;
   let frame: HTMLIFrameElement | null = null;
+  /** The frame that still shows the last page while the next one loads under it. */
+  let leaving: HTMLIFrameElement | null = null;
   let pageWin: Window | null = null;
   let contentOrigin = '';
   let ver = '';
@@ -171,6 +177,47 @@ type Any = any;
     };
   }
 
+  let permissionRead: Promise<FrameSession | null>;
+  /** An open page can gain or lose permission even when the viewer's role stays the same. */
+  async function refreshPermissions(forExport = false): Promise<boolean> {
+    if (!session || session.snapshot) return false;
+    let read = fetch(api('session'), { credentials: 'same-origin', cache: 'no-store' })
+      .then((response): Promise<FrameSession> | null => response.ok ? response.json() : null)
+      .catch(() => null);
+    permissionRead = read;
+    let next = await read;
+    // A permissions event or reconnect may race a print request. Only the latest answer counts.
+    while (read !== permissionRead) {
+      if (!forExport) return false;
+      read = permissionRead;
+      next = await read;
+    }
+    if (!next || next.id !== session.id || next.me.id !== session.me.id) {
+      if (forExport) toast('Could not confirm export permission. Try again.');
+      return false;
+    }
+    session.agent = next.agent;
+    session.canExport = next.canExport;
+    session.comments = next.comments;
+    if (!next.comments.available) {
+      views?.close();
+      setList(false);
+      comments.threads = [];
+    }
+    views?.setThreads(comments.threads);
+    sendReport();
+    if (forExport && !session.canExport) toast('The owner has turned off exports for viewers.');
+    return session.canExport;
+  }
+
+  function refreshSharing(): void {
+    void refreshPermissions().then(() => refreshThreads());
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') refreshSharing();
+  });
+
   function onEvent(m: FrameEvent): void {
     if (m.t === 'hello') {
       connected = true;
@@ -179,10 +226,10 @@ type Any = any;
       for (const id of subs.keys()) rerun.add(id);
       scheduleRerun();
       // The count is the open threads' messages, worked out from the list.
-      void refreshThreads();
+      refreshSharing();
       // Missed while the stream was down: the server moved on.
       if (typeof m.brokerGen === 'number' && m.brokerGen !== gen) void rewired({ t: 'rewired', brokerGen: m.brokerGen, caps: session?.grants ?? [], reason: 'type' });
-      else if (m.ver && ver && m.ver !== ver) reloadPage(m.ver);
+      else if (m.ver && ver && m.ver !== ver && m.ver !== deferredVer) updatePage(m.ver, null);
     } else if (m.t === 'db') {
       const paths = Array.isArray(m.paths) ? m.paths : [];
       for (const [id, s] of subs) if (!paths.length || paths.some((p) => touches(s, p))) rerun.add(id);
@@ -197,7 +244,9 @@ type Any = any;
         ver = m.ver;
         return;
       }
-      reloadPage(m.ver);
+      updatePage(m.ver, m.paths);
+    } else if (m.t === 'permissions') {
+      refreshSharing();
     } else if (m.t === 'comments') {
       void refreshThreads();
     } else if (m.t === 'rewired') {
@@ -282,9 +331,9 @@ type Any = any;
 
   const pageUrl = (v: string): string => `${contentOrigin}/_f/${encodeURIComponent(v)}/${location.hash}`;
 
-  function mountPage(): void {
+  /** A frame that loads the page at `v`. */
+  function pageFrame(v: string): HTMLIFrameElement {
     const f = document.createElement('iframe');
-    frame = f;
     f.title = session?.title || 'Artifact';
     // `*`, not the default (the src's origin): an artifact id has a '_', and the browser does not delegate a feature to
     // an origin whose host has one, so the page got none of these. The outer page's frame-src keeps this frame on page
@@ -295,8 +344,12 @@ type Any = any;
     // src, so the first document has it.
     if (session?.sandbox) f.setAttribute('sandbox', session.sandbox);
     f.name = JSON.stringify({ tab: pageTab });
-    f.src = pageUrl(ver);
+    f.src = pageUrl(v);
     f.addEventListener('load', () => {
+      // A frame put in this one's place loads the page now.
+      if (f !== frame) return;
+      // A page that never spoke (it failed to load) takes the place of the one still shown too.
+      takeOver();
       // A new document in the frame: the old one's model calls have no one to answer.
       dropSamples();
       pageWin = f.contentWindow;
@@ -307,25 +360,70 @@ type Any = any;
       // What the Shell knew of the last document's translation is gone with it.
       toOuter({ openArtifacts: 'translate_status', status: { state: 'idle', lang: null, usable: false }, fresh: true });
     });
+    return f;
+  }
+
+  function mountPage(): void {
+    frame = pageFrame(ver);
     // pageWin stays null until the page loads or speaks: before that the frame holds the initial about:blank, which
     // has this shell's origin, and anything sent there is lost.
-    $('stage').append(f);
+    $('stage').append(frame);
     armReadyTimer();
   }
 
   let reloads = 0;
-  /** A reload waiting for the page's `__frame_hot_state`, by its number. */
-  const captures = new Map<number, () => void>();
+  /** A reload waiting for what the page takes down (`state` from the page module, `snapshot` from `hot`), by its number. */
+  const captures = new Map<number, (part: 'state' | 'snapshot') => void>();
+  /** What the page in the frame registered with `hot`: a snapshot to wait for, a handler that decides about changes. */
+  let hotWants = { snapshot: false, accept: false };
+  let updates = 0;
+  /** A change offered to the page (`__frame_hot_update`) waiting for its verdict, by its number. */
+  const verdicts = new Map<number, (m: Record<string, unknown> | null) => void>();
+  /** The version a page that deferred a change will reload to when it asks (`hot.restart()`). */
+  let deferredVer: string | null = null;
+
+  /**
+   * The artifact's files changed to `nextVer`. A page that decides about changes (`hot.accept`) is asked first: it may
+   * take the change in place, keep its view for now, or have it reloaded. Any other page is reloaded.
+   */
+  function updatePage(nextVer: string, changed: string[] | null): void {
+    if (!frame) return;
+    if (!hotWants.accept || !ready || !pageWin) return reloadPage(nextVer);
+    const id = ++updates;
+    let answered = false;
+    const settle = (m: Record<string, unknown> | null): void => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(timer);
+      verdicts.delete(id);
+      // A later change took over.
+      if (id !== updates) return;
+      if (m?.verdict === 'applied') {
+        ver = nextVer;
+        deferredVer = null;
+      } else if (m?.verdict === 'deferred') {
+        deferredVer = nextVer;
+      } else {
+        reloadPage(nextVer, m?.required === 'hard-reload');
+      }
+    };
+    verdicts.set(id, settle);
+    const timer = setTimeout(() => settle(null), HOT_VERDICT_MS);
+    toPage({ __frame_hot_update: true, id, from: { ver }, to: { ver: nextVer }, changed, timeoutMs: HOT_VERDICT_MS - 250 });
+  }
 
   /**
    * Loads the page again at `nextVer`. A page that is up first takes down what it puts back after the reload (its
-   * scrolled boxes, focus, selection; then the input that comes meanwhile), for at most {@link RELOAD_CAPTURE_MS}.
+   * scrolled boxes, focus, selection; then the input that comes meanwhile; and the state it hands over through
+   * `hot.snapshot`), for at most {@link RELOAD_CAPTURE_MS}, or {@link HOT_SNAPSHOT_MS} with a snapshot. `fresh`: nothing
+   * is taken down.
    */
-  function reloadPage(nextVer: string): void {
+  function reloadPage(nextVer: string, fresh = false): void {
     if (!frame) return;
     ver = nextVer;
+    deferredVer = null;
     const n = ++reloads;
-    if (!ready || !pageWin) return loadPageAgain(n);
+    if (fresh || !ready || !pageWin) return loadPageAgain(n);
     let went = false;
     const go = (): void => {
       if (went) return;
@@ -333,9 +431,13 @@ type Any = any;
       captures.delete(n);
       loadPageAgain(n);
     };
-    captures.set(n, go);
-    toPage({ __frame_hot_capture: true, gen: n });
-    setTimeout(go, RELOAD_CAPTURE_MS);
+    const waiting = new Set<'state' | 'snapshot'>(hotWants.snapshot ? ['state', 'snapshot'] : ['state']);
+    captures.set(n, (part) => {
+      waiting.delete(part);
+      if (!waiting.size) go();
+    });
+    toPage({ __frame_hot_capture: true, gen: n, timeoutMs: HOT_SNAPSHOT_MS - 250 });
+    setTimeout(go, hotWants.snapshot ? HOT_SNAPSHOT_MS : RELOAD_CAPTURE_MS);
   }
 
   function loadPageAgain(n: number): void {
@@ -345,6 +447,9 @@ type Any = any;
     ready = false;
     revealed = false;
     revealHeld = false;
+    hotWants = { snapshot: false, accept: false };
+    // A change still waiting for the old page's verdict is taken by this load.
+    updates++;
     shows(null);
     subs.clear();
     closeCard();
@@ -359,9 +464,29 @@ type Any = any;
     lastSnapshotText = '';
     endPrint(false, 'failed');
     chrome.pendingExport = null;
-    frame.src = pageUrl(nextVer);
+    // A frame of its own for each version, not a new src for the one there: Safari sends a frame's next load with the
+    // referrer policy of the page in it (no-referrer), so the load came without the Referer frame-host checks
+    // (loadedByShell) and was refused. The new frame loads under the one shown, which stays in front and keeps taking
+    // what the person does (the old page records it for the new one) until the new page speaks: as with a new src.
+    const last = frame;
+    frame = pageFrame(nextVer);
+    pageWin = null;
+    // A frame of a reload that did not get to show its page goes; the page shown stays.
+    if (leaving) last.remove();
+    else leaving = last;
+    leaving.before(frame);
     armReadyTimer();
     sendReport();
+  }
+
+  /** The page in `frame` started (or its load ended): it takes the place of the one still shown. */
+  function takeOver(): void {
+    if (!leaving || !frame) return;
+    const focused = document.activeElement === leaving;
+    leaving.remove();
+    leaving = null;
+    // The page puts its own focus back once it loads: the keyboard has to reach it.
+    if (focused) frame.focus();
   }
 
   function armReadyTimer(): void {
@@ -435,6 +560,7 @@ type Any = any;
     if (!m || typeof m !== 'object') return;
     if (frame && ev.source === frame.contentWindow && ev.origin === contentOrigin) {
       pageWin = ev.source as Window;
+      takeOver();
       void fromPage(m);
       return;
     }
@@ -457,7 +583,23 @@ type Any = any;
     if (m.__frame_cap === true && typeof m.id === 'string') return answerCap(m);
     if (m.__frame_cap_want === true) return answerWant(m);
     if (m.__frame_hot_state === true) {
-      if (typeof m.gen === 'number') captures.get(m.gen)?.();
+      if (typeof m.gen === 'number') captures.get(m.gen)?.('state');
+      return;
+    }
+    if (m.__frame_hot_snapshot === true) {
+      if (typeof m.gen === 'number') captures.get(m.gen)?.('snapshot');
+      return;
+    }
+    if (m.__frame_hot_demand === true) {
+      hotWants = { snapshot: m.snapshot === true, accept: m.accept === true };
+      return;
+    }
+    if (m.__frame_hot_verdict === true) {
+      if (typeof m.id === 'number') verdicts.get(m.id)?.(m);
+      return;
+    }
+    if (m.__frame_hot_restart === true) {
+      reloadPage(deferredVer ?? ver, m.required === 'hard-reload');
       return;
     }
     if (m.__frame_ready === true) {
@@ -480,7 +622,7 @@ type Any = any;
     }
     if (m.__frame_reveal_ready === true) {
       revealHeld = false;
-      reveal();
+      if (ready) reveal();
       return;
     }
     if (m.__frame_flags_ask === true) return toPage({ __frame_flags: true, values: session?.flags ?? {} });
@@ -666,6 +808,7 @@ type Any = any;
       if (capName === 'comments' && ['compose', 'open', 'placed', 'custom', 'mode'].includes(m.method)) return reply({ result: commentsUi(m.method, a) });
       if (key === 'comments.sendToAgent') return reply({ result: await sendToAgent(a) });
       if (key === 'room.sendToAgentSession' && a.deliver === 'stage') {
+        if (!(await cap('room', 'canSendToAgentSession', {}))) throw { code: 'not_permitted', message: 'No agent session is available.' };
         const text = typeof a.data === 'string' ? a.data : JSON.stringify(a.data);
         await navigator.clipboard?.writeText(text).catch(() => {});
         toast('Copied for the agent session.');
@@ -676,6 +819,12 @@ type Any = any;
       reply({ result });
     } catch (error) {
       const e = (error ?? {}) as Any;
+      if (key === 'downloads.check') {
+        const message = e.code === 'not_writer' ? e.message : 'Could not confirm export permission. Try again.';
+        toast(message);
+        if (chrome.pendingExport) exportEnded(chrome.pendingExport.request, 'failed');
+        return reply({ error: { code: e.code || 'unavailable', message } });
+      }
       reply({ error: { ...e, code: e.code || 'upstream_error', message: e.message || String(error) } });
     }
   }
@@ -1336,15 +1485,17 @@ type Any = any;
   }
 
   /** `export {label}` from a v1 outer Shell. */
-  function runExport(label: string): void {
+  async function runExport(label: string): Promise<void> {
+    if (!(await refreshPermissions(true))) return;
     const hit = exportItems().find((x) => x.item.label === label);
     if (hit) startExport(hit.format, hit.variant, randomId(24), false);
   }
 
   /** `export_format` from the outer Shell: its request id goes to the page as it is, and the outcome back. */
-  function runExportFormat(c: Extract<ChromeCommand, { cmd: 'export_format' }>): void {
+  async function runExportFormat(c: Extract<ChromeCommand, { cmd: 'export_format' }>): Promise<void> {
     const request = typeof c.request === 'string' ? c.request : '';
     if (!REQUEST.test(request)) return;
+    if (!(await refreshPermissions(true))) return toOuter({ openArtifacts: 'chrome_export', request, state: 'failed' });
     const variant = typeof c.variant === 'string' ? c.variant : undefined;
     const state = typeof c.format === 'string' ? startExport(c.format, variant, request, true) : 'unsupported';
     toOuter({ openArtifacts: 'chrome_export', request, state });
@@ -1391,9 +1542,12 @@ type Any = any;
   const printNumber = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
 
   /** The page is laid out: this document prints the frame at its full height, one sheet per page of it. */
-  function printReady(m: Record<string, unknown>): void {
+  async function printReady(m: Record<string, unknown>): Promise<void> {
     const job = printing;
     if (!job || job.sheet || m.request !== job.request || !frame) return;
+    const allowed = await refreshPermissions(true);
+    if (job !== printing || !frame) return;
+    if (!allowed) return endPrint(false, 'failed');
     if (job.timer) clearTimeout(job.timer);
     job.timer = null;
     const height = Math.min(Math.ceil(printNumber(m.h)), PRINT_MAX_HEIGHT);
@@ -1537,6 +1691,10 @@ type Any = any;
       ...snapshotChrome(snap),
     };
     if (shellPrints()) report.formats = [{ format: SHELL_PRINT }];
+    if (!session?.canExport) {
+      report.exports = false;
+      report.formats = [];
+    }
     toOuter({ openArtifacts: 'chrome_report', protocol: CHROME_PROTOCOL, report });
   }
 
@@ -1566,9 +1724,10 @@ type Any = any;
     if (c.cmd === 'comments_mode') setMode(c.on ?? !comments.on);
     else if (c.cmd === 'comments_list') setList(c.open ?? !comments.listOpen);
     else if (c.cmd === 'exports') toOuter({ openArtifacts: 'chrome_exports', id: c.id, items: exportItems().map((x) => x.item) });
-    else if (c.cmd === 'export') runExport(c.label);
-    else if (c.cmd === 'export_format') runExportFormat(c);
+    else if (c.cmd === 'export') void runExport(c.label);
+    else if (c.cmd === 'export_format') void runExportFormat(c);
     else if (c.cmd === 'action') runAction(c.id);
+    else if (c.cmd === 'goto_anchor') gotoAnchor(c.hash);
   }
 
   async function pollActivity(): Promise<void> {
@@ -1594,7 +1753,10 @@ type Any = any;
   const validFragment = (f: unknown): string => (typeof f === 'string' && /^[A-Za-z0-9._~-]{1,128}$/.test(f) && !f.startsWith('comment-') && !RESERVED_FRAGMENT.test(f) ? f : '');
   let anchorTimer: ReturnType<typeof setTimeout> | null = null;
 
-  /** The page reports where it is: this shell's own URL follows (replaceState only; here: no pushState history). */
+  /**
+   * The page reports where it is: this shell's own URL follows (replaceState only; here: no pushState history), and so
+   * does the Shell's address around it (`page_anchor`).
+   */
   function onAnchor(fragment: unknown): void {
     const frag = validFragment(fragment);
     if (anchorTimer) clearTimeout(anchorTimer);
@@ -1602,7 +1764,16 @@ type Any = any;
       const current = location.hash.slice(1);
       if (frag === current || (!frag && current && !validFragment(current))) return;
       history.replaceState(history.state, '', `${location.pathname}${location.search}${frag ? `#${frag}` : ''}`);
+      toOuter({ openArtifacts: 'page_anchor', hash: frag ? `#${frag}` : '' });
     }, 250);
+  }
+
+  /** The Shell's address changed to a view of the page: the page goes there. */
+  function gotoAnchor(hash: string): void {
+    const frag = validFragment(hash.slice(1));
+    if (!frag || frag === location.hash.slice(1)) return;
+    history.replaceState(history.state, '', `${location.pathname}${location.search}#${frag}`);
+    toPage({ __frame_anchor_goto: { fragment: frag } });
   }
 
   // ---- keys -------------------------------------------------------------------------------------------------------------
@@ -1754,16 +1925,24 @@ type Any = any;
     if (Object.keys(out).length) ui();
   }
 
+  let threadRead = 0;
+  let receiptTimer: ReturnType<typeof setTimeout> | undefined;
   async function refreshThreads(): Promise<void> {
+    const read = ++threadRead;
+    clearTimeout(receiptTimer);
     if (!session?.comments?.available) return;
     try {
       const r = await cap('comments', 'list', { all: true }, true);
+      if (read !== threadRead) return;
       comments.threads = r.threads || [];
       comments.listed = true;
     } catch {
       return;
     }
     
+    if (document.visibilityState !== 'hidden' && comments.threads.some((t) => t.agent?.status === 'pending' || t.deliveryStatus === 'unknown')) {
+      receiptTimer = setTimeout(refreshThreads, 10_000);
+    }
     setCount(comments.threads.reduce((n, t) => (t.resolved ? n : n + (t.messages?.length || 0)), 0));
     if (comments.threads.length) ui()?.setThreads(comments.threads);
     else views?.setThreads(comments.threads);
@@ -1808,7 +1987,7 @@ type Any = any;
         views.close();
         return { opened: false };
       }
-      views.compose(a.anchor, a.at, typeof a.label === 'string' ? a.label : undefined, typeof a.detail === 'string' ? a.detail : undefined);
+      views.compose(a.anchor, a.at, typeof a.label === 'string' ? a.label : undefined, typeof a.detail === 'string' ? a.detail : undefined, placeArg(a.place));
       return { opened: true };
     }
     if (method === 'open') {
@@ -1844,11 +2023,25 @@ type Any = any;
     moves.delete(m.n);
     if (!id || m.refused || m.anchor === undefined) return;
     try {
-      await cap('comments', 'move', { threadId: id, anchor: m.anchor, ...(typeof m.label === 'string' ? { label: m.label } : {}), ...(typeof m.detail === 'string' ? { detail: m.detail } : {}) }, true);
+      const place = placeArg(m.place);
+      await cap('comments', 'move', { threadId: id, anchor: m.anchor, ...(typeof m.label === 'string' ? { label: m.label } : {}), ...(typeof m.detail === 'string' ? { detail: m.detail } : {}), ...(place ? { place } : {}) }, true);
     } catch (error) {
       toast((error as Any)?.message || 'Could not move the comment.');
     }
     void refreshThreads();
+  }
+
+  /**
+   * Where the page says a comment is (`place`: the thing it is on and the page's space, for the agent), passed on as
+   * data: the server checks it and keeps only what is well formed. Absent from an older page, and over 8 KB dropped.
+   */
+  function placeArg(value: unknown): Any {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
+    try {
+      return JSON.stringify(value).length <= 8192 ? value : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   function boundedCommentText(value: unknown, maxBytes: number): string | undefined {
@@ -1861,6 +2054,9 @@ type Any = any;
   /** A comment for the agent: a page that takes it itself (onSendToAgent) says so; otherwise the server wakes the agent. */
   /** `own`: from the shell's comments UI (see {@link cap}); a page's call returns what the page may see. */
   async function sendToAgent(a: Record<string, unknown>, own = false): Promise<unknown> {
+    if ((await cap('comments', 'canSendToAgent', {}, own)) !== 'available') {
+      throw { code: 'forbidden', message: 'Sending to the agent is unavailable. You can still post a comment.' };
+    }
     const ticket = randomId(10);
     const asked = new Promise<Any>((resolve) => {
       let timer = setTimeout(() => {
@@ -1883,7 +2079,17 @@ type Any = any;
     const r = await asked;
     const reply = boundedCommentText(r?.reply, 500);
     if (r?.handled === true) return { status: 'handled', ...(reply && { reply }) };
-    const out = await cap('comments', 'sendToAgent', a, own);
+    const operation = typeof a.operation === 'string' ? a.operation : randomId(24);
+    let out: Any;
+    try {
+      out = await cap('comments', 'sendToAgent', { ...a, operation }, own);
+    } catch (error) {
+      // If only the answer was lost, recover the original result without resubmitting the comment.
+      if (!own || (error as CapErrorBody)?.code === 'forbidden') throw error;
+      const saved = await cap('comments', 'submission', { operation }, true).catch(() => null);
+      if (!saved) throw error;
+      out = saved;
+    }
     void refreshThreads();
     return reply ? { ...out, reply } : out;
   }

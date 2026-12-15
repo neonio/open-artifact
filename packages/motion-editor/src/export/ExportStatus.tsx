@@ -1,8 +1,10 @@
 /** The export dialog past its picks: the progress, what was saved, a file kept after its save failed, and what went wrong. */
 
+import { uiText } from '../i18n/labels.ts';
 import type { ReactNode } from 'react';
+import { formatPlaybackTime } from '../transport/time-format.ts';
 import { useWorking } from '../stores/working.ts';
-import { formatFileSize, heldWhere, progressPercent } from './options.ts';
+import { formatFileSize, formatFrameRate, heldWhere, progressPercent } from './options.ts';
 import type { ExportStep, Progress } from './store.ts';
 import * as words from './words.ts';
 
@@ -14,7 +16,9 @@ function Line({ tone = 'muted', children }: { tone?: 'muted' | 'warning' | 'plai
 function ProgressView({ progress }: { progress: Progress }): ReactNode {
   const share = progress.phase === 'save' ? 100 : progressPercent(progress.done, progress.total);
   const phase = progress.phase === null ? words.STARTING : words.PHASES[progress.phase];
-  const counted = progress.phase === 'frames' && progress.total > 0 ? words.framesProgress(progress.done, progress.total, share) : progress.total > 0 ? words.percent(share) : '';
+  const fps = progress.fps === undefined || progress.fps === null ? null : formatFrameRate(progress.fps);
+  const counted =
+    progress.phase === 'frames' && progress.total > 0 ? words.framesProgress(progress.done, progress.total, share, fps) : progress.total > 0 ? words.percent(share) : '';
   return (
     <div className="flex flex-col gap-2" aria-live="polite">
       <div className="flex items-baseline justify-between gap-2 text-xs">
@@ -24,7 +28,7 @@ function ProgressView({ progress }: { progress: Progress }): ReactNode {
       <div className="h-1.5 overflow-hidden rounded-full bg-surface-2" role="progressbar" aria-valuemin={0} aria-valuemax={100} aria-valuenow={share}>
         <div className="h-full rounded-full bg-accent transition-[width]" style={{ width: `${share}%` }} />
       </div>
-      <Line>{words.KEEP_OPEN}</Line>
+      <Line>{progress.restarted === true ? `${words.RESTARTED_ANOTHER_WAY} ${words.KEEP_OPEN}` : words.KEEP_OPEN}</Line>
     </div>
   );
 }
@@ -64,6 +68,13 @@ function UnsavedView({ step }: { step: Extract<ExportStep, { kind: 'unsaved' }> 
 /** The body for every step but the picks. */
 export function ExportStatus({ step }: { step: Exclude<ExportStep, { kind: 'options' }> }): ReactNode {
   switch (step.kind) {
+    case 'warning':
+      return (
+        <div role="alert" className="flex flex-col gap-2">
+          <Line tone="warning">{uiText('Rapid flashing near {0} may affect viewers with photosensitivity.', formatPlaybackTime(step.at))}</Line>
+          <Line>{uiText('To reduce the flashing, slow down this section or reduce the contrast before exporting again.')}</Line>
+        </div>
+      );
     case 'running':
       return <ProgressView progress={step.progress} />;
     case 'done':

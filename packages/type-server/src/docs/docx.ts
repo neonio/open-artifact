@@ -20,6 +20,8 @@ import {
   fontKindOf,
   isDocFont,
   isFontSize,
+  embedOf,
+  pictureOnlyAlign,
   storedBlockStyle,
   type DocLanguage,
   escapeAttr,
@@ -37,20 +39,24 @@ import {
   notePending,
   opensWithName,
   type Paper,
+  type RenderedVisual,
   type Segment,
   type SegmentImage,
   segmentsOf,
   spanOf,
   TEXT_COLORS,
   textColorOf,
+  walk,
 } from '@openartifactsai/docs-core';
 import { writeZip } from '../archive.ts';
+import { wordPreviews } from './visual-png.ts';
 
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
 const R = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
 const WP = 'http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing';
 const A = 'http://schemas.openxmlformats.org/drawingml/2006/main';
 const PIC = 'http://schemas.openxmlformats.org/drawingml/2006/picture';
+const SVG = 'http://schemas.microsoft.com/office/drawing/2016/SVG/main';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 export const DOCX_MIME = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -176,6 +182,9 @@ class DocumentWriter {
   /** External links, in order: rId4 and on (the first three are the styles, the numbering and the settings). */
   private links = new Map<string, string>();
   private images: { id: string; path: string; bytes: Uint8Array }[] = [];
+  private pictureCount = 0;
+  private drawings = new Map<RenderedVisual, { svg: string; png?: string }>();
+  private previews: ReadonlyMap<RenderedVisual, Buffer>;
   private nums: string[] = [];
   private checkNums: { open: number; done: number } | null = null;
   /** The next paragraph starts a new page (a tab of several that opens with its own name). */
@@ -187,9 +196,10 @@ class DocumentWriter {
   private source: ExportSource;
   private notes: ExportNotes;
 
-  constructor(source: ExportSource, notes: ExportNotes) {
+  constructor(source: ExportSource, notes: ExportNotes, previews: ReadonlyMap<RenderedVisual, Buffer>) {
     this.source = source;
     this.notes = notes;
+    this.previews = previews;
   }
 
   body(): string {
@@ -256,8 +266,7 @@ class DocumentWriter {
         notePending(this.notes);
         return '';
       case 'embed':
-        noteEmbed(this.notes);
-        return '';
+        return this.visual(block, place);
       case 'blockquote':
         return this.blocks(block.children ?? [], { ...place, left: contentLeft(place) + INDENT, level: -1, quote: place.quote + 1 });
       case 'list':
@@ -285,7 +294,7 @@ class DocumentWriter {
     const attrs = block.attrs ?? {};
     const indent = storedBlockStyle('paragraph', 'indent', attrs.indent) as number | undefined;
     const place = indent === undefined ? within : { ...within, left: within.left + indent * 20 };
-    const aligned = storedBlockStyle('paragraph', 'align', attrs.align) ?? place.align;
+    const aligned = storedBlockStyle('paragraph', 'align', attrs.align) ?? pictureOnlyAlign(block.inline ?? []) ?? place.align;
     const jc = typeof aligned === 'string' ? WORD_JC[aligned] : undefined;
     const spacing = spacingOf(attrs, place.cell);
     const heading = headingOf(block);
@@ -338,9 +347,43 @@ class DocumentWriter {
       this.notes.add('kept_as_text', 'image (could not be converted)');
       return image.alt ? runXml({ text: image.alt, marks: { italic: true } }, false, this.source.language) : '';
     }
+    const id = this.addImage(image.bytes, extension);
+    return this.picture(id, image);
+  }
+
+  /** An SVG for Word, and a bitmap for readers that only know the main picture. */
+  private visual(block: Block, place: Place): string {
+    const { drawing, caption, pixels, ratio, align } = embedOf(block, this.source);
+    const line = (body: string) => `<w:p>${paragraphProps({ ...this.takeBreak(), ind: this.plainIndent(place), jc: align })}${this.bookmarks()}${body}</w:p>`;
+    let out = '';
+    if (drawing) {
+      let ids = this.drawings.get(drawing);
+      if (!ids) {
+        const svg = this.addImage(Buffer.from(drawing.svg), 'svg');
+        const png = this.previews.get(drawing);
+        ids = png ? { svg, png: this.addImage(png, 'png') } : { svg };
+        this.drawings.set(drawing, ids);
+      }
+      const available = Math.max(1, place.width - contentLeft(place)) * EMU_PER_TWIP / EMU_PER_PIXEL;
+      const vertical = (PAGE[this.source.paper].h - 2 * MARGIN - 720) * EMU_PER_TWIP / EMU_PER_PIXEL;
+      const width = Math.min(pixels ?? available * ratio, available, vertical * drawing.width / drawing.height);
+      out = line(this.picture(ids.png ?? ids.svg, { width, height: width * drawing.height / drawing.width, alt: drawing.title }, ids.svg));
+    } else noteEmbed(this.notes);
+    if (caption) out += line(runXml({ text: caption }, false, this.source.language));
+    return out || line('');
+  }
+
+  private addImage(bytes: Uint8Array, extension: string): string {
     const index = this.images.length + 1;
     const id = `rIdImage${index}`;
-    this.images.push({ id, path: `media/image${index}.${extension}`, bytes: image.bytes });
+    this.images.push({ id, path: `media/image${index}.${extension}`, bytes });
+    return id;
+  }
+
+  private picture(id: string, image: Pick<SegmentImage, 'width' | 'height' | 'alt'>, svg?: string): string {
+    const index = ++this.pictureCount;
+    const vector = svg ? `<a:extLst><a:ext uri="{96DAC541-7B7A-43D3-8B79-37D633B846F1}"><asvg:svgBlip xmlns:asvg="${SVG}" r:embed="${svg}"/></a:ext></a:extLst>` : '';
+    const blip = vector ? `<a:blip r:embed="${id}">${vector}</a:blip>` : `<a:blip r:embed="${id}"/>`;
     const room = (PAGE[this.source.paper].w - 2 * MARGIN) * EMU_PER_TWIP;
     const width = image.width ? image.width * EMU_PER_PIXEL : room;
     const height = image.width && image.height ? image.height * EMU_PER_PIXEL : Math.round(room * 0.6);
@@ -349,7 +392,7 @@ class DocumentWriter {
     const cy = Math.round(height * scale);
     const name = `image${index}`;
     const alt = escapeAttr(image.alt);
-    return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${index}" name="${name}" descr="${alt}"/><a:graphic xmlns:a="${A}"><a:graphicData uri="${PIC}"><pic:pic xmlns:pic="${PIC}"><pic:nvPicPr><pic:cNvPr id="${index}" name="${name}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+    return `<w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${index}" name="${name}" descr="${alt}"/><a:graphic xmlns:a="${A}"><a:graphicData uri="${PIC}"><pic:pic xmlns:pic="${PIC}"><pic:nvPicPr><pic:cNvPr id="${index}" name="${name}" descr="${alt}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill>${blip}<a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
   }
 
   /** The pictures the body named, for the package. */
@@ -432,7 +475,9 @@ class DocumentWriter {
   private table(block: Block, place: Place): string {
     const layout = tableLayout(block);
     const left = contentLeft(place);
-    const align = storedBlockStyle('table', 'align', block.attrs?.align) as string | undefined;
+    const stored = storedBlockStyle('table', 'align', block.attrs?.align) as string | undefined;
+    // A table across the whole page fills the width between the margins, as a table with no alignment does.
+    const align = stored === 'full' ? undefined : stored;
     const widths = columnsOf(layout, place.width - left, align !== undefined);
     const sum = (from: number, span: number) => widths.slice(from, from + span).reduce((total, width) => total + width, 0);
     let leading = true;
@@ -628,14 +673,24 @@ function stylesXml(source: ExportSource): string {
 }
 
 /** The doc's bytes, and what stayed out of them. */
-export async function renderDocx(source: ExportSource): Promise<{ bytes: Buffer; notes: ExportNote[] }> {
+export async function renderDocx(source: ExportSource, allowBrowser = true): Promise<{ bytes: Buffer; notes: ExportNote[] }> {
   const notes = new ExportNotes();
-  const writer = new DocumentWriter(source, notes);
+  const drawings = new Set<RenderedVisual>();
+  if (source.visual && allowBrowser) {
+    for (const tab of source.tabs) {
+      for (const { block } of walk(tab.blocks)) {
+        if (block.type !== 'embed') continue;
+        const { drawing } = embedOf(block, source);
+        if (drawing) drawings.add(drawing);
+      }
+    }
+  }
+  const writer = new DocumentWriter(source, notes, await wordPreviews(drawings));
   const { w, h } = PAGE[source.paper];
   const section = `<w:sectPr><w:pgSz w:w="${w}" w:h="${h}"/><w:pgMar w:top="${MARGIN}" w:right="${MARGIN}" w:bottom="${MARGIN}" w:left="${MARGIN}" w:header="720" w:footer="720" w:gutter="0"/></w:sectPr>`;
   // A body with no paragraph at all opens as a damaged file in some readers.
   const body = writer.body() || '<w:p/>';
-  const imageTypes = [...new Set(writer.media().map(image => image.path.split('.').pop()!))].map(extension => `<Default Extension="${extension}" ContentType="image/${extension}"/>`).join('');
+  const imageTypes = [...new Set(writer.media().map(image => image.path.split('.').pop()!))].map(extension => `<Default Extension="${extension}" ContentType="image/${extension === 'svg' ? 'svg+xml' : extension}"/>`).join('');
   const parts: [string, string][] = [
     [
       '[Content_Types].xml',

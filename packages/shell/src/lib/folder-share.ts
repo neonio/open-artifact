@@ -86,7 +86,7 @@ export interface InheritedAccess {
  */
 export function inheritedAccess(inherited: readonly FolderShareInherited[]): InheritedAccess[] {
   return inherited
-    .map((above) => ({ id: above.id, name: above.name, link: above.access === 'link', members: above.members }))
+    .map((above) => ({ id: above.id, name: above.name, link: above.link ?? (above.access === 'link'), members: above.members }))
     .filter((above) => above.link || above.members.length > 0);
 }
 

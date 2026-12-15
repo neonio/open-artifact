@@ -13,7 +13,7 @@ describe('the band', () => {
     const all = [...BAND_PITCHED, ...BAND_DRUMS, ...BAND_EFFECTS, ...BAND_AIR];
     assert.equal(BAND_PITCHED.length, 43);
     assert.equal(BAND_DRUMS.length, 22);
-    assert.equal(BAND_EFFECTS.length, 40);
+    assert.equal(BAND_EFFECTS.length, 47);
     assert.equal(BAND_AIR.length, 12);
     for (const name of BAND_PITCHED) assert.deepEqual(bandInstrument('lead', name), { sort: 'pitched', name });
     for (const name of BAND_DRUMS) assert.deepEqual(bandInstrument('drums', name), { sort: 'drum', name });

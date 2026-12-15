@@ -3,19 +3,7 @@ import type { GridLayout } from '../grid/layout.ts';
 import type { Dragging, PageState, ScrollForLessRoom, ScrollsForLessRoom } from '../state/initial-state.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { CellArea } from './model.ts';
-import {
-  withRoomBesideFootNotices,
-  cellsHeightAboveFloats,
-  rangeSpansOnScreen,
-  frozenRowsHeight,
-  boxOfCellRange,
-  isRangeInSight,
-  frozenColumnsWidth,
-  cellsAreaWidth,
-  cellsAreaHeight,
-  clampBetween,
-  isSpanInSight,
-} from '../grid/geometry.ts';
+import { withRoomBesideFootNotices, cellsHeightAboveFloats, rangeSpansOnScreen, frozenRowsHeight, boxOfCellRange, isRangeInSight, frozenColumnsWidth, cellsAreaWidth, cellsAreaHeight, clampBetween, isSpanInSight, isColumnUnderSideCard } from '../grid/geometry.ts';
 import { COLUMN_HEADER_HEIGHT } from '../grid/cell-metrics.ts';
 import {
   mergedAreaOrCellOf,
@@ -137,6 +125,7 @@ export function keepActiveCellInViewOnResize(before: PageState, after: PageState
   let isSameBook = bookBefore === book;
   let isNarrower =
     after.gridWidth < before.gridWidth ||
+    after.footOfSideCard > before.footOfSideCard ||
     frozenColumnsWidth(layoutAfter) > frozenColumnsWidth(layoutBefore) ||
     (isSameBook && layoutAfter.frozenColumnCount < layoutBefore.frozenColumnCount);
   let isShorter =
@@ -162,17 +151,25 @@ export function keepActiveCellInViewOnResize(before: PageState, after: PageState
   ];
   let { left: leftEdge, top: topEdge, right: rightEdge, bottom: bottomEdge } = boxOfCellRange(mergedAfter, layoutAfter);
   let { across, down } = rangeSpansOnScreen(mergedAfter, after, layoutAfter, after);
-  let axes = {
-    columns:
-      isNarrower &&
+  let showsRows =
+    isShorter &&
+    (shownAfter.down < shownBefore.down || shownAfter.downClear < shownBefore.downClear) &&
+    canBeBroughtIntoView(bottomEdge - topEdge, cellsAreaHeight(after) - frozenRowsHeight(layoutAfter), down);
+  let showsColumns =
+    (isNarrower &&
       shownAfter.across < shownBefore.across &&
-      canBeBroughtIntoView(rightEdge - leftEdge, cellsAreaWidth(after) - frozenColumnsWidth(layoutAfter), across),
-    rows:
-      isShorter &&
-      (shownAfter.down < shownBefore.down || shownAfter.downClear < shownBefore.downClear) &&
-      canBeBroughtIntoView(bottomEdge - topEdge, cellsAreaHeight(after) - frozenRowsHeight(layoutAfter), down),
-  };
-  return scrollToShowPosition(after, book, active, axes, 'key');
+      canBeBroughtIntoView(rightEdge - leftEdge, cellsAreaWidth(after) - frozenColumnsWidth(layoutAfter), across)) ||
+    (showsRows && isColumnUnderSideCard(active.columnIndex, after, layoutAfter, after));
+  return scrollToShowPosition(
+    after,
+    book,
+    active,
+    {
+      rows: showsRows,
+      columns: showsColumns,
+    },
+    'key',
+  );
 }
 export function scrollsForLessRoomStill(view: Pick<PageState, 'scrolledForLessRoom' | 'sheetId' | 'scrollLeft' | 'scrollTop' | 'gridWidth' | 'gridHeight'>): ScrollsForLessRoomStill {
   let { across = null, down = null, sheetId }: Partial<ScrollsForLessRoom> = view.scrolledForLessRoom ?? {};
@@ -285,17 +282,21 @@ export function keepActiveCellAboveCardAtFoot(before: PageState, after: PageStat
     !isRangeInSight(merged, withRoom, layoutOfView(withRoom, book), clearView)
   )
     return after;
-  let revealed = {
+  let revealed = scrollToShowActiveCell(after, book);
+  let scrolledDown = {
     ...after,
-    scrollTop: Math.max(after.scrollTop, scrollToShowActiveCell(after, book).scrollTop),
+    scrollTop: Math.max(after.scrollTop, revealed.scrollTop),
+    ...(isColumnUnderSideCard(merged.leftColumnIndex, after, layoutOfView(after, book), after) && {
+      scrollLeft: revealed.scrollLeft,
+    }),
   };
   let roomAbove = {
     ...after,
     gridHeight: after.gridHeight - withRoomUnderNoticesAtFoot(after, book).heightUnderWhatFloats,
   };
-  let { down } = rangeSpansOnScreen(merged, revealed, layoutOfView(after, book), roomAbove);
+  let { down } = rangeSpansOnScreen(merged, scrolledDown, layoutOfView(after, book), roomAbove);
   return Math.min(down.end, down.showTo) - Math.max(down.start, down.showFrom) >= Math.min(DEFAULT_ROW_HEIGHT, down.end - down.start) / 2
-    ? revealed
+    ? scrolledDown
     : after;
 }
 export const canBeBroughtIntoView = (size: number, room: number, run: StartAndEnd & ShownStretch): boolean =>
@@ -306,7 +307,7 @@ export const isAutoScrollHeld = (view: PageState): boolean =>
   view.mode.kind === 'editing' ||
   view.dragging !== null ||
   view.followed !== null ||
-  (view.isFollowingAgent && view.followsOnOneSheet !== 'yetToMove') ||
+  (view.isFollowingAgent && view.followsInSheetInUse !== 'yetToMove') ||
   (view.shownByAgent?.place ?? null) !== null ||
   view.placementSelected !== null ||
   view.caretAtEnd !== null;

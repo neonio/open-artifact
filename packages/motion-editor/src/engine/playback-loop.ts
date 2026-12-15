@@ -4,7 +4,7 @@
  * one render. At the end the film loops or stops ("ended").
  */
 
-import { playSeconds, type PlaySeconds } from '@openartifactsai/motion-core';
+import { loopStep, playSeconds, type LoopSpan, type PlaySeconds } from '@openartifactsai/motion-core';
 import type { FilmSoundPlayer } from '@openartifactsai/motion-audio';
 import { canSendRender, createRenderGate, markHeld, markPresented, markSent, resetGate } from './render-gate.ts';
 import type { StageController } from './stage-controller.ts';
@@ -39,6 +39,7 @@ export class PlaybackLoop {
   #playing = false;
   #ended = false;
   #loop = false;
+  #span: LoopSpan | null = null;
   #wantsPlay = false;
   #frame = 0;
   #heldSince: number | null = null;
@@ -60,6 +61,11 @@ export class PlaybackLoop {
 
   setLoop(loop: boolean): void {
     this.#loop = loop;
+  }
+
+  /** Plays `span` over and over until it is set to null, whatever `setLoop` says. */
+  setSpan(span: LoopSpan | null): void {
+    this.#span = span;
   }
 
   play(): void {
@@ -137,19 +143,18 @@ export class PlaybackLoop {
     }
     const duration = this.#duration();
     const heard = this.#sound.now();
-    if (heard >= duration) {
-      if (this.#loop && duration > 0) {
-        this.#time = playSeconds(0);
-        this.#sound.play(this.#time);
-      } else {
-        this.#sound.pause();
-        this.#sound.seek(playSeconds(duration));
-        this.#time = playSeconds(duration);
-        this.#playing = false;
-        this.#ended = true;
-        this.#push();
-        return;
-      }
+    const step = loopStep(heard, duration, this.#loop, this.#span);
+    if (step.kind === 'back') {
+      this.#time = clampTime(step.to, duration);
+      this.#sound.play(this.#time);
+    } else if (step.kind === 'end') {
+      this.#sound.pause();
+      this.#sound.seek(playSeconds(duration));
+      this.#time = playSeconds(duration);
+      this.#playing = false;
+      this.#ended = true;
+      this.#push();
+      return;
     } else this.#time = clampTime(heard, duration);
     this.#push();
     this.#schedule();
@@ -157,7 +162,7 @@ export class PlaybackLoop {
 
   #push(): void {
     if (this.#stage.live && canSendRender(this.#gate)) {
-      markSent(this.#gate, this.#stage.render(this.#time, this.#playing));
+      markSent(this.#gate, this.#stage.render(this.#time, this.#playing, this.#sound.state.rate));
       this.#heldSince = null;
     } else if (this.#stage.live) {
       markHeld(this.#gate);

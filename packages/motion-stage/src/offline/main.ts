@@ -51,7 +51,7 @@ function start(): void {
   player.onChange = label;
   document.body.appendChild(button);
   document.addEventListener('keydown', (event) => {
-    if (event.key !== ' ' || event.repeat || event.target === button) return;
+    if (event.key !== ' ' || event.repeat || (event.target instanceof HTMLElement && event.target.closest('button,details') !== null)) return;
     event.preventDefault();
     player.toggle();
     label();

@@ -3,6 +3,7 @@
  * they are, and the player shows the stretch a trim keeps, or a split scene as pieces that are scenes of their own.
  */
 
+import { setSceneOrder, inPlayOrder } from './scene-order.ts';
 import { MAX_FILM_SECONDS } from '../limits.ts';
 import { isSceneId } from '../names.ts';
 import type { FilmSeconds, PlaySeconds } from '../units.ts';
@@ -43,6 +44,11 @@ export interface ListedPiece extends GoneListedScene {
  * piece of a split scene (the first one too, which keeps the scene's id) says where it starts in it.
  */
 export function splitScenes(scenes: readonly GoneListedScene[], record: RecutRecord): ListedPiece[] {
+  return inPlayOrder(sourcePieces(scenes, record), record, (scene) => scene.id);
+}
+
+/** The cut points on the original timeline, regardless of where a piece now plays. */
+export function sourcePieces(scenes: readonly GoneListedScene[], record: RecutRecord): ListedPiece[] {
   if (scenes.some((scene) => !(scene.dur > 0))) return [...scenes];
   const ids = new Set(scenes.map((scene) => scene.id));
   const cuts: { id: string; of: string; was: number; at: number }[] = [];
@@ -232,7 +238,13 @@ export function splitRecutPart(
     const { whole: _whole, trimFrom: _from, ...rest } = part;
     return {
       part: { ...rest, key, filmDur: film(length), piece: { ...source, from: film(start) } },
-      value: { trim, dur, name: current.name, enter: key === newId ? null : (current.enter ?? null) },
+      value: {
+        ...(key === part.key && current.place ? { place: current.place } : {}),
+        trim,
+        dur,
+        name: current.name,
+        enter: key === newId ? null : (current.enter ?? null),
+      },
     };
   };
   const first = piece(part.key, source.from, firstWhole, trimFrom, firstWhole, null);
@@ -240,7 +252,18 @@ export function splitRecutPart(
   if (first === null || second === null) return { why: 'place' };
   const nextParts = parts.toSpliced(index, 1, first.part, second.part);
   const nextValues = values.toSpliced(index, 1, first.value, second.value);
-  const next = recutFromParts(nextParts, nextValues, record.about, offPartEntries(record, parts));
+  const raw = recutFromParts(nextParts, nextValues, record.about, offPartEntries(record, parts));
+  // The split follows its first half even if the scene was dragged to the end.
+  let next = raw;
+  if (current.place) {
+    const positions = new Map(
+      record.scenes.flatMap((row) => (row.target.by === 'id' && row.place ? [[row.target.id, row.place.was] as const] : [])),
+    );
+    const ids = listed.map((row) => row.id);
+    const original = [...ids].sort((a, b) => (positions.get(a) ?? ids.indexOf(a)) - (positions.get(b) ?? ids.indexOf(b)));
+    const add = (rows: string[]) => rows.flatMap((id) => (id === part.key ? [id, newId] : [id]));
+    next = setSceneOrder(raw, add(original), add(ids));
+  }
   const fits = next.scenes.length <= MAX_RECUT_SCENES && recutExceedsFilmLimit(next, nextParts) === recutExceedsFilmLimit(record, parts);
   return fits ? { record: next } : { why: 'other' };
 }

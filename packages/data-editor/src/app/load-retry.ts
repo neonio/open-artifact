@@ -3,7 +3,9 @@
  * Retry button had focus and went away with it (focus fell to the page body), put focus on the content instead.
  */
 
-export const CONTENT_LOADED_MESSAGE = 'The latest content loaded';
+import { uiText } from '../i18n/locale.ts';
+
+export const CONTENT_LOADED_MESSAGE = uiText('The latest content loaded');
 
 /** The attribute that draws an inset focus ring on the content container while it holds focus this way. */
 export const FOCUS_LANDED_ATTRIBUTE = 'data-focus-landed';

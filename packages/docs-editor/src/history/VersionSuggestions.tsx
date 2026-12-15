@@ -20,6 +20,12 @@ import { isUndoKey, versionSuggestionsLabel } from './version-suggestions.ts';
 /** The tallest a card is taken to be before it has been measured. */
 const GUESS_HEIGHT = 72;
 
+const HELP_ID = 'version-cards-keys';
+const SHEET_HELP_ID = 'version-cards-sheet-keys';
+const KEYS_HELP = 'The Up and Down arrows move between suggestions. Enter shows this one in the version, and Escape goes back to the list of versions.';
+/** In the sheet Escape closes the sheet, not the preview. */
+const SHEET_KEYS_HELP = 'The Up and Down arrows move between suggestions, and Enter shows this one in the version.';
+
 function stopUndo(event: KeyboardEvent): void {
   if (!isUndoKey(event)) return;
   event.preventDefault();
@@ -165,8 +171,12 @@ function CardColumn({ cards, placement, picked, onPick }: CardListProps & { plac
 
   return (
     <div className="pointer-events-none absolute inset-0 z-10" data-testid="version-suggestions" onKeyDownCapture={stopUndo}>
+      <p id={HELP_ID} hidden>
+        {KEYS_HELP}
+      </p>
       {cards.map((card, index) => (
         <VersionCard
+          help={HELP_ID}
           key={card.id}
           ref={track(card.id)}
           card={card}
@@ -237,8 +247,11 @@ function CardSheet({ cards, picked, onPick }: CardListProps): ReactNode {
               </TipButton>
             </div>
             <div className="flex flex-col gap-2 overflow-y-auto px-3 pt-1">
+              <p id={SHEET_HELP_ID} hidden>
+                {SHEET_KEYS_HELP}
+              </p>
               {cards.map((card, index) => (
-                <VersionCard key={card.id} card={card} index={index} cards={cards} picked={picked === card.id} onPick={onPick} />
+                <VersionCard key={card.id} help={SHEET_HELP_ID} card={card} index={index} cards={cards} picked={picked === card.id} onPick={onPick} />
               ))}
             </div>
           </div>
@@ -254,22 +267,31 @@ interface VersionCardProps {
   cards: SuggestionCard[];
   picked: boolean;
   onPick(id: string, reveal: boolean): void;
+  /** The id of the words that say how the keys move between the cards. */
+  help: string;
   className?: string;
   style?: CSSProperties;
 }
 
-const VersionCard = forwardRef<HTMLDivElement, VersionCardProps>(function VersionCard({ card, index, cards, picked, onPick, className, style }, ref) {
+const VersionCard = forwardRef<HTMLDivElement, VersionCardProps>(function VersionCard({ card, index, cards, picked, onPick, help, className, style }, ref) {
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.target !== event.currentTarget) return;
-    if (event.key === 'Enter') {
+    if (event.target !== event.currentTarget || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const moves: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: cards.length - 1 };
+    if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       onPick(card.id, true);
-    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    } else if (event.key in moves) {
       event.preventDefault();
-      const next = cards[index + (event.key === 'ArrowDown' ? 1 : -1)];
-      if (!next) return;
+      const next = cards[moves[event.key]!];
+      if (!next || next.id === card.id) return;
       onPick(next.id, false);
       event.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-version-suggestion="${CSS.escape(next.id)}"]`)?.focus();
+    } else if (event.key === 'Escape') {
+      // Leaves the cards for the version they belong to, in the list.
+      const row = document.querySelector<HTMLElement>('[data-testid="history-list"] button[aria-pressed="true"]');
+      if (!row) return;
+      event.preventDefault();
+      row.focus();
     }
   };
   return (
@@ -279,6 +301,7 @@ const VersionCard = forwardRef<HTMLDivElement, VersionCardProps>(function Versio
       role="group"
       aria-label={`Suggestion ${index + 1} of ${cards.length}: ${sentenceText(card.sentence)}`}
       aria-current={picked ? 'true' : undefined}
+      aria-describedby={help}
       data-version-suggestion={card.id}
       onClick={() => onPick(card.id, true)}
       onKeyDown={onKeyDown}

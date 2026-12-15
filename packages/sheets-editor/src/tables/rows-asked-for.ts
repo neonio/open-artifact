@@ -32,7 +32,6 @@ import { tableToSortOfColumns, sortTableOfColumns } from './table-to-sort.ts';
 import { keepActiveCellClearOfStuckHeaders } from '../selection/keep-in-view.ts';
 import { filterOfEntries, columnsOfFilterItem } from './filter-model.ts';
 import { layoutOfView } from '../grid/layout.ts';
-import { asLandedHold, newAwaitedHold } from '../format/answer-holds.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { sortOwnFilterTableForEveryone } from './own-filter-list.ts';
 import { readWordsAsFilter } from '../words/read-filter.ts';
@@ -536,20 +535,6 @@ export function tryRowsFilter(state: PageState, workbook: ReadsWithTextMeasurer,
     },
   };
 }
-export function tryAskedRows(state: PageState, workbook: ReadsWithTextMeasurer, asked: RowsAsked): PageState {
-  let filter = filterToTryForAsk(asked, state);
-  let tried = tryRowsFilter(state, workbook, filter);
-  let { rowsAskedFor, holdOnRowsFilteredByAgent: hold } = tried;
-  if (rowsAskedFor?.agent?.kind !== 'hasRead' || hold?.stands !== 'awaited') return tried;
-  let filterOf = (stateOfFilters: PageState) =>
-    rowsAskedFor.table === null ? null : (ownFilterByKey(stateOfFilters, rowsAskedFor.table.key)?.filter ?? null);
-  if (filterOf(tried) !== filter) return tried;
-  let isNewFilter = filter !== filterBeforeRowsTry(state) && filter !== filterOf(state);
-  return {
-    ...tried,
-    holdOnRowsFilteredByAgent: isNewFilter ? asLandedHold(hold) : null,
-  };
-}
 export function areaFromButtonsRow(area: FilteredTableArea): FilteredTableArea {
   let rowIndexOfButtons = area.rowIndexOfButtons;
   return {
@@ -798,13 +783,10 @@ export function askAgentWhichRows(state: PageState, workbook: WorkbookReads, isA
         'isHeldBack',
       ),
     );
-  let askedState = (askId: number) => ({
-    ...withAgent({
+  let askedState = (askId: number) =>withAgent({
       kind: 'isAsked',
       askId,
       columns,
-    }),
-    holdOnRowsFilteredByAgent: newAwaitedHold(askId),
   });
   if (typeof askAhead === 'number') {
     let rest = {
@@ -898,7 +880,7 @@ export function takeAgentRowsAnswer(
     columns: rowsAskedFor.agent.columns,
     viewer: state.viewerId,
     today: rowsAskedFor.today,
-    limits: workbook.limitsOfConditionalFormats(),
+    limits: workbook.limits,
   });
   if (isNotAFilterOrSortAnswer(outcome.answer))
     return withAgent({
@@ -927,7 +909,9 @@ export function takeAgentRowsAnswer(
       read,
     },
   );
-  return read.kind !== 'read' || hasTried ? answeredState : tryAskedRows(answeredState, workbook, read.asked);
+  return read.kind !== 'read' || hasTried
+    ? answeredState
+    : tryRowsFilter(answeredState, workbook, filterToTryForAsk(read.asked, answeredState));
 }
 export function actOnRowsAsk(state: PageState, workbook: ReadsWithTextMeasurer, action: RowsAskedForAct, canSort: boolean): PageTransition {
   let outcome = reduceRowsAsk(state, workbook, action, canSort);
@@ -1071,7 +1055,7 @@ export function reduceRowsAsk(
       if (action.asked !== null) return withNoEffects(tryRowsFilter(state, workbook, filterToTryForAsk(action.asked, state)));
       if (rowsAskedFor.isTryPutOff) return withNoEffects(state);
       return withNoEffects(
-        rowsAskedFor.read?.kind === 'read' ? tryAskedRows(state, workbook, rowsAskedFor.read.asked) : undoRowsTry(state, workbook),
+        rowsAskedFor.read?.kind === 'read' ? tryRowsFilter(state, workbook, filterToTryForAsk( rowsAskedFor.read.asked, state)) : undoRowsTry(state, workbook),
       );
     }
     case 'take':
@@ -1126,19 +1110,6 @@ export function reduceRowsAsk(
       return takeRowsAsk(restedState, workbook, rowsAskedFor.table, toTake.asked, action.isWithNoKeyboard === true, canSort);
     }
   }
-}
-export function dropUnneededAgentRowsHold(state: PageState): PageState {
-  let { rowsAskedFor, holdOnRowsFilteredByAgent: hold } = state;
-  if (hold === null) return state;
-  let agent = rowsAskedFor?.agent ?? null;
-  let isAgentAtWork = agent?.kind === 'isAsked' || agent?.kind === 'hasRead';
-  let isLandedAndHeld = rowsAskedFor === null && hold.stands === 'landed' && hold.actsHeld > 0;
-  return isAgentAtWork || isLandedAndHeld
-    ? state
-    : {
-        ...state,
-        holdOnRowsFilteredByAgent: null,
-      };
 }
 export function settlePlaceAfterRowsTry(before: Pick<PageState, 'rowsAskedFor'>, state: PageState, dropsPlaceAfterTry: boolean): PageState {
   let rowsAskedFor = state.rowsAskedFor;
@@ -1340,10 +1311,6 @@ export const shouldTurnFilterBackOff = (rowsAskedFor: RowsAskedFor | null, ownFi
   rowsAskedFor?.hasTurnedFilterOn === true && isRowsAskOfFilterBar(rowsAskedFor) && (ownFilter === null || isOwnFilterUnused(ownFilter));
 export const tableKeyOfFilterBarTurnedOn = ({ rowsAskedFor }: Pick<PageState, 'rowsAskedFor'>): string | null =>
   rowsAskedFor?.hasTurnedFilterOn === true && isRowsAskOfFilterBar(rowsAskedFor) ? (rowsAskedFor.table?.key ?? null) : null;
-export const isOwnFilterHeldForTry = ({ rowsAskedFor }: Pick<PageState, 'rowsAskedFor'>, key: string): boolean =>
-  rowsAskedFor?.beforeTry?.held.key === key;
-export const hasRowsAskEndedWhereBegun = (before: Pick<PageState, 'rowsAskedFor'>, state: PageState): boolean =>
-  before.rowsAskedFor !== null && state.rowsAskedFor === null && isSameRowsAskPlace(rowsAskPlaceOf(state), before.rowsAskedFor.placeBefore);
 export const SORT_DIRECTIONS: SortDirection[] = ['ascending', 'descending'];
 export const DRAWN_ROWS_ASK_WITHOUT_TABLE: Omit<SortFilterCard, 'isOfFilterBar' | 'isFilterNotDrawnYet' | 'hasTable'> = {
   isFilterTried: false,

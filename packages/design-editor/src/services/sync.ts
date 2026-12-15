@@ -14,6 +14,7 @@
  * file says what a project writes and how its files merge.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { createProjectSync, readProject, type RemoteFile } from '@openartifactsai/editor-kit';
 import type { PublishBatch } from '@openartifactsai/runtime';
 import { serializeCanvas } from '@openartifactsai/design-core';
@@ -23,6 +24,10 @@ import { useView } from '../state/view.ts';
 import { invalidateAll } from './frames.ts';
 import { artifactPath, projectPath, session } from './session.ts';
 import { remoteCanvasChanged } from './follow.ts';
+import { lostTextEdits } from './text-edit.ts';
+import type { BoardOp } from '../lib/ops.ts';
+import { saveProblem } from './recovery.ts';
+import { noteRemoteChange } from './remote-changes.ts';
 
 /** Delay between the last change and the save, ms. */
 const SAVE_DELAY = 600;
@@ -31,7 +36,8 @@ const CANVAS_PATH = 'project/canvas.json';
 /** One pass of remote changes. */
 interface RemoteRun {
   textEdit: ReturnType<typeof useView.getState>['textEdit'];
-  dropped: number;
+  /** Edits that no longer applied, by artboard. */
+  lost: { board: string; ops: BoardOp[] }[];
 }
 
 const sync = createProjectSync<SentBatch, RemoteRun>({
@@ -46,20 +52,24 @@ const sync = createProjectSync<SentBatch, RemoteRun>({
     useDocument.getState().acknowledge(sent, Object.fromEntries(Object.entries(hashes).map(([path, hash]) => [projectPath(path) ?? path, hash])));
   },
   lostWriteAccess() {
+    saveProblem('access');
     useDocument.setState({ readOnly: true, save: 'readonly' });
-    toast.add({ title: 'You can no longer edit this design', description: 'Your changes since the last save were not saved.' });
   },
   known: () => [CANVAS_PATH, ...Object.keys(useDocument.getState().boards).map(artifactPath)],
   remote: {
-    begin: () => ({ textEdit: useView.getState().textEdit, dropped: 0 }),
+    begin: () => ({ textEdit: useView.getState().textEdit, lost: [] }),
     file: remoteFile,
-    end({ dropped }) {
-      if (dropped > 0) {
+    end({ lost }) {
+      // Typed words are handed back; other edits are counted.
+      const words = (op: BoardOp) => op.kind === 'richText' && Boolean(op.words?.trim());
+      const others = lost.reduce((sum, { ops }) => sum + ops.filter((op) => !words(op)).length, 0);
+      if (others > 0) {
         toast.add({
-          title: 'Merged with a newer version',
-          description: `${dropped} of your edits no longer applied to the updated artboard and were dropped.`,
+          title: uiText('Merged with a newer version'),
+          description: uiFormat`${others} of your edits no longer applied to the updated artboard and were dropped.`,
         });
       }
+      for (const { board, ops } of lost) lostTextEdits(board, ops);
     },
   },
   watchChanges(changed) {
@@ -105,6 +115,11 @@ export async function loadProject(loaded?: () => void): Promise<void> {
 /** Schedules a save. */
 export function schedule(delay = SAVE_DELAY): void {
   sync.schedule(delay);
+}
+
+/** Retry with the minimum delay, even if automatic retries are backing off. */
+export function retrySave(): void {
+  sync.retryNow();
 }
 
 /** Saves now (coalescing with a save already running). */
@@ -161,6 +176,7 @@ function remoteFile(path: string, _hash: string | null, run: RemoteRun): RemoteF
       apply(text, hash) {
         useDocument.getState().remoteCanvas(text, hash);
         remoteCanvasChanged();
+        noteRemoteChange();
       },
     };
   }
@@ -169,7 +185,8 @@ function remoteFile(path: string, _hash: string | null, run: RemoteRun): RemoteF
     hash: state.boards[project]?.hash,
     held: run.textEdit?.board === project,
     apply(text, hash) {
-      run.dropped += useDocument.getState().remoteBoard(project, text, text === null ? null : hash);
+      useDocument.getState().remoteBoard(project, text, text === null ? null : hash, (ops) => run.lost.push({ board: project, ops }));
+      noteRemoteChange();
     },
   };
 }

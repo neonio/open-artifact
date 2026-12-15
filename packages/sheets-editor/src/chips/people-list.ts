@@ -1,15 +1,7 @@
 import { AGENT_NAME } from '../agent/agent-name.ts';
 import { withoutOtherRanges } from '../selection/several-ranges.ts';
 import { clearPassingNotice, NAVIGATING_MODE, withNoEffects } from '../state/transitions.ts';
-import {
-  selectedArea,
-  selectionAtCell,
-  activeAnchorCell,
-  isSameCell,
-  areaOfPosition,
-  moveActiveCellTo,
-  isSameSelection,
-} from '../selection/model.ts';
+import { selectedArea, selectionAtCell, activeAnchorCell, isSameCell, areaOfPosition, moveActiveCellTo, isSameSelection, isSearchingSeveralOptions } from '../selection/model.ts';
 import { hasFilteredRowsIn } from '../tables/filtered-rows.ts';
 import { settleSelectionSeen } from '../state/selection-seen.ts';
 import { applyFormatCommand } from '../format/format-commands.ts';
@@ -28,6 +20,9 @@ import { ownRowOrderOfSheet } from '../model/line-ids.ts';
 import { openCardAtRow, dropUndrawableCard, listCardOfRow } from '../ui/list-cards.ts';
 import { cellRefOf } from '../model/workbook.ts';
 import { parseTsvCells } from '../clipboard/formats.ts';
+import { protectionOfMenu } from '../state/protection.ts';
+import { foldWordForMatch, doesWordMatch } from '../formulas/word-tokens.ts';
+import { flattenOffers } from '../tools/insert-tools.ts';
 import { dropdownAtCell } from './dropdown-options.ts';
 import { doesCellTakeCalendar } from './calendar.ts';
 import { isTimeCell } from '../editor/time-list.ts';
@@ -101,6 +96,15 @@ export interface KeepAsTextRow {
 export type PeopleListRow = PersonRow | OfferRow | KeepAsTextRow;
 /** Where a step among the people chips of a cell lands: on a chip (or the caret, `null`), or off the cell sideways. */
 export type StepAmongPeopleChips = { columnDelta: number } | { chip: string | null };
+export interface ChipRemoval {
+  at: number;
+  goesOnTo: string | null;
+  foundBy: CellFoundBy;
+}
+export interface OfferInEnglish {
+  kind: AtMenuOffer['kind'];
+  labelInEnglish?: string;
+}
 /** How far a people search has come. */
 export type PeopleSearchStage = 'none' | 'underWay' | 'over';
 export function groupOfInsertOffer({ kind }: Pick<AtMenuOffer, 'kind'>): PeopleListGroup {
@@ -135,9 +139,6 @@ export function takeInsertOffer(
     return {
       state: selectionForAskingAgent(state, workbook, cellId),
       effects: [
-        {
-          kind: 'dropWhatIsHeld',
-        },
         {
           kind: 'askAgentAboutSelection',
         },
@@ -383,19 +384,6 @@ export function withPeopleFound(state: PageState, workbook: WorkbookReads, found
     },
   };
 }
-export function isEnterHeldInPeopleList(state: PageState, workbook: WorkbookReads, hasWaited: boolean): boolean {
-  let { peopleList } = state;
-  let rows = peopleListRows(state, workbook);
-  if (peopleList === null || rows === null) return false;
-  if ((peopleList.wentTo !== null && peopleList.wentTo !== WENT_UNDER_AGENT) || !(isPeopleSearchUnderWay(peopleList) || hasWaited)) return false;
-  let highlighted = rows[indexOfPeopleListRowGoneTo(peopleList, rows)];
-  if (peopleList.wentTo === WENT_UNDER_AGENT) return highlighted?.kind !== 'person';
-  return (
-    (highlighted?.kind === 'keepAsText' ||
-      (highlighted?.kind === 'offer' && (highlighted.offer.kind === 'day' || highlighted.offer.kind === 'checkbox'))) &&
-    usersOfCell(workbook.cellOf(peopleList.cellId)).length > 0
-  );
-}
 export function shouldWaitForPeopleOnEnter(state: PageState, workbook: WorkbookReads): boolean {
   let { peopleList } = state;
   let rows = peopleListRows(state, workbook);
@@ -408,19 +396,6 @@ export function shouldWaitForPeopleOnEnter(state: PageState, workbook: WorkbookR
 export function peopleListOffersAgent(state: PageState, workbook: WorkbookReads): boolean {
   if (state.peopleList === null) return false;
   return (peopleListRows(state, workbook) ?? []).some((row) => row.kind === 'offer' && row.offer.kind === 'askAgent');
-}
-export function stepOffUnderAgent(state: PageState, workbook: WorkbookReads): PageState | null {
-  let rows = peopleListRows(state, workbook);
-  if (state.peopleList?.wentTo !== WENT_UNDER_AGENT || rows === null) return null;
-  let highlighted = rows[indexOfPeopleListRowGoneTo(state.peopleList, rows)];
-  if (highlighted === undefined || highlighted.kind === 'person') return null;
-  return {
-    ...state,
-    peopleList: {
-      ...state.peopleList,
-      wentTo: peopleListRowKey(highlighted),
-    },
-  };
 }
 export function moveInPeopleList(
   state: PageState,
@@ -574,7 +549,8 @@ export function takePeopleListRow(
   movesOn: boolean,
   hasWaitedForPeople: boolean = false,
 ): PageTransition {
-  let row = peopleListRows(state, workbook)?.find((listed) => peopleListRowKey(listed) === rowKey);
+  let rows = peopleListRows(state, workbook) ?? [];
+  let row = [...rows, ...profilesForBareSign(state, workbook, rows)].find((listed) => peopleListRowKey(listed) === rowKey);
   let closed: PageState = {
     ...state,
     peopleList: null,
@@ -609,8 +585,9 @@ export function takePeopleListRow(
           heldNowCount: 1,
         }
       : null;
+  let closedAndLearned = withProfilesLearned(closedState, [row.profile]);
   return queueEdit(
-    closedState,
+    closedAndLearned,
     enterEntryEdit(listCellId, {
       kind: 'user',
       userId,
@@ -703,16 +680,12 @@ export function addPersonToCell(
     },
   );
 }
-export function removePersonFromCell(state: PageState, workbook: WorkbookReads, userId: string | null, foundBy: CellFoundBy): PageTransition {
+export function removePersonFromCell(state: PageState, workbook: WorkbookReads, { at: index, goesOnTo: nextChip, foundBy }: ChipRemoval): PageTransition {
   if (state.peopleList === null || !state.peopleList.isOfPeopleAlone) return withNoEffects(state);
   let { cellId: listCellId } = state.peopleList;
   let users = usersOfCell(workbook.cellOf(listCellId));
-  let chipGoneTo = chipGoneToInPeopleCell(state, workbook);
-  let userToRemove = userId ?? chipGoneTo;
-  let index = userToRemove === null ? users.length - 1 : users.findIndex((user) => user.userId === userToRemove);
   let removed = users[index];
   if (removed === undefined) return withNoEffects(state);
-  let nextChip = userId === null && chipGoneTo !== null ? (users[index - 1] ?? users[index + 1]) : undefined;
   let [{ name }, a1] = [profileOfUser(state.profilesById, removed), a1OfCellId(workbook, listCellId)];
   let done: PeopleInCellDone | null =
     a1 === null
@@ -730,7 +703,7 @@ export function removePersonFromCell(state: PageState, workbook: WorkbookReads, 
       lastDone: null,
       peopleList: {
         ...state.peopleList,
-        chipGoneTo: nextChip?.userId ?? null,
+        chipGoneTo: nextChip,
       },
     },
     {
@@ -754,7 +727,8 @@ export function pasteIntoPeopleCell(
   workbook: ReadsWithTextMeasurer,
   { copiedCellsAsText, text, pastedTextIs }: Pick<PasteChosen, 'copiedCellsAsText' | 'text' | 'pastedTextIs'>,
 ): PageState | null {
-  if (state.mode.kind !== 'navigating' || peopleChipsOfListCell(state, workbook) === null) return null;
+  let isChipCell = peopleChipsOfListCell(state, workbook) !== null || isSearchingSeveralOptions(state, workbook);
+  if (state.mode.kind !== 'navigating' || !isChipCell) return null;
   let [firstText, ...otherTexts] = parseTsvCells(text)
     .flat()
     .map((cellText: string) => cellText.trim())
@@ -763,34 +737,6 @@ export function pasteIntoPeopleCell(
   if (firstText === undefined) return state;
   if (isFormulaText(firstText)) return null;
   return refreshPeopleList(startEntryEditing(state, workbook, normalizeLineBreaks(firstText), 'cell'), workbook);
-}
-export function chipGoneToInPeopleCell(state: PageState, workbook: WorkbookReads): string | null {
-  let chipGoneTo = state.peopleList?.chipGoneTo ?? null;
-  return peopleChipsOfListCell(state, workbook)?.some(({ userId }) => userId === chipGoneTo) === true ? chipGoneTo : null;
-}
-export function stepAmongPeopleChips(state: PageState, workbook: WorkbookReads, where: FieldStep): StepAmongPeopleChips {
-  let chips = peopleChipsOfListCell(state, workbook) ?? [];
-  let chipGoneTo = chipGoneToInPeopleCell(state, workbook);
-  let index = chipGoneTo === null ? chips.length : chips.findIndex(({ userId }) => userId === chipGoneTo);
-  if (where === 'after' && index === chips.length)
-    return {
-      columnDelta: 1,
-    };
-  if (where === 'before' && index === 0)
-    return {
-      columnDelta: -1,
-    };
-  let nextIndex = (
-    {
-      before: index - 1,
-      after: index + 1,
-      first: 0,
-      caret: chips.length,
-    } satisfies Record<FieldStep, number>
-  )[where];
-  return {
-    chip: chips[nextIndex]?.userId ?? null,
-  };
 }
 export function personInCellMatchingSearch(state: PageState, workbook: WorkbookReads): ProfileOfPerson | null {
   let rows = peopleListRows(state, workbook);
@@ -829,8 +775,15 @@ export function settlePeopleList(before: PageState, state: PageState, workbook: 
         peopleList: null,
       };
 }
-export function peopleListEffects(before: PageState, { state, effects }: PageTransition, workbook: WorkbookReads): PageTransition {
+export function peopleListEffects(before: PageState, { state, effects }: PageTransition, workbook: WorkbookReads, isEveryEditRefused: boolean): PageTransition {
   let { peopleList } = state;
+  let findsPeopleAhead =
+    peopleList === null &&
+    !isEveryEditRefused &&
+    protectionOfMenu(state.menu) === null &&
+    (before.peopleList !== null ||
+      before.profilesById !== state.profilesById ||
+      protectionOfMenu(before.menu) !== null);
   let isSameSearch =
     before.peopleList !== null &&
     peopleList !== null &&
@@ -853,6 +806,13 @@ export function peopleListEffects(before: PageState, { state, effects }: PageTra
             searchedFor: peopleList.searchedFor,
           } satisfies PageEffect,
         ]),
+    ...(findsPeopleAhead
+      ? [
+          {
+            kind: 'findPeopleAhead',
+          } satisfies PageEffect,
+        ]
+      : []),
   ];
   if (state.peopleLookedUpAtChangeCount === state.workbookChangeCount)
     return {
@@ -883,19 +843,27 @@ export const PEOPLE_LIST_GROUP_ORDER: PeopleListGroup[] = ['agent', 'people', 'd
 export const insertOfferKey = (offer: AtMenuOffer): string =>
   offer.kind === 'day' ? offer.day : offer.kind === 'dropdownOfSet' ? offer.set.key : offer.kind;
 export const foldForPeopleSearch = (text: string): string => text.toLowerCase().replaceAll('’', "'");
+
+export const doesOfferLabelMatch = (offer: AtMenuOffer, searchedFor: string): boolean =>
+  doWordsStartWith(offer.kind === 'askAgent' ? askAgentOfferLabel() : offer.label, searchedFor);
+export const doesEnglishLabelMatch = ({ kind, labelInEnglish }: OfferInEnglish, searchedFor: string): boolean =>
+  kind !== 'askAgent' && labelInEnglish !== void 0 && doWordsStartWith(labelInEnglish, searchedFor);
 /** The agent's name as the host gives it (read when asked: it may change after this module loads). */
 export const askAgentOfferLabel = (): string => AGENT_NAME;
 export const insertOfferLabelMatches = (offer: AtMenuOffer, searchedFor: string): boolean =>
-  isFoundByPeopleSearch(offer.kind === 'askAgent' ? askAgentOfferLabel() : offer.label, searchedFor);
+  doesOfferLabelMatch(offer, searchedFor) || doesEnglishLabelMatch(offer, searchedFor);
+
 export const insertOfferMatches = (offer: AtMenuOffer, searchedFor: string): boolean =>
   insertOfferLabelMatches(offer, searchedFor) || (offer.kind === 'dropdownOfSet' && isFoundByPeopleSearch(offer.alsoFoundBy, searchedFor));
-export const insertOffersMatching = (offers: readonly AtMenuOffer[], searchedFor: string): AtMenuOffer[] =>
-  searchedFor === ''
-    ? [...offers]
-    : offers.flatMap((offer): AtMenuOffer[] => {
-        if (offer.kind === 'several') return insertOffersMatching(offer.offers, searchedFor);
-        return insertOfferMatches(offer, searchedFor) ? [offer] : [];
-      });
+
+export const doesOfferMatch = (offer: AtMenuOffer, searchedFor: string): boolean =>
+  doesOfferLabelMatch(offer, searchedFor) || (offer.kind === 'dropdownOfSet' && doWordsStartWith(offer.alsoFoundBy, searchedFor));
+export const insertOffersMatching = function insertOffersMatching(offers: readonly AtMenuOffer[], searchedFor: string): AtMenuOffer[] {
+  if (searchedFor === '') return [...offers];
+  let flatOffers = flattenOffers(offers),
+    matching = flatOffers.filter((offer) => doesOfferMatch(offer, searchedFor));
+  return matching.length > 0 ? matching : flatOffers.filter((offer) => doesEnglishLabelMatch(offer, searchedFor));
+};
 export const stateSelectingOnlyCell = (state: PageState, workbook: ReadsWithTextMeasurer, cellId: CellId): PageState =>
   settleSelectionSeen(
     null,
@@ -971,8 +939,14 @@ export const isPeopleCell = (workbook: WorkbookReads, cellId: CellId): boolean =
   !isTimeCell(workbook, cellId);
 export const profilesHeldByCell = ({ profilesById }: Pick<PageState, 'profilesById'>, workbook: WorkbookReads, cellId: CellId): ProfileOfPerson[] =>
   usersOfCell(workbook.cellOf(cellId)).map((user) => profileOfUser(profilesById, user));
-export const isPeopleCellEditedWithoutList = (state: PageState, workbook: WorkbookReads): boolean =>
-  state.peopleList === null && state.mode.kind === 'editing' && usersOfCell(workbook.cellOf(activeAnchorCell(state, workbook))).length > 0;
+
+export const withPeopleUnderBareSign = (state: PageState, people: ProfileOfPerson[]): PageState =>
+  people.length === 0
+    ? state
+    : {
+        ...state,
+        peopleUnderBareSign: people,
+      };
 export const isAskAgentRowBusy = (rowKey: string, state: PageState, context: PageContext): boolean =>
   rowKey ===
     peopleListRowKey(
@@ -998,17 +972,6 @@ export const askPersonActions = (mode: PageMode): PageEvent[] =>
           kind: 'personAsked',
         },
       ];
-export const withPeopleChipGoneTo = (state: PageState, chipGoneTo: string | null): PageState =>
-  state.peopleList === null
-    ? state
-    : {
-        ...state,
-        peopleList: {
-          ...state.peopleList,
-          chipGoneTo,
-          wentTo: null,
-        },
-      };
 export const isEntryAmongPeople = (state: PageState, workbook: WorkbookReads): boolean =>
   isPeopleCell(workbook, activeAnchorCell(state, workbook)) || peopleChipsOfListCell(state, workbook) !== null;
 export const isEntryInChipCell = (state: PageState, workbook: WorkbookReads): boolean =>
@@ -1064,5 +1027,26 @@ export const isTypingInFormulaBar = ({ mode }: Pick<PageState, 'mode'>): boolean
 export function* graphemesOf(text: string): Generator<string> {
   if (typeof Intl.Segmenter !== 'function') yield* text;
   else for (let { segment } of new Intl.Segmenter().segment(text)) yield segment;
+}
+
+export function doWordsStartWith(words: string, searchedFor: string): boolean {
+  let [folded, foldedSearch] = [foldWordForMatch(words), foldWordForMatch(searchedFor)],
+    afterApostrophes = Array.from(folded.matchAll(/'(?=\p{L}{2})/gu), ({ index }) => folded.slice(index + 1));
+  return [folded, ...folded.split(/\s+/), ...afterApostrophes].some((word) => doesWordMatch(word, foldedSearch));
+}
+
+export function profilesForBareSign(state: PageState, workbook: WorkbookReads, rows: readonly PeopleListRow[]): PersonRow[] {
+  let { peopleList, peopleUnderBareSign } = state;
+  if (peopleList === null || peopleList.found !== null || peopleUnderBareSign === null) return [];
+  let listed = rows.flatMap((row) => (row.kind === 'person' ? [row.profile] : [])),
+    heldByCell = profilesHeldByCell(state, workbook, activeAnchorCell(state, workbook));
+  return peopleUnderBareSign
+    .filter((profile) => !hasProfileOfUser(listed, profile))
+    .slice(0, MAX_PEOPLE_BESIDE_OFFERS - listed.length)
+    .map((profile) => ({
+      kind: 'person',
+      profile: state.profilesById.get(profile.userId) ?? profile,
+      isHeldByCell: hasProfileOfUser(heldByCell, profile),
+    }));
 }
 export const dropLastGrapheme = (text: string): string => Array.from(graphemesOf(text)).slice(0, -1).join('');

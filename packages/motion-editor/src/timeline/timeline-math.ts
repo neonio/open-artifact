@@ -32,9 +32,9 @@ export function xToTime(x: number, total: number, width: number): number {
   return (Math.min(width, Math.max(0, x)) / width) * total;
 }
 
-/** The scene cards' places; a film of one part (or none) has none. */
-export function partSpans(parts: readonly SpanInput[], total: number, width: number): PartSpan[] {
-  if (parts.length < 2) return [];
+/** The editor keeps a single card when its scene is editable, including a cut with hidden neighbors. */
+export function partSpans(parts: readonly SpanInput[], total: number, width: number, includeSingle = false): PartSpan[] {
+  if (parts.length < 2 && (!includeSingle || !parts[0]?.key)) return [];
   return parts.map((part, index) => {
     const left = timeToX(part.playStart, total, width);
     const right = timeToX(part.playStart + part.playDur, total, width);
@@ -63,10 +63,11 @@ export function thumbnailTimes(span: { start: number; dur: number; width: number
   return Array.from({ length: count }, (_, i) => span.start + step * (i + 0.5));
 }
 
-/** Seconds on a card, as its label shows them: `4 s`, `2.5 s`. */
+const SCENE_SECONDS = new Intl.NumberFormat('en', { maximumFractionDigits: 1 });
+
+/** A scene's length as cards and the storyboard show it: `4s`, `2.5s`. */
 export function formatSceneSeconds(seconds: number): string {
-  const rounded = Math.round(seconds * 10) / 10;
-  return `${Number.isInteger(rounded) ? rounded.toFixed(0) : rounded.toFixed(1)} s`;
+  return `${SCENE_SECONDS.format(Math.round(seconds * 10) / 10 + 0)}s`;
 }
 
 /** What moving a scene needs of a part: its scene, and for a part cut from one by hand, that scene. */

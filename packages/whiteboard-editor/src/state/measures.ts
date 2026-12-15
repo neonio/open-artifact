@@ -28,7 +28,7 @@ let scheduled = false;
 
 function sameMeasure(a: ElementMeasure | undefined, b: ElementMeasure | null): boolean {
   if (a === undefined || b === null) return a === undefined && b === null;
-  return a.w === b.w && a.h === b.h && a.sectionH === b.sectionH && a.titleMost === b.titleMost && JSON.stringify(a.label) === JSON.stringify(b.label);
+  return a.w === b.w && a.h === b.h && a.sectionH === b.sectionH && a.titleMost === b.titleMost && JSON.stringify(a.label) === JSON.stringify(b.label) && JSON.stringify(a.rows) === JSON.stringify(b.rows);
 }
 
 function flush(): void {

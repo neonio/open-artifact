@@ -86,6 +86,11 @@ const STOP_MIN_GAP_PX = 2.5;
 export const STOP_HOME_REACH = 1.5;
 
 /** The lengths that play a scene at 0.5×, 1× and 2× its own pace, where its bounds allow them. */
+/** The offered speed (other than 1) a scene `filmDur` seconds long plays at over `length`, or `null`. */
+export function speedAtLength(filmDur: number, length: number): number | null {
+  return SCENE_SPEEDS.find((speed) => speed !== 1 && Math.abs(roundMs(filmDur / speed) - length) < 1e-6) ?? null;
+}
+
 export function speedStops(bounds: LengthBounds): number[] {
   return SCENE_SPEEDS.map((speed) => roundMs(bounds.filmDur / speed)).filter((length) => length >= bounds.min - 1e-9 && length <= bounds.max + 1e-9);
 }

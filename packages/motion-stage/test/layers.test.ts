@@ -53,6 +53,8 @@ test('rows flatten each before what it holds', () => {
 test('a press picks the outermost row first, then one level in each time', () => {
   assert.equal(hitTestLayers(rows, null, at)?.id, 'film:0/div');
   assert.equal(hitTestLayers(rows, 'film:0/div', at)?.id, 'film:0.0/h1');
+  assert.equal(hitTestLayers(rows, 'film:0/div', { ...at, clicks: 1 })?.id, 'film:0/div', 'a second click keeps the picked layer');
+  assert.equal(hitTestLayers(rows, 'film:0/div', { ...at, clicks: 2 })?.id, 'film:0.0/h1', 'a double click goes in');
   assert.equal(hitTestLayers(rows, null, { ...at, deep: true })?.id, 'film:0.0/h1');
   assert.equal(hitTestLayers(rows, null, { ...at, x: 1800, y: 1000 }), null, 'the Background is never picked');
   assert.equal(hitTestLayers(rows, null, { ...at, x: 505, y: 130 })?.id, 'film:0/div', 'slack finds a row just outside its box');
@@ -102,6 +104,7 @@ const asked = {
   leading: 1.2,
   tracking: 0,
   align: null,
+  face: 'sans',
   cls: 'headline',
   kin: '0/1',
   at: 1,
@@ -127,6 +130,10 @@ test('an asked look may tell the styles its words set themselves, and the line s
   assert.equal(isAskedLook({ ...asked, linePx: 0 }), false);
   assert.equal(isAskedLook({ ...asked, linePx: Number.NaN }), false);
   assert.equal(isAskedLook({ ...asked, linePx: null }), false);
+  // The typeface the line shows, where its code names a stack for it.
+  assert.equal(isAskedLook({ ...asked, face: 'serif', shows: 'Fraunces', own: ['face'] }), true);
+  assert.equal(isAskedLook({ ...asked, face: null, shows: null }), true);
+  assert.equal(isAskedLook({ ...asked, face: 3 }), false);
 });
 
 test('a style is the words\' own only where the line took the trial and no word that showed the line\'s value followed', () => {
@@ -143,7 +150,7 @@ test('a style is the words\' own only where the line took the trial and no word 
 });
 
 test('each style is tried with a value other than the line\'s', () => {
-  assert.deepEqual([...OWN_TEXT_STYLES], ['weight', 'italic', 'px', 'tracking', 'ink']);
-  for (const [key, now] of [['weight', 400], ['weight', 700], ['italic', 0], ['italic', 1], ['px', 48], ['tracking', 0], ['tracking', 0.1], ['ink', '#123456'], ['ink', '#222222']] as const)
+  assert.deepEqual([...OWN_TEXT_STYLES], ['weight', 'italic', 'px', 'tracking', 'ink', 'face']);
+  for (const [key, now] of [['weight', 400], ['weight', 700], ['italic', 0], ['italic', 1], ['px', 48], ['tracking', 0], ['tracking', 0.1], ['ink', '#123456'], ['ink', '#222222'], ['face', 'Inter'], ['face', 'sans']] as const)
     assert.notEqual(trialValue(key, now), now, `${key} ${now}`);
 });

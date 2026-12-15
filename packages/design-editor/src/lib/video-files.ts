@@ -5,6 +5,7 @@
  * one is refused.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { shrinkFailureMessage } from '@openartifactsai/editor-kit/video-shrink';
 
 /** Videos one drop or paste adds. */
@@ -46,7 +47,7 @@ export function isMp4Container(head: Uint8Array): boolean {
 /** The note's name: the file name without its extension, at most 60 characters, "Video" when nothing is left. */
 export function videoTitle(name: string): string {
   const title = name.replace(/\.[^./\\]+$/, '').trim();
-  return title ? Array.from(title).slice(0, TITLE_CHARS).join('') : 'Video';
+  return title ? Array.from(title).slice(0, TITLE_CHARS).join('') : uiText('Video');
 }
 
 /** The note's size from the video's pixels: 48 to 1200 wide, at most 8000 tall, keeping its shape. */
@@ -100,21 +101,23 @@ export type VideoRefusal = 'format' | 'quicktime' | 'size' | 'unplayable' | 'unr
 export function videoRefusalMessage(reason: VideoRefusal, replacing = false): string {
   switch (reason) {
     case 'format':
-      return 'Only .mp4, .mov and .webm videos can be added. Convert it to .mp4 (H.264) first.';
+      return uiText('Only .mp4, .mov and .webm videos can be added. Convert it to .mp4 (H.264) first.');
     case 'quicktime':
-      return `This .mov is in an older QuickTime format that can’t be ${replacing ? 'used' : 'added'}. Convert it to .mp4 (H.264) first.`;
+      return replacing
+        ? uiText('This .mov is in an older QuickTime format that can\u2019t be used. Convert it to .mp4 (H.264) first.')
+        : uiText('This .mov is in an older QuickTime format that can\u2019t be added. Convert it to .mp4 (H.264) first.');
     case 'size':
       return shrinkFailureMessage('too-large');
     case 'unplayable':
-      return 'This browser can’t play that video, so it wasn’t added. Try an H.264 .mp4.';
+      return uiText('This browser can\u2019t play that video, so it wasn\u2019t added. Try an H.264 .mp4.');
     case 'unreadable':
-      return 'Couldn’t read that video. Try again.';
+      return uiText('Couldn\u2019t read that video. Try again.');
     case 'storage':
-      return 'No more uploads can be added here right now (storage may be full).';
+      return uiText('No more uploads can be added here right now (storage may be full).');
     case 'no-uploads':
-      return 'Uploads aren’t available in this view, so videos can’t be added.';
+      return uiText('Uploads aren\u2019t available in this view, so videos can\u2019t be added.');
     case 'upload':
-      return 'The video couldn’t be uploaded. Try again in a moment.';
+      return uiText('The video couldn\u2019t be uploaded. Try again in a moment.');
   }
 }
 
@@ -125,10 +128,16 @@ export function uploadRefusal(error: unknown): VideoRefusal {
 }
 
 export const VIDEO_MESSAGES = {
-  readOnly: 'This design is view-only — videos can’t be added.',
-  tooMany: (limit: number) => `Adding the first ${limit} video${limit === 1 ? '' : 's'}. Add the rest separately.`,
-  uploading: (count: number) => (count === 1 ? 'Uploading video' : 'Uploading videos'),
-  noCover: (how: 'dropped' | 'pasted') => `Couldn’t store a cover image for the ${how} video, so it wasn’t added. Try again.`,
-  noNote: (how: 'dropped' | 'pasted') => `Couldn’t add the ${how} video to the canvas. Add it again.`,
-  boardGone: (how: 'dropped' | 'pasted') => `Could not place the ${how} video: that artboard is gone.`,
+  readOnly: uiText('This design is view-only \u2014 videos can\u2019t be added.'),
+  tooMany: (limit: number) => limit === 1 ? uiText('Adding the first video. Add the rest separately.') : uiFormat`Adding the first ${limit} videos. Add the rest separately.`,
+  uploading: (count: number) => (count === 1 ? uiText('Uploading video') : uiText('Uploading videos')),
+  noCover: (how: 'dropped' | 'pasted') => how === 'dropped'
+    ? uiText('Couldn\u2019t store a cover image for the dropped video, so it wasn\u2019t added. Try again.')
+    : uiText('Couldn\u2019t store a cover image for the pasted video, so it wasn\u2019t added. Try again.'),
+  noNote: (how: 'dropped' | 'pasted') => how === 'dropped'
+    ? uiText('Couldn\u2019t add the dropped video to the canvas. Add it again.')
+    : uiText('Couldn\u2019t add the pasted video to the canvas. Add it again.'),
+  boardGone: (how: 'dropped' | 'pasted') => how === 'dropped'
+    ? uiText('Could not place the dropped video: that artboard is gone.')
+    : uiText('Could not place the pasted video: that artboard is gone.'),
 } as const;

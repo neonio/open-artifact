@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 /**
  * Closing a link's address field with the keyboard puts the focus back on
  * the canvas, where Delete would remove the selection. The first Delete or
@@ -70,11 +71,11 @@ export function createCardExit(): CardExit {
 
 /** What the first swallowed Delete says. */
 export function pressAgainMessage(key: string, apple: boolean): string {
-  return `Address field closed. Press ${apple || key === 'Delete' ? 'Delete' : 'Backspace'} again to delete`;
+  return uiFormat`Address field closed. Press ${apple || key === 'Delete' ? 'Delete' : 'Backspace'} again to delete`;
 }
 
-export const ADDRESS_CLOSED = 'Address field closed';
-export const ADDRESS_CLOSED_UNSAVED = 'Address field closed. The address was not saved';
+export const ADDRESS_CLOSED = uiText('Address field closed');
+export const ADDRESS_CLOSED_UNSAVED = uiText('Address field closed. The address was not saved');
 
 /**
  * Where Tab goes among a card's `count` controls from the one at `at`

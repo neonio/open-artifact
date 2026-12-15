@@ -9,7 +9,7 @@ import {
   tableColumnsInAbout,
 } from './pane-state.ts';
 import { readsAsStored } from '../../model/workbook.ts';
-import { splitConditionalFormatBrief, MAX_PICKED_TEXT_LENGTH, MAX_PICKED_CELLS_LISTED, suggestConditionalFormatsPrompt } from './agent-prompts.ts';
+import { splitConditionalFormatBrief, MAX_PICKED_TEXT_LENGTH, MAX_PICKED_CELLS_LISTED, suggestConditionalFormatsPrompt, conditionalFormatsAsAgentIsToldOf, conditionalFormatsByAddressOf } from './agent-prompts.ts';
 import { areasOfRuleRanges } from './descriptions.ts';
 import { cellValueOf } from '../../model/cell-values.ts';
 import { rowNumberAsStored } from '../../model/a1-references.ts';
@@ -71,7 +71,7 @@ export function rulesBriefForAgent(
   oneCorner: CellId,
   otherCorner: CellId,
 ): { told: ConditionalFormatBrief; linesAsTold: LineRuns } | null {
-  let asTold = reads.conditionalFormatsAsAgentIsTold(oneCorner, otherCorner);
+  let asTold = conditionalFormatsAsAgentIsToldOf(reads,oneCorner, otherCorner);
   let told = asTold === null ? null : splitConditionalFormatBrief(asTold);
   let linesAsTold = lineRunsOfSheet(reads, oneCorner.sheetId);
   return told === null || linesAsTold === null
@@ -156,7 +156,8 @@ export function askAgentForMoreSuggestions(state: PageState, reads: WorkbookRead
   let brief = rulesBriefForAgent(reads, ...cornerCellIdsOf(pane.sheetId, forCells));
   if (brief === null) return agentAskFailed(state, pane, 'moreSuggestions');
   let { told, linesAsTold } = brief;
-  let shownRules = reads.conditionalFormatsByAddress(
+  let shownRules = conditionalFormatsByAddressOf(
+    reads,
     pane.sheetId,
     pane.shown.suggestions.flatMap(({ rules, isFromAgent }) => (isFromAgent ? [] : rules)),
   );

@@ -4,7 +4,11 @@ import * as React from 'react';
 import { SMALL_BAR_SELECTOR, MOST_BAR_SELECTOR } from './toolbar/fold.tsx';
 import { MODIFIER_KEYS } from '../state/escape.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
+import { IS_APPLE_SYSTEM_FONT } from '../editor/text-looks.ts';
+import { isTextInputOrEntryEditor } from '../dom/entry-editor.ts';
 import { TOAST_SELECTOR } from '../shell/ui-root.tsx';
+import { isHoldingFocusEvents } from './toolbar-tooltip-values.ts';
+import { CONTEXT_BAR_PART_ATTRIBUTE } from './toolbar-tooltip-values.ts';
 /** A part of the page that holds what was touched, found by its selector in `TOUCH_PLACES`. */
 export type TouchPlaceOfHolder =
   | 'bar_more'
@@ -25,18 +29,18 @@ export type TouchPlace = TouchPlaceOfHolder | 'menu_search' | 'bar_small' | 'bar
 /** The arrow key that moves on to the next tool. */
 export type NextToolArrowKey = 'left' | 'right';
 export function touchPlaceOf(target: Element, isKey: boolean, lastPlace: TouchPlace): TouchPlace {
-  const holder = target.closest(TOUCH_PLACES_SELECTOR);
-  const place = TOUCH_PLACES.find(([, selector]) => holder?.matches(selector) === true)?.[0];
-  const typed: unknown = place === 'menu' ? Reflect.get(holder?.querySelector('input') ?? {}, 'value') : '';
-  if (typeof typed === 'string' && typed !== '') return 'menu_search';
-  const isMoreOpen = () =>
-    lastPlace === 'bar_more' || (target.closest(':root')?.querySelector(`${MORE_TOOLS_SELECTOR}:not([data-ending-style])`) ?? null) !== null;
+  let holder = target.closest(TOUCH_PLACES_SELECTOR),
+    place = TOUCH_PLACES.find(([, selector]) => holder?.matches(selector) === !0)?.[0],
+    isMoreOpen = () =>
+      lastPlace === 'bar_more' ||
+      (target.closest(':root')?.querySelector(`${MORE_TOOLS_SELECTOR}:not([data-ending-style])`) ?? null) !== null;
   if (place === 'bar' && target.closest(PORTAL_SELECTOR) !== null && isMoreOpen()) return 'bar_more';
   let isOnPage = (selector: string) => (target.closest(':root')?.querySelector(selector) ?? null) !== null;
   if (place === 'bar' && isOnPage(SMALL_BAR_SELECTOR)) return 'bar_small';
   if (place === 'bar' && isOnPage(MOST_BAR_SELECTOR)) return 'bar_most';
-  if (place !== undefined && !(place === 'cells' && isKey)) return place;
-  if (target.closest(PORTAL_SELECTOR) !== null) return lastPlace === 'cells' || lastPlace === 'key' ? 'card' : lastPlace;
+  if (place !== void 0 && !(place === 'cells' && isKey)) return place;
+  if (target.closest(PORTAL_SELECTOR) !== null)
+    return lastPlace === 'cells' || lastPlace === 'key' ? 'card' : lastPlace;
   return isKey ? 'key' : 'other';
 }
 export function watchTouchedPlaces(
@@ -129,16 +133,26 @@ export function ToolbarTooltip({ name, shortcut, side, isShut = false, children 
       open: false,
     })}>{React.cloneElement(children, handlers)}</Tooltip>;
 }
-export const CONTEXT_BAR_PART_ATTRIBUTE = 'data-part-of-context-bar';
+
+/** On a system that hands typing to an input method late, keeps focus events in `root` from reaching the page while focus is moved again. */
+export function holdFocusEventsDuringTyping(root: EventTarget, isNeeded = IS_APPLE_SYSTEM_FONT) {
+  if (isNeeded) for (let type of HELD_FOCUS_EVENTS) root.addEventListener(type, stopHeldFocusEvent, !0);
+}
 export const isInClosingContextBar = (element: Element | null) =>
   (element?.closest('[data-part-of-context-bar][data-ending-style]') ?? null) !== null;
 export const isWithinToolbarOrContextBar = (toolbar: Element, relatedTarget: Element | null) =>
   relatedTarget !== null && (toolbar.contains(relatedTarget) || relatedTarget.closest('[data-part-of-context-bar]') !== null);
+
+export const HELD_FOCUS_EVENTS = ['blur', 'focusout', 'focus', 'focusin', 'change'];
+
+export const stopHeldFocusEvent = (event: Event) => {
+  if (isHoldingFocusEvents) event.stopImmediatePropagation();
+};
 export const MORE_TOOLS_SELECTOR = `[${CONTEXT_BAR_PART_ATTRIBUTE}=more]`;
 export const TOUCH_PLACES: [TouchPlaceOfHolder, string][] = [
   ['bar_more', MORE_TOOLS_SELECTOR],
-  ['bar', '.sheet-menu-at-tool'],
-  ['menu', '.sheet-menu-with-field'],
+  ['bar', '.sheet-menu-with-field'],
+  ['menu', '[data-menu-on-cells]'],
   ['bar', `.sheet-context-bar,[${CONTEXT_BAR_PART_ATTRIBUTE}]`],
   ['top', '.sheet-formula-row,.sheet-view-tools,.sheet-pivot-table-bar,.sheet-connected-table-bar'],
   ['tabs', '.sheet-bar'],
@@ -157,3 +171,5 @@ export const hasClosestMethod = (value: EventTarget | null): value is Element =>
 export const TOUCH_EVENT_TYPES = ['keydown', 'pointerdown', 'mousedown', 'wheel', 'drop'];
 export const COUNTED_POINTER_TYPES = ['touch', 'pen'];
 export const PLACEHOLDER_MOUNT_SELECTOR = '.sheet-placeholder-mount';
+export { watchCompositionAfterFocus, isHoldingFocusEvents, COMPOSITION_WATCH_MS, COMPOSITION_EVENTS, InFormatMenuContext } from './toolbar-tooltip-values.ts';
+export { CONTEXT_BAR_PART_ATTRIBUTE } from './toolbar-tooltip-values.ts';

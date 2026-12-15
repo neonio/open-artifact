@@ -56,7 +56,10 @@ export interface MixedPayload {
 }
 
 /** What a copy holds. */
-export type ClipboardPayload = ElementsPayload | ObjectsPayload | MixedPayload;
+export type ClipboardPayload = (ElementsPayload | ObjectsPayload | MixedPayload) & {
+  /** Bytes for pastes into a different editor. Never fetch addresses from the clipboard. */
+  transfer?: { tab: string; images: [string, string][] };
+};
 
 /**
  * Copied elements of several artboards in the simplest shape that holds
@@ -88,17 +91,33 @@ const LEGACY_MARKER = 'data-open-artifact-design';
 
 function encode(payload: ClipboardPayload): string {
   const bytes = new TextEncoder().encode(JSON.stringify(payload));
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary);
+  // Keep each spread small. Full chunks are multiples of three so only the final one may need padding.
+  const chunkSize = 3 * 4096;
+  const encoded: string[] = [];
+  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+    const chunk = bytes.subarray(offset, offset + chunkSize);
+    encoded.push(btoa(String.fromCharCode(...chunk)));
+  }
+  return encoded.join('');
 }
 
 function decode(text: string): ClipboardPayload | null {
   try {
     const binary = atob(text);
-    const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = binary.charCodeAt(i);
     const value = JSON.parse(new TextDecoder().decode(bytes)) as ClipboardPayload;
-    return value && (value.kind === 'elements' || value.kind === 'objects' || (value.kind === 'mixed' && Array.isArray(value.elements))) ? value : null;
+    if (!value || typeof value !== 'object') return null;
+    if (value.kind === 'objects') {
+      if (!Array.isArray(value.boards) || !Array.isArray(value.notes)) return null;
+      if (!value.boards.every(b => b && typeof b.path === 'string' && typeof b.source === 'string' && b.entry &&
+          [b.entry.x, b.entry.y, b.entry.w, b.entry.h].every(Number.isFinite) && b.entry.w > 0 && b.entry.h > 0 &&
+          (b.entry.title === undefined || typeof b.entry.title === 'string'))) return null;
+      if (!value.notes.every(n => n && Number.isFinite(n.x) && Number.isFinite(n.y))) return null;
+      return value;
+    }
+    const elements = value.kind === 'mixed' ? value.elements : [value];
+    return Array.isArray(elements) && elements.every(part => part?.kind === 'elements' && typeof part.board === 'string' && Array.isArray(part.html) && part.html.every((html: unknown) => typeof html === 'string')) ? value : null;
   } catch {
     return null;
   }
@@ -118,7 +137,7 @@ export function clipboardData(payload: ClipboardPayload): { html: string; text: 
     const body = payload.elements.map((part) => part.standalone ?? part.html.join('\n')).join('\n');
     return { html: `<meta ${MARKER}="${encode(kept)}">${body}`, text: body };
   }
-  const text = [...payload.boards.map((b) => b.entry.title ?? b.path), ...payload.notes.map((n) => n.text).filter(Boolean)].join('\n');
+  const text = [...payload.boards.map((b) => b.entry.title ?? b.path), ...payload.notes.map((n) => n.kind === 'section' ? n.name : n.text).filter(Boolean)].join('\n');
   return { html: `<meta ${MARKER}="${encode(payload)}">`, text };
 }
 
@@ -135,7 +154,7 @@ export function payloadFromHtml(html: string): ClipboardPayload | null {
     const boards: Extract<ClipboardPayload, { kind: 'objects' }>['boards'] = [];
     const stems = new Set<string>();
     for (const board of value.data.artboards) {
-      if (!board || typeof board.src !== 'string' || typeof board.stem !== 'string' || !board.stem || stems.has(board.stem) || board.stem.includes('/') || ![board.dx, board.dy, board.w, board.h].every(Number.isFinite)) return null;
+      if (!board || typeof board.src !== 'string' || typeof board.stem !== 'string' || !board.stem || stems.has(board.stem) || board.stem.includes('/') || ![board.dx, board.dy, board.w, board.h].every(Number.isFinite) || board.w <= 0 || board.h <= 0) return null;
       stems.add(board.stem);
       boards.push({ path: board.stem + '.dc.html', source: board.src, entry: { x: board.dx, y: board.dy, w: board.w, h: board.h, title: board.stem } });
     }

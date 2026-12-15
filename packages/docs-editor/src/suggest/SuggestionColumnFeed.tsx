@@ -13,12 +13,14 @@ import { useOpenSuggestions } from './model.ts';
 import { SuggestionCardView } from './SuggestionCard.tsx';
 import { useStackFocus } from './SuggestionMargin.tsx';
 import { useFoldedSuggestions } from './use-folded.ts';
+import { useSuggest } from './store.ts';
 
 const FEED = 'suggestions';
 
 export function SuggestionColumnFeed(): ReactNode {
   const drawn = useMarginColumn(state => state.mode !== 'off');
-  return drawn ? <Feed /> : null;
+  const shown = useSuggest(state => state.cardsShown);
+  return drawn && shown ? <Feed /> : null;
 }
 
 function Feed(): null {

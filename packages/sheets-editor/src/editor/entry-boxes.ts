@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { STANDS_IN_FOR_INPUT_ATTRIBUTE } from '../dom/grid-role.ts';
 import * as ReactDOM from 'react-dom';
 import { isEntryUntouched } from '../formulas/reference-pointing.ts';
 import { diffTexts } from './text-looks.ts';
@@ -159,14 +160,13 @@ export function useEntryBoxes(store: EntryBoxStore, { cell, formulaBar }: EntryB
     let onBeforeInput = (event: Event) => {
       let { target } = event;
       if (target === typingBox && typingBox !== null) textBeforeInput = typingBox.value;
-      if (
+      let isLineBreak =
         event instanceof InputEvent &&
         (event.inputType === 'insertLineBreak' ||
           event.inputType === 'insertParagraph' ||
-          (event.inputType === 'insertText' && event.data === '\r')) &&
-        (target === cell.current || target === formulaBar.current)
-      )
-        event.preventDefault();
+          (event.inputType === 'insertText' && event.data === '\r'));
+      let isStandIn = target instanceof Element && target.hasAttribute(STANDS_IN_FOR_INPUT_ATTRIBUTE);
+      if (isLineBreak && (target === cell.current || target === formulaBar.current || isStandIn)) event.preventDefault();
     };
     let pasteAddressOverWords = (box: EntryEditorElement | HTMLTextAreaElement, link: Pick<AddressPastedOverWords, 'address' | 'start' | 'end'>) => {
       let { value, selectionEnd } = box;
@@ -311,7 +311,6 @@ export function useEntryBoxes(store: EntryBoxStore, { cell, formulaBar }: EntryB
     [cell, formulaBar, writtenLog],
   );
 }
-export let ENTRY_EDITOR_GAP = 6;
 export const typingBoxOf = (mode: PageMode, boxes: EntryBoxes): EntryBox | null => (mode.kind === 'editing' ? boxes[mode.typingIn].current : null);
 export const composingBoxes = new WeakSet<EventTarget>();
 isPastingIntoEntry = false;

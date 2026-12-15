@@ -1,15 +1,5 @@
 import type { DecimalSignName, Edit, EditOf, SheetId, TextPasted, TextThatNoCellShows } from '@openartifactsai/sheets-core';
-import {
-  textMatchesFind,
-  MAX_FIND_SHOWN_CHARACTERS,
-  isFindHit,
-  numberTextMatchesFind,
-  findQueryOf,
-  isModalOpen,
-  findHitsReadyToStep,
-  indexOfActiveFindHit,
-  stepFindHit,
-} from './find.ts';
+import { textMatchesFind, MAX_FIND_SHOWN_CHARACTERS, isFindHit, numberTextMatchesFind, findQueryOf, isModalOpen, findHitsReadyToStep, indexOfActiveFindHit, stepFindHit, hasOnlyPlainQuotes } from './find.ts';
 import { formulaTextOf, cellInputText, cellValueOf } from '../model/cell-values.ts';
 import { stripTextPrefixQuote, textAsTypedInput, sanitizeCellText } from '../model/cell-text.ts';
 import { stripGroupSeparators, parsePlainNumber } from '../format/number-signs.ts';
@@ -19,6 +9,7 @@ import { withNoEffects } from '../state/transitions.ts';
 import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
 import { withoutOtherRanges } from '../selection/several-ranges.ts';
 import { selectionAtCell } from '../selection/model.ts';
+import { escapeRegexChars, characterClassOf } from '../chips/list-on-press.ts';
 import { shownCellOf } from '../grid/formulas-shown.ts';
 import { makeIsCellFilteredOut } from '../tables/filtered-rows.ts';
 import type { CellsCountedOffer, Find, FindOptions, PageState, UndoOffer } from '../state/initial-state.ts';
@@ -133,7 +124,7 @@ export function* cellsToSearch(state: PageState, reads: WorkbookReads, find: Fin
       if (mergedArea === null || (mergedArea.topRowIndex === rowIndex && mergedArea.leftColumnIndex === columnIndex)) yield cellId;
     }
 }
-export function replaceAllEdits(state: PageState, reads: WorkbookReads, find: FindQuery, replacement: string): ReplaceAllFound | null {
+export function replaceAllEdits(state: PageState, reads: WorkbookReads, find: FindQuery, replacement: string, mostCells: number): ReplaceAllFound | null {
   let pattern = findPatternOf(find.text, find);
   let cells: TextPasted[] = [];
   let shownByFormulas = new Map<string, string>();
@@ -153,7 +144,7 @@ export function replaceAllEdits(state: PageState, reads: WorkbookReads, find: Fi
       cells.push({
         ...cellRefOf(cellId),
         text: outcome.write,
-      }) > MAX_CELLS_REPLACED
+      }) > mostCells
     )
       return null;
   }
@@ -204,12 +195,12 @@ export function countLeftAfterReplaceAll(
 }
 export function replaceInEveryCell(
   state: PageState,
-  { reads, areFormulasLeft }: PageContext,
+  { reads, areFormulasLeft, isPolishOn }: PageContext,
   find: Find,
   replacement: string,
 ): PageTransition {
   let findInSheet = findQueryOf(find, reads, state.sheetId);
-  let found = replaceAllEdits(state, reads, findInSheet, replacement);
+  let found = replaceAllEdits(state, reads, findInSheet, replacement, isPolishOn ? MAX_CELLS_REPLACED_ALL : MAX_CELLS_REPLACED);
   if (found === null)
     return withNoEffects({
       ...state,
@@ -386,8 +377,12 @@ export function replaceFound(state: PageState, context: PageContext, { text, whe
 }
 export const REGEX_SPECIAL_PATTERN = /[.*+?^${}()|[\]\\]/g;
 export const findPatternOf = (text: string, { matchesCase }: Pick<FindQuery, 'matchesCase'>): RegExp =>
-  new RegExp(text.replaceAll(REGEX_SPECIAL_PATTERN, String.raw`\$&`), matchesCase ? 'gu' : 'giu');
+  matchesCase || !hasOnlyPlainQuotes(text)
+    ? new RegExp(escapeRegexChars(text), matchesCase ? 'gu' : 'giu')
+    : new RegExp(escapeRegexChars(text).replaceAll(/['" ]/gu, characterClassOf), 'giu');
 export const MAX_CELLS_REPLACED = 3000;
+/** How many cells one replace may change once the find bar shows its options. */
+export const MAX_CELLS_REPLACED_ALL = 100000;
 export const findCellKeyOf = ({ rowId, columnId }: Pick<CellId, 'rowId' | 'columnId'>): string => `${rowId} ${columnId}`;
 export const shownTextOf = (reads: WorkbookReads, cellId: CellId): string =>
   shownCellText(reads.cellOnShowIn(cellId), MAX_FIND_SHOWN_CHARACTERS, reads.decimalSign).text;

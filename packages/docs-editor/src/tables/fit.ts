@@ -83,6 +83,8 @@ export function cellFit(cell: PMNode, columns: readonly number[]): CellFit {
     if (width > 0) set += width;
     else auto += 1;
   }
+  // Once every column under this cell has a width, even a short word can wrap to fit it.
+  if (!auto && set) return { wrap: null, chars: 0, min: set };
   const { wrap, chars } = wrapOf(longestLine(cell), () => longestWord(cell), columns.length > 1);
   return { wrap, chars, min: set > 0 ? set + auto * AUTO_COLUMN : null };
 }
@@ -134,6 +136,25 @@ export const SIDE_GUTTER: Readonly<Record<PageSide, number>> = { rail: 0, icons:
 export function tableRoom(text: { left: number; width: number }, scroller: { left: number; contentWidth: number; paddingRight: number }, side: PageSide): number {
   const right = scroller.left + scroller.contentWidth - scroller.paddingRight - SIDE_GUTTER[side];
   return Math.max(text.width, Math.floor(right - text.left));
+}
+
+/** An automatic table can use both margins, up to the page's wide measure, or the right margin alone if larger. */
+export function tableLimit(room: number, lead: number): number {
+  return Math.max(room, Math.min(1200, room + lead));
+}
+
+/** Beyond the text width both edges move. Convert travel of the right edge back to the whole width. */
+export function widthAtEdge(width: number, delta: number, text: number): number {
+  const edge = width - Math.max(0, width - text) / 2 + delta;
+  return edge + Math.max(0, edge - text);
+}
+
+/** Centre a wide table on the text within the available margins. One too wide to fit scrolls from the text edge. */
+export function tableShift(width: number, text: number, room: number, available: number): number {
+  // Collapsed borders can add one pixel to the sum of the columns.
+  if (width <= text || width > available + 1) return 0;
+  width = Math.min(width, available);
+  return Math.max(width - room, Math.min(available - room, (width - text) / 2));
 }
 
 /** Room kept at the page's left edge for a table scrolled to the left. */

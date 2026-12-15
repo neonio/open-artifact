@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { announceFromField, prepareFieldAnnounce, type FieldAnnounceTarget } from '../src/field-announce.ts';
+import { FIELD_NOTICE_MS, announceFromField, noticeFromField, prepareFieldAnnounce, repeatGate, showFieldNoticesWith, type FieldAnnounceTarget } from '../src/field-announce.ts';
 
 /** A span of the tiny DOM below. */
 interface FakeSpan {
@@ -63,5 +63,53 @@ describe('a number field saying what it did', () => {
     assert.equal(region.textContent, 'Changed to 0. Blur can’t go lower.');
     announceFromField(field, '');
     assert.equal(region.textContent, 'Changed to 0. Blur can’t go lower.');
+  });
+});
+
+describe('a number field telling what it did, with nothing else to take it', () => {
+  it('lets the same message through once in its window, and others meanwhile', () => {
+    const gate = repeatGate(6000);
+    assert.equal(gate('Changed to 32.', 0), true);
+    assert.equal(gate('Changed to 32.', 5999), false);
+    assert.equal(gate('Changed to 0.', 100), true);
+    assert.equal(gate('Changed to 32.', 6000), true);
+  });
+
+  it('shows it in a toast for six seconds where the page shows toasts, not twice in that time', () => {
+    const shown: string[] = [];
+    const stop = showFieldNoticesWith((message) => {
+      shown.push(message);
+      return true;
+    });
+    try {
+      const { field, body } = fakeField(null);
+      noticeFromField(field, 'Changed to 32. Size can\u2019t go higher.', 1000);
+      noticeFromField(field, 'Changed to 32. Size can\u2019t go higher.', 1000 + FIELD_NOTICE_MS - 1);
+      noticeFromField(field, 'Changed to 1. Size can\u2019t go lower.', 2000);
+      noticeFromField(field, 'Changed to 32. Size can\u2019t go higher.', 1000 + FIELD_NOTICE_MS);
+      assert.deepEqual(shown, ['Changed to 32. Size can\u2019t go higher.', 'Changed to 1. Size can\u2019t go lower.', 'Changed to 32. Size can\u2019t go higher.']);
+      assert.equal(body.children.length, 0, 'the toast is what screen readers hear');
+    } finally {
+      stop();
+    }
+  });
+
+  it('also says it from the field when the toast cannot reach screen readers', () => {
+    const stop = showFieldNoticesWith(() => false);
+    try {
+      const dialog = host();
+      const { field } = fakeField(dialog);
+      noticeFromField(field, 'Nothing changed. Size takes a number in px.', 0);
+      assert.equal(dialog.children[0]!.textContent, 'Nothing changed. Size takes a number in px.');
+    } finally {
+      stop();
+    }
+  });
+
+  it('only says it from the field on a page without toasts', () => {
+    const { field, body } = fakeField(null);
+    noticeFromField(field, 'Minus sign ignored. Size doesn\u2019t take negative numbers.', 0);
+    noticeFromField(field, 'Minus sign ignored. Size doesn\u2019t take negative numbers.', 1);
+    assert.equal(body.children[0]!.textContent, 'Minus sign ignored. Size doesn\u2019t take negative numbers.\u00a0', 'said again: no toasts, no gate');
   });
 });

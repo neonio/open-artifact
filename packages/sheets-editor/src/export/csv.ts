@@ -5,6 +5,7 @@ import { csvFileName } from './file-names.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { CellArea } from '../selection/model.ts';
 import type { CsvFile } from './file-export.ts';
+import type { OpenedWorkbook } from '../engine/worker-workbook.ts';
 /** The shown texts of a sheet's cells, by row index and then by column index. */
 export type CsvTextsByRow = Map<number, Map<number, string>>;
 export function csvLineOf(fields: readonly string[]): string {
@@ -121,3 +122,16 @@ export const csvField = (field: string): string =>
  (CSV_NEEDS_QUOTES_PATTERN.test(field) ? quoteCsvField(field) : field);
 export const CSV_LEADING_SIGN_PATTERN = /^ *[+-]/;
 export const MAX_CSV_CELLS = 5000000;
+
+/** The workbook's saved state, and word when it changes. */
+type SavingOfWorkbook = Pick<OpenedWorkbook, 'hasUnsavedEdits' | 'saving' | 'onSavingChanged'>;
+/** Settles once nothing is unsaved, or saving has stopped short of it (failed or held back), so that waiting ends either way. */
+export const untilWorkbookSaved = (workbook: SavingOfWorkbook): Promise<void> =>
+  new Promise((resolve) => {
+    let isSettled = () => !workbook.hasUnsavedEdits() || !['saving', 'allSaved'].includes(workbook.saving());
+    if (isSettled()) return resolve();
+    let stopWatching = workbook.onSavingChanged(() => {
+      if (!isSettled()) return;
+      (stopWatching(), resolve());
+    });
+  });

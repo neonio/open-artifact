@@ -89,6 +89,10 @@ describe('sanitizeHtml', () => {
     assert.match(out, /<img src="https:\/\/e\.com\/a\.png">/);
   });
 
+  it('drops the named-part marker of component content', () => {
+    assert.equal(sanitizeHtml('<b dc-slot="badge" class="x">New</b>'), '<b class="x">New</b>');
+  });
+
   it('unwraps documents and breaks template holes', () => {
     const out = sanitizeHtml('<html><body><p>Hi {{name}}</p></body></html>');
     assert.match(out, /^<p>Hi \{​\{name\}​\}<\/p>$|^<p>Hi \{​\{name}}<\/p>$/);

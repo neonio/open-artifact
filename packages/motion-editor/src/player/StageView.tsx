@@ -5,6 +5,7 @@ import { useUi } from '../stores/ui.ts';
 import { useToolbarPlace } from '../transport/Transport.tsx';
 import { fitBox, type Size } from './fit.ts';
 import { useStageOverlays } from './overlays.ts';
+import { watchThumbnailFrame } from '../thumbnail/cover.ts';
 
 const DEFAULT_FILM: Size = { width: 1920, height: 1080 };
 
@@ -56,6 +57,8 @@ export function StageView({ under, children }: { under?: ReactNode; children?: R
     engine.attach(container);
     return () => engine.detach(container);
   }, []);
+
+  useEffect(() => (frames.current === null ? undefined : watchThumbnailFrame(frames.current)), []);
 
   const placed = box ?? { left: 0, top: 0, width: 0, height: 0 };
   const scale = film.width > 0 ? placed.width / film.width : 1;

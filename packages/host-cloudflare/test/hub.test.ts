@@ -498,7 +498,10 @@ test('webhook delivery in the hub survives an alarm cut short and a failed run: 
   // The alarm starts a run whose POST never answers: the object is evicted then.
   alarm = null;
   void hub.alarm();
-  await tick(50);
+  // Until the POST is made, not a fixed time: before it the run makes its D1 queries (each a turn of the event loop)
+  // and signs, which on a busy runner takes longer than any guess.
+  const deadline = Date.now() + 10_000;
+  while (posts.length === 0 && Date.now() < deadline) await tick(5);
   assert.deepEqual(posts, [`fb_${wake.id}`]);
   assert.equal(hub.stats().webhooksDue, clock + WEBHOOK_LEASE_MS, 'a fallback due time');
   assert.ok(wanted().includes(ada.id), 'the wants stay until a run ends');

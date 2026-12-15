@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactElement, type ReactNode } from 'react';
 import { ChevronRight, MessageSquare, RotateCw, TriangleAlert } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
-import { Button, IconButton, Tooltip, cn } from '@openartifactsai/ui';
+import { Button, IconButton, cn } from '@openartifactsai/ui';
 import {
   describeToolCallGot,
   type CalculationSource,
@@ -23,11 +23,12 @@ import { describeCalculationArguments, splitCalculationCodeArguments } from './c
 import { CODE_BOX_CLASS, CollapsibleCodeBlock, CopyButton, HighlightedCode, HighlightedCodePieces, LabeledField, type PlaceRenderer } from './code.tsx';
 import { getQueryArgumentViews, type QueryArgumentView } from './args.ts';
 import { useFocusHandoff } from './focus.ts';
-import { hasRefreshAction, isDatasetLoading, type ConnectionStates, type SourceRowStatus } from './grouping.ts';
+import { hasRefreshAction, type ConnectionStates, type SourceRowStatus } from './grouping.ts';
 import { parseDisplayedNumbers } from '../page/numbers.ts';
-import { getResultFreshness, type FocusedNumber } from './result.ts';
+import type { FocusedNumber } from './result.ts';
 import { SourceRow, useBusyTracker, type ConnectSource } from './SourceRow.tsx';
-import { getPlacedParameterNames, splitCodePiecesByLengths, tokenizeHighlightedCode, type CodeReading } from './sql.ts';
+import { FilterReference } from './QueryFilters.tsx';
+import { splitCodePiecesByLengths, tokenizeHighlightedCode } from './sql.ts';
 import {
   CALLS_LABEL,
   COPY_FORMULA_LABEL,
@@ -39,18 +40,15 @@ import {
   FORMULA_CODE_LABEL,
   INPUTS_LABEL,
   LOADER_CODE_LABEL,
-  LOADING_LABEL,
   NOTHING_LINKS_HERE_MESSAGE,
   NOT_READ_BY_PAGE_MESSAGE,
   REFRESHING_LABEL,
   REFRESH_LABEL,
-  SET_BY_THE_PAGE_LABEL,
   WAITING_ON_WORDS,
   WHAT_THE_ERROR_SAID_LABEL,
   calculationArgumentUsageLabel,
   copyNamedLabel,
   describeToolCallLine,
-  formatParameterValue,
   noToolNamedMessage,
   notInArtifactMessage,
   refreshSourceLabel,
@@ -60,26 +58,8 @@ const MAX_ANNOUNCEMENT_LENGTH = 300;
 
 export const QUERY_ARGUMENT_WELL_CLASS = cn(CODE_BOX_CLASS, 'min-h-7 whitespace-pre-wrap [overflow-wrap:anywhere]');
 
-/** A filter's name in an argument; its tooltip says the value the page set. */
-export function ParameterTooltip({ name, params }: { name: string; params: Parameters }): ReactElement {
-  return (
-    <Tooltip
-      label={
-        <span className="flex flex-col">
-          <span className="font-mono">{formatParameterValue(params[name])}</span>
-          <span className="opacity-70">{SET_BY_THE_PAGE_LABEL}</span>
-        </span>
-      }
-    >
-      <span tabIndex={0} className="rounded bg-accent/15 px-0.5 text-accent underline decoration-dotted underline-offset-2 outline-none focus-visible:outline-2 focus-visible:outline-accent">
-        {name}
-      </span>
-    </Tooltip>
-  );
-}
-
 function usePlaceRenderer(params: Parameters): PlaceRenderer {
-  return useMemo(() => (name: string, index: number) => <ParameterTooltip key={index} name={name} params={params} />, [params]);
+  return useMemo(() => (name: string, index: number) => <FilterReference key={index} name={name} params={params} />, [params]);
 }
 
 export function QueryArgumentValue({ arg, params }: { arg: QueryArgumentView; params: Parameters }): ReactElement {
@@ -89,19 +69,6 @@ export function QueryArgumentValue({ arg, params }: { arg: QueryArgumentView; pa
     <CollapsibleCodeBlock label={arg.name}>
       <HighlightedCode code={arg.text} lang={arg.lang} {...(arg.quotes === undefined ? {} : { quotes: arg.quotes })} laidOut place={place} />
     </CollapsibleCodeBlock>
-  );
-}
-
-/** The filters an argument's typed text places, each with its tooltip (nothing when it places none). */
-export function ParameterPlaceholderList({ text, reading, params }: { text: string; reading: CodeReading; params: Parameters }): ReactElement | null {
-  const names = getPlacedParameterNames(text, reading);
-  if (names.length === 0) return null;
-  return (
-    <div className="flex flex-wrap gap-1.5 font-mono text-xs">
-      {names.map((name) => (
-        <ParameterTooltip key={name} name={name} params={params} />
-      ))}
-    </div>
   );
 }
 
@@ -407,42 +374,29 @@ export function CalculationWaits({ inputs, lookup, onSelect }: { inputs: readonl
 export interface SourceHeaderActionsProps {
   ds: Dataset;
   run: DatasetRun;
-  now: number;
-  /** Nothing else on the page refreshes this source. */
   alone?: boolean;
   onRefresh: (dataset: Dataset) => void;
 }
 
-/** How fresh a source is, and its Refresh button. */
-export function SourceHeaderActions({ ds, run, now, alone = false, onRefresh }: SourceHeaderActionsProps): ReactElement {
-  const freshness = isDatasetLoading(ds, run) && run.status !== 'running' ? { text: LOADING_LABEL, heard: LOADING_LABEL } : getResultFreshness(ds, run, now);
-  const running = run.status === 'running';
+export function SourceHeaderActions({ ds, run, alone = false, onRefresh }: SourceHeaderActionsProps): ReactElement | null {
+  if (!hasRefreshAction(ds, run, alone)) return null;
+  const busy = run.status === 'running';
   return (
-    <>
-      {freshness.text === '' ? null : (
-        <span className="truncate text-xs text-fg-muted" title={'title' in freshness ? freshness.title : undefined}>
-          <span aria-hidden>{freshness.text}</span>
-          <span className="sr-only">{freshness.heard}</span>
-        </span>
-      )}
-      {hasRefreshAction(ds, run, alone) ? (
-        <IconButton
-          size="sm"
-          label={running ? REFRESHING_LABEL : REFRESH_LABEL}
-          aria-label={refreshSourceLabel(ds.title || ds.id)}
-          aria-busy={running || undefined}
-          disabled={running}
-          icon={<RotateCw className={cn('size-3.5', running && 'animate-spin')} />}
-          onClick={() => onRefresh(ds)}
-        />
-      ) : null}
-    </>
+    <IconButton
+      size="sm"
+      label={busy ? REFRESHING_LABEL : REFRESH_LABEL}
+      aria-label={refreshSourceLabel(ds.title || ds.id)}
+      aria-busy={busy || undefined}
+      disabled={busy}
+      icon={<RotateCw className={cn('size-3.5', busy && 'animate-spin')} />}
+      onClick={() => onRefresh(ds)}
+    />
   );
 }
 
 export interface DetailSection {
   id: string;
-  title: string;
+  title: ReactNode;
   body: ReactNode;
 }
 

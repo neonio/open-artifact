@@ -21,7 +21,6 @@ export interface ImportPreviewCellRead {
   cell: ImportPreviewCell;
   /** What the cell holds: the value read, the text kept, the cell itself for true or false, nothing when blank. */
   held: ImportPreviewCell | ReadInput | string | null;
-  hasAFormatOfItsOwn: boolean;
 }
 /** The options of a dropdown made for labels, with their colors. */
 export type DropdownOptionsOfLabels = (labels: string[]) => { label: string; color: Color }[];
@@ -69,7 +68,6 @@ export function previewCellsUnderReading(reading: ImportReading, texts: string[]
       return {
         cell,
         held: cell,
-        hasAFormatOfItsOwn: false,
       };
     });
   let read = reads.textsUnderAColumnReading(reading, texts);
@@ -81,14 +79,12 @@ export function previewCellsUnderReading(reading: ImportReading, texts: string[]
           kind: 'blank',
         },
         held: null,
-        hasAFormatOfItsOwn: false,
       };
     if (readText?.kind === 'fits') {
       let numberFormat = readText.numberFormat ?? read?.numberFormat ?? null;
       return {
         cell: previewCellOfValue(readText.input, numberFormat, reads),
         held: readText.input,
-        hasAFormatOfItsOwn: readText.numberFormat !== null,
       };
     }
     return {
@@ -97,7 +93,6 @@ export function previewCellsUnderReading(reading: ImportReading, texts: string[]
         shown: text,
       },
       held: text,
-      hasAFormatOfItsOwn: false,
     };
   });
 }

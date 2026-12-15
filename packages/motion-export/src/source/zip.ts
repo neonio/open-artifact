@@ -1,4 +1,4 @@
-import { CODE_SETTINGS, RETOUCHED_MODULE, exportedRetouchedText, parseRetouchedRecord } from '@openartifactsai/motion-core';
+import { sharedCopy, CODE_SETTINGS, RETOUCHED_MODULE, exportedRetouchedText, parseRetouchedRecord } from '@openartifactsai/motion-core';
 import type { Film, FilmAsset, FilmModule } from '@openartifactsai/motion-core';
 import { packZip } from '@openartifactsai/wasm-export';
 import { BYTES_PER_MEBIBYTE, SourceExportError, exportAbortError, isAborted, wholeMegabytes } from '../errors.ts';
@@ -13,6 +13,7 @@ export const SOURCE_MAX_BYTES = CODE_SETTINGS.maxMb * BYTES_PER_MEBIBYTE;
 
 export interface SourceZipInput {
   title: string;
+  transcript?: string;
   /** The film as read from the store. */
   film: Film;
   /** An asset's bytes (an upload fetched, a `data:` URI decoded); null when it cannot be read. */
@@ -44,7 +45,8 @@ async function readAssets(input: SourceZipInput, maxBytes: number): Promise<Sour
     if (bytes === null) throw new SourceExportError(words.assetUnreadable(asset.name), 'unreadable');
     total += bytes.byteLength;
     if (total > assetLimit) throw new SourceExportError(words.sourceTooLarge(wholeMegabytes(assetLimit)), 'too_large');
-    assets.push({ name: asset.name, mime: asset.mime, bytes });
+    const copy = sharedCopy(asset);
+    assets.push({ name: asset.name, mime: asset.mime, bytes, ...(copy ? { preview: { at: copy.at, dur: copy.dur } } : {}) });
   }
   return assets;
 }
@@ -67,6 +69,7 @@ export async function buildSourceZip(input: SourceZipInput): Promise<SourceZip> 
     script: input.film.script,
     modules: input.film.modules.flatMap(sourceModule),
     assets,
+    ...(input.transcript ? { transcript: input.transcript } : {}),
     fonts: input.fonts ?? [],
     standalone: input.standalone,
     ...(input.facts !== undefined ? { facts: input.facts } : {}),

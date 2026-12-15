@@ -7,9 +7,12 @@ import { createElement } from 'react';
 import runtime from 'virtual:motion-stage-runtime';
 import { filmEngine } from '../engine/engine-context.ts';
 import { registerPanel } from '../panels/registry.ts';
+import { registerStageOverlay } from '../player/overlays.ts';
 import { TOOLBAR_ORDER } from '../transport/slots.ts';
 import { watchFontFallbacks } from './font-fallbacks.ts';
 import { watchPalettePicks } from './palette-actions.ts';
+import { PalettePeek } from './PalettePeek.tsx';
+import { peekPalette } from './peek-model.ts';
 import { startPreviewStage } from './probe-runner.ts';
 import { reportMissingFonts, resetStyle } from './store.ts';
 import { STYLE_PANEL_ID, showsStyle } from './style-ids.ts';
@@ -23,6 +26,9 @@ export type { TakeBack } from './record-io.ts';
 export function installStyle(): () => void {
   const stops = [
     startPreviewStage(runtime),
+    // Over the laid things, under the recorded face.
+    registerStageOverlay({ id: 'palette-peek', order: 25.5, render: () => createElement(PalettePeek) }),
+    () => peekPalette(null),
     watchPalettePicks(),
     watchFontFallbacks(),
     filmEngine()?.onFilmLoad((load) => reportMissingFonts(load.missingFonts)) ?? (() => undefined),

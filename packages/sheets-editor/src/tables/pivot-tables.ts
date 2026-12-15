@@ -1,4 +1,4 @@
-import { readsAsStored, cellRefOf } from '../model/workbook.ts';
+import { readsAsStored, cellRefOf, cellPlaceOf } from '../model/workbook.ts';
 import { isSameCell, areaOfPosition, moveActiveCellTo } from '../selection/model.ts';
 import { withoutOtherRanges } from '../selection/several-ranges.ts';
 import { withNoEffects } from '../state/transitions.ts';
@@ -280,15 +280,8 @@ export function askForPivotTable(
       dropdown: null,
     },
     pivotCellAtActive = pivotTableCellAt(reads, state.activeCell);
-  if (pivotCellAsked !== undefined && pivotCellAtActive !== null && !isSameCell(pivotCellAtActive, pivotCellAsked))
-    return {
-      state: withPivotTablePane(withoutOtherRanges(moveActiveCellTo(menuShut, reads, pivotCellAsked)), freshPivotTablePane(pivotCellAsked)),
-      effects: [
-        {
-          kind: 'dropWhatIsHeld',
-        },
-      ],
-    };
+  if (pivotCellAsked !== void 0 && pivotCellAtActive !== null && !isSameCell(pivotCellAtActive, pivotCellAsked))
+    return withNoEffects(withPivotTablePane(withoutOtherRanges(moveActiveCellTo(menuShut, reads, pivotCellAsked)), freshPivotTablePane(pivotCellAsked)));
   let pivotCellId = pivotCellAsked ?? pivotCellAtActive;
   if (pivotCellId !== null) {
     const pane = pivotTableOfSidePane(state),
@@ -304,12 +297,15 @@ export function askForPivotTable(
       ),
     );
   }
-  let tables: TablesOfSheetAnswer | Refused | null = reads.tablesOfSheet(state.activeCell.sheetId);
-  if (tables === null) return withNoEffects(menuShut);
-  let table = (tables.kind === 'refused' ? [] : tables.tables).find((candidate) => isCellInTableOfPivot(reads, candidate, state.activeCell)) ?? null,
-    pivotTable = table === null ? null : newPivotTableOfTable(state.sheetId, table, state.activeCell.columnId);
+  let { sheetId } = state.activeCell,
+    tablesAnswer: TablesOfSheetAnswer | Refused | null = reads.ask({
+      kind: 'readTablesOfSheet',
+      sheetId,
+    }),
+    tables = tablesAnswer?.kind === 'refused' ? [] : ((tablesAnswer ?? state.tablesRead.get(sheetId))?.tables ?? []),
+    pivotTable = pivotTableOfActiveTable(state, reads, tables);
   if (pivotTable === null) {
-    let why: EditRefusedOnPage['why'] = tables.kind === 'refused' ? 'formulasNotCalculated' : 'noTableForPivotTable';
+    let why: EditRefusedOnPage['why'] = tablesAnswer === null || tablesAnswer.kind === 'refused' ? 'formulasNotCalculated' : 'noTableForPivotTable';
     return withNoEffects({
       ...menuShut,
       notice: {
@@ -336,18 +332,27 @@ export function askForPivotTable(
       done: {
         what: 'pivotTableAdded',
       },
-      dropsWhatIsHeld: 'always',
     },
   );
 }
 export function pivotFilterValuesListed(reads: WorkbookReads, pivotTable: PivotTable, filter: PivotFilterShown): PivotFilterValues | 'notToBeListed' | null {
-  let writtenValues: (PivotWrittenValue | null)[] = 'listed' in filter && filter.listed.kind === 'written' ? filter.listed.values : [],
-    keeps: PivotKeeps = 'listed' in filter ? filter.keeps : 'oneOf',
-    { source } = pivotTable,
-    answer: ValuesOfFilteredColumnAnswer | Refused | null = reads.valuesToFilterPivotTableBy(source, filter.column, keeps, writtenValues);
+  let writtenValues: (PivotWrittenValue | null)[] = 'listed' in filter && filter.listed.kind === 'written' ? filter.listed.values : [];
+  let
+    keeps: PivotKeeps = 'listed' in filter ? filter.keeps : 'oneOf';
+  let
+    { source } = pivotTable;
+  let
+    answer: ValuesOfFilteredColumnAnswer | Refused | null = reads.ask({
+      kind: 'readValuesToFilterPivotTableBy',
+      source,
+      c: filter.column,
+      keeps,
+      listed: writtenValues,
+    });
   if (answer === null) return null;
   if (answer.kind === 'refused') return 'notToBeListed';
-  let shown = answer.values.filter(({ value }, index) => index < MAX_PIVOT_FILTER_VALUES_LISTED || value === null),
+  let shown = answer.values.filter(({ value }, index) => index < MAX_PIVOT_FILTER_VALUES_LISTED || value === null);
+  let
     values = shown.map(({ value, firstInRow, meetsTheLinesOfItsColumn }): PivotFilterValue => {
       let cellId: CellId = {
         sheetId: source.sheetId,
@@ -360,9 +365,12 @@ export function pivotFilterValuesListed(reads: WorkbookReads, pivotTable: PivotT
         text: value === null ? null : cellShownText(reads.cellOnShowIn(cellId), reads.decimalSign),
         isTicked: filter.keeps !== 'none' && meetsTheLinesOfItsColumn,
       };
-    }),
-    areMoreLeftOut = answer.areMoreLeftOut || shown.length < answer.values.length,
-    shownKeys = new Set(values.map(({ value }) => pivotValueKey(value))),
+    });
+  let
+    areMoreLeftOut = answer.areMoreLeftOut || shown.length < answer.values.length;
+  let
+    shownKeys = new Set(values.map(({ value }) => pivotValueKey(value)));
+  let
     namedBeyondTheList = areMoreLeftOut ? writtenValues.filter((value) => !shownKeys.has(pivotValueKey(value))) : [];
   return {
     values,
@@ -385,15 +393,15 @@ export function dropStalePivotTyping(before: PivotTableOfPane, pane: PivotTableO
       };
 }
 export function settlePivotTablePane(state: PageState, reads: WorkbookReads, event: PageEvent, areFormulasLeft: boolean): PageState {
-  let isNewPivotTableQueued =
-      event.kind === 'editAnswered' && event.edit.kind === 'insertPivotTable' && event.outcome.kind === 'editQueued',
-    pane = pivotTableOfSidePane(state);
+  const isNewPivotTableQueued =
+      event.kind === 'editAnswered' && event.edit.kind === 'insertPivotTable' && event.outcome.kind === 'editQueued';
+  const pane = pivotTableOfSidePane(state);
   if (pane === null && !isNewPivotTableQueued) return state;
-  const pivotCellId = pivotTableCellAt(reads, state.activeCell),
-    isOtherPivotTable = pivotCellId !== null && (pane === null || !isSameCell(pane.cellId, pivotCellId)),
-    isChangeAnswered = event.kind === 'editAnswered' && event.edit.kind === 'changePivotTable',
-    isChangeKept = isChangeAnswered && ['editQueued', 'nothingToChange'].includes(event.outcome.kind),
-    nextPane = isOtherPivotTable
+  const pivotCellId = pivotTableCellAt(reads, state.activeCell);
+  const isOtherPivotTable = pivotCellId !== null && (pane === null || !isSameCell(pane.cellId, pivotCellId));
+  const isChangeAnswered = event.kind === 'editAnswered' && event.edit.kind === 'changePivotTable';
+  const isChangeKept = isChangeAnswered && ['editQueued', 'nothingToChange'].includes(event.outcome.kind);
+  const nextPane = isOtherPivotTable
       ? freshPivotTablePane(pivotCellId)
       : pane !== null && pane.beforeEdit !== null && isChangeAnswered
         ? pivotPaneAfterChange(pane, isChangeKept)
@@ -406,22 +414,26 @@ export function settlePivotTablePane(state: PageState, reads: WorkbookReads, eve
     };
   let nextState = nextPane === pane ? state : withPivotTablePane(state, nextPane);
   if (pivotPaneReadsCache.get(nextPane) === reads || areFormulasLeft) return nextState;
-  let answer: PivotTableAtAnswer | Refused | null = reads.pivotTableAt(nextPane.cellId);
+  let answer: PivotTableAtAnswer | Refused | null = reads.ask({
+    kind: 'readPivotTableAt',
+    ...cellPlaceOf(nextPane.cellId),
+  });
   if (answer === null) return nextState;
-  const read: PivotPaneRead = answer.kind === 'refused' ? 'notToBeRead' : (answer.read ?? 'isNoPivotTable'),
-    pivotTable = pivotTableOfPaneRead({
+  const read: PivotPaneRead = answer.kind === 'refused' ? 'notToBeRead' : (answer.read ?? 'isNoPivotTable');
+  const pivotTable = pivotTableOfPaneRead({
       read,
-    }),
-    filterToBe =
-      JSON.stringify(pivotTable?.filters) === JSON.stringify(pivotTableOfPaneRead(nextPane)?.filters) ? nextPane.filterToBe : null,
-    listedFilterOf = (pivotTableRead: PivotTable | null, filterToBeShown: PivotFilterToBe | null): PivotFilterShown | undefined =>
+    });
+  const filterToBe =
+      JSON.stringify(pivotTable?.filters) === JSON.stringify(pivotTableOfPaneRead(nextPane)?.filters) ? nextPane.filterToBe : null;
+  const listedFilterOf = (pivotTableRead: PivotTable | null, filterToBeShown: PivotFilterToBe | null): PivotFilterShown | undefined =>
       pivotTableRead === null || nextPane.listed === null
         ? undefined
-        : pivotFiltersToShow(pivotTableRead, filterToBeShown)[nextPane.listed.at],
-    listedFilter = listedFilterOf(pivotTable, filterToBe),
-    isListedColumnSame =
+        : pivotFiltersToShow(pivotTableRead, filterToBeShown)[nextPane.listed.at];
+  const listedFilter = listedFilterOf(pivotTable, filterToBe);
+  const isListedColumnSame =
       listedFilter !== undefined &&
-      listedFilter.column === listedFilterOf(pivotTableOfPaneRead(nextPane), nextPane.filterToBe)?.column,
+      listedFilter.column === listedFilterOf(pivotTableOfPaneRead(nextPane), nextPane.filterToBe)?.column;
+  let
     listedValues = pivotTable !== null && isListedColumnSame ? pivotFilterValuesListed(reads, pivotTable, listedFilter) : 'notToBeListed';
   if (listedValues === null) return nextState;
   let listed: PivotListedInPane | null =
@@ -430,14 +442,15 @@ export function settlePivotTablePane(state: PageState, reads: WorkbookReads, eve
             ...nextPane.listed,
             values: listedValues,
           }
-        : null,
+        : null;
+  let
     settledPane = dropStalePivotTyping(nextPane, {
       ...nextPane,
       read,
       filterToBe,
       listed,
-    });
-  return (pivotPaneReadsCache.set(settledPane, reads), withPivotTablePane(state, settledPane));
+    });pivotPaneReadsCache.set(settledPane, reads);
+  return withPivotTablePane(state, settledPane);
 }
 export function pivotCellAddress(reads: WorkbookReads, cellId: CellId, localSheetId: SheetId): string {
   let position = readsAsStored(reads).positionOfCell(cellId);
@@ -607,24 +620,29 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
   let pane = pivotTableOfSidePane(state);
   if (pane === null || !isSameCell(pane.cellId, paneCellId) || typeof pane.read !== 'object') return withNoEffects(state);
   if (!(act.kind === 'type' || act.kind === 'dropTyped') && pivotPaneReadsCache.get(pane) !== reads) return withNoEffects(state);
-  let { read } = pane,
+  let { read } = pane;
+  let
     { pivotTable, table } = read;
   if (pivotTable === null || table === null) return withNoEffects(state);
   let withPane = (changes: Partial<PivotTableOfPane>, keepsReads: boolean = false): PageState => {
       let nextPane = dropStalePivotTyping(pane, {
           ...pane,
           ...changes,
-        }),
-        readsBefore = pivotPaneReadsCache.get(pane),
+        });
+    let
+        readsBefore = pivotPaneReadsCache.get(pane);
+    let
         isListUnchanged = nextPane.listed === null || (nextPane.listed === pane.listed && nextPane.filterToBe === pane.filterToBe);
       if (readsBefore !== undefined && (isListUnchanged || keepsReads)) pivotPaneReadsCache.set(nextPane, readsBefore);
       return withPivotTablePane(state, nextPane);
-    },
+    };
+  let
     changePivotTable = (changes: Partial<PivotTable>, paneChanges: Partial<PivotTableOfPane> = {}, done: PivotTableDone | null = null): PageTransition => {
       let changed: PivotTable = {
           ...pivotTable,
           ...changes,
-        },
+        };
+    let
         beforeEdit: PivotPaneBeforeEdit = {
           read,
           filterToBe: pane.filterToBe,
@@ -652,11 +670,12 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
           ...IF_QUEUED_DEFAULTS,
           select: null,
           done,
-          dropsWhatIsHeld: 'ifRefused',
         },
       );
-    },
-    { rows, columns, values, filters } = pivotTable,
+    };
+  let
+    { rows, columns, values, filters } = pivotTable;
+  let
     changeValues = (nextValues: PivotMeasure[], paneChanges: Partial<PivotTableOfPane> = {}): PageTransition => {
       let [first, ...rest] = nextValues;
       return first === undefined
@@ -667,7 +686,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
             },
             paneChanges,
           );
-    },
+    };
+  let
     changeGrouping = ({ among, at: index }: PivotGroupingAt, changes: Partial<PivotAxis>, paneChanges: Partial<PivotTableOfPane> = {}): PageTransition => {
       let grouping: PivotAxis | null | undefined = among === 'rows' ? rows[index] : columns;
       if (grouping === undefined || grouping === null) return withNoEffects(state);
@@ -685,7 +705,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
             },
         paneChanges,
       );
-    },
+    };
+  let
     changeValue = (index: number, changes: Partial<PivotMeasure>, paneChanges: Partial<PivotTableOfPane> = {}): PageTransition => {
       let value: PivotMeasure | undefined = values[index];
       return value === undefined
@@ -697,13 +718,17 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
             }),
             paneChanges,
           );
-    },
-    filtersShown = pivotFiltersToShow(pivotTable, pane.filterToBe),
-    filterToBe = pane.filterToBe,
+    };
+  let
+    filtersShown = pivotFiltersToShow(pivotTable, pane.filterToBe);
+  let
+    filterToBe = pane.filterToBe;
+  let
     placeOfFilter = (index: number) => ({
       place: filterToBe !== null && !filterToBe.hidesOne && filterToBe.at < index ? index - 1 : index,
       count: filterToBe?.at === index && !filterToBe.hidesOne ? 0 : 1,
-    }),
+    });
+  let
     filterToBeAt = (index: number, column: ColumnId, keeps: PivotFilterToBe['keeps']): PivotFilterToBe => {
       let { place, count } = placeOfFilter(index);
       return {
@@ -712,9 +737,11 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
         column,
         keeps,
       };
-    },
+    };
+  let
     startFilter = (index: number, column: ColumnId, listedValues: PivotListedValues | 'untilACellIsNamed' = 'notReadYet'): PageTransition => {
-      let { place, count } = placeOfFilter(index),
+      let { place, count } = placeOfFilter(index);
+    let
         paneChanges: Partial<PivotTableOfPane> =
           listedValues === 'untilACellIsNamed'
             ? {
@@ -736,7 +763,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
             },
             paneChanges,
           );
-    },
+    };
+  let
     setFilter = (index: number, filter: PivotFilter, paneChanges: Partial<PivotTableOfPane> = {}): PageTransition => {
       let { place, count } = placeOfFilter(index);
       return changePivotTable(
@@ -748,13 +776,15 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
           ...paneChanges,
         },
       );
-    },
+    };
+  let
     typedAfterEntering = ({ among, at: index }: PivotFieldAt, text: string | undefined = pane.typed?.text): Pick<PivotTableOfPane, 'typed'> => {
       let { typed } = pane;
       return {
         typed: typed?.of.among === among && typed.of.at === index && typed.text === text ? null : typed,
       };
-    },
+    };
+  let
     filterByCell = (index: number, cellId: CellId, text?: string): PageTransition => {
       let filter: PivotFilterShown | undefined = filtersShown[index];
       if (filter === undefined) return withNoEffects(state);
@@ -762,7 +792,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
           kind: 'inACell',
           sheetId: cellId.sheetId,
           cell: cellRefOf(cellId),
-        },
+        };
+    let
         paneChanges = typedAfterEntering(
           {
             among: 'filters',
@@ -779,28 +810,37 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
         },
         paneChanges,
       );
-    },
+    };
+  let
     tickValues = (isTickedOf: (item: PivotFilterValue, itemIndex: number) => boolean, isWholeList: boolean): PageTransition => {
       let filter: PivotFilterShown | undefined = pane.listed === null ? undefined : filtersShown[pane.listed.at];
       if (typeof pane.listed?.values !== 'object' || filter === undefined) return withNoEffects(state);
-      let { at: index, values: listedValues } = pane.listed,
+      let { at: index, values: listedValues } = pane.listed;
+    let
         ticked = listedValues.values.map((item, itemIndex) => ({
           ...item,
           isTicked: isTickedOf(item, itemIndex),
-        })),
-        namedBeyond = isWholeList ? [] : listedValues.namedBeyondTheList,
+        }));
+    let
+        namedBeyond = isWholeList ? [] : listedValues.namedBeyondTheList;
+    let
         nextListed: PivotFilterValues = {
           ...listedValues,
           values: ticked,
           namedBeyondTheList: namedBeyond,
-        },
-        keeps: PivotKeeps = filter.keeps === 'oneOf' || filter.keeps === 'none' ? 'oneOf' : 'noneOf',
+        };
+    let
+        keeps: PivotKeeps = filter.keeps === 'oneOf' || filter.keeps === 'none' ? 'oneOf' : 'noneOf';
+    let
         named: (PivotWrittenValue | null)[] = [
           ...ticked.filter((item) => item.isTicked === (keeps === 'oneOf')).map(({ value }) => value),
           ...namedBeyond,
-        ],
-        isAllKnown = isWholeList || !listedValues.areMoreLeftOut,
-        tickedCount = ticked.filter((item) => item.isTicked).length,
+        ];
+    let
+        isAllKnown = isWholeList || !listedValues.areMoreLeftOut;
+    let
+        tickedCount = ticked.filter((item) => item.isTicked).length;
+    let
         isNoneNamed = named.length === 0;
       if ((isAllKnown && tickedCount === ticked.length) || (isNoneNamed && keeps === 'noneOf')) return startFilter(index, filter.column, nextListed);
       if ((isAllKnown && tickedCount === 0) || isNoneNamed) {
@@ -815,7 +855,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
           }),
         );
       }
-      let [firstNamed = null, ...restNamed] = named,
+      let [firstNamed = null, ...restNamed] = named;
+    let
         written: PivotListed = {
           kind: 'written',
           values: [firstNamed, ...restNamed],
@@ -839,11 +880,13 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
     case 'add': {
       if (!pivotSectionsThatCanAdd(pivotTable, table, pane.filterToBe)[act.among]) return withNoEffects(state);
       if (act.among === 'values') {
-        let unused = columnsNotUsedBy(table, values),
+        let unused = columnsNotUsedBy(table, values);
+        let
           column = pivotValueColumnOf(unused) ?? unused[0] ?? table.columns[0];
         return column === undefined ? withNoEffects(state) : changeValues([...values, pivotValueOfColumn(column)]);
       }
-      let used = act.among === 'filters' ? filters : pivotRowAndColumnGroupings(pivotTable),
+      let used = act.among === 'filters' ? filters : pivotRowAndColumnGroupings(pivotTable);
+      let
         column = pivotRowColumnOf(columnsNotUsedBy(table, used));
       if (column === undefined) return withNoEffects(state);
       if (act.among === 'filters') return startFilter(filters.length, column.c);
@@ -871,7 +914,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
       let paneChanges: Partial<PivotTableOfPane> = {
           filterToBe: null,
           listed: null,
-        },
+        };
+      let
         { place, count } = placeOfFilter(index);
       return count === 1
         ? changePivotTable(
@@ -957,7 +1001,8 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
         }),
       );
     case 'enterTyped': {
-      let { field, text } = act,
+      let { field, text } = act;
+      let
         paneChanges = typedAfterEntering(field, text);
       if (field.among === 'filters') {
         if (text.trim() === '') return withNoEffects(withPane(paneChanges));
@@ -1024,6 +1069,13 @@ export function actInPivotTablePane(state: PageState, reads: WorkbookReads, act:
       );
   }
 }
+
+/** Whether a pivot table can be made from the active cell: it is in one, or in a table, or the tables are not read yet. */
+export function canMakePivotTableHere(state: PageState, reads: WorkbookReads): boolean {
+  if (pivotTableCellAt(reads, state.activeCell) !== null) return !0;
+  let tablesRead = state.tablesRead.get(state.activeCell.sheetId);
+  return tablesRead === void 0 || pivotTableOfActiveTable(state, reads, tablesRead.tables) !== null;
+}
 /** The most values of a source column listed under a filter; a blank is listed even past them. */
 export const MAX_PIVOT_FILTER_VALUES_LISTED = 200;
 export const pivotTableOfSidePane = ({ sidePane }: Pick<PageState, 'sidePane'>): PivotTableOfPane | null =>
@@ -1077,6 +1129,16 @@ export const pivotRowColumnOf = (columns: PivotSourceColumn[]): PivotSourceColum
   firstColumnOfKinds(columns, ['fewWords', 'checkbox', 'date', 'text']) ?? columns[0];
 export const pivotValueColumnOf = (columns: PivotSourceColumn[]): PivotSourceColumn | undefined =>
   firstColumnOfKinds(columns, ['currency']) ?? firstColumnOfKinds(columns.toReversed(), ['number', 'percent']);
+
+/** A new pivot table of the table the active cell is in, grouped by the active column where it can be. */
+export const pivotTableOfActiveTable = (
+  state: Pick<PageState, 'sheetId' | 'activeCell'>,
+  reads: WorkbookReads,
+  tables: readonly TableOfASheet[],
+): PivotTable | null => {
+  let table = tables.find((candidate) => isCellInTableOfPivot(reads, candidate, state.activeCell)) ?? null;
+  return table === null ? null : newPivotTableOfTable(state.sheetId, table, state.activeCell.columnId);
+};
 export const pivotFiltersToShow = ({ filters }: Pick<PivotTable, 'filters'>, filterToBe: PivotFilterToBe | null): PivotFilterShown[] =>
   filterToBe === null
     ? filters

@@ -61,7 +61,9 @@ export function readFilmFontSlots(modules: readonly FontModule[], reading: FontS
     const plain = resolveFontFamily(value);
     const face = plain ?? (isPlainObject(value) ? (resolveFontFamily(value.family) ?? resolveFontFamily(value.or)) : undefined);
     if (face !== undefined) faces[slot] = face;
-    if (plain === undefined) other[slot] = value;
+    // A slot that lists the film's own files is never fetched: those files stand in front of its `or`.
+    const listsFiles = isPlainObject(value) && Array.isArray(value.files);
+    if (plain === undefined && !(listsFiles && reading === 'asked')) other[slot] = value;
   }
   return { faces, other, odd };
 }

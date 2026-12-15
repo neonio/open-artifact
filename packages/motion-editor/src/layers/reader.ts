@@ -5,6 +5,7 @@
  * (`seq`); playing ends a reading under way (`stop`).
  */
 
+import { videoFlags } from '../host/flags.ts';
 import { findLayer, hitTestLayers, isLayerOnAt, type LayerHitTest } from '@openartifactsai/motion-stage/layers';
 import type { LayerRow, LayersReport, StageToHost } from '@openartifactsai/motion-stage/protocol';
 import { toast } from '@openartifactsai/ui';
@@ -14,7 +15,9 @@ import { seekTo } from '../engine/actions.ts';
 import { useFilm, selectDuration, selectParts, selectSceneReports } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useUi } from '../stores/ui.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
+import { useStoryboard } from '../storyboard/board.ts';
+import { useVersions } from '../versions/store.ts';
 import { tellLapsedHides } from './lapsed-hides.ts';
 import { useLayers } from './store.ts';
 import { layerStretch, stretchTakesRetouch, type LayerStretch } from './stretch.ts';
@@ -28,10 +31,22 @@ export const READ_DEBOUNCE_MS = 120;
 /** A reading that found nothing is tried again once, after this long. */
 export const RETRY_MS = 1000;
 
-/** The layers can be read now: Tweaks is open, the film is ready and paused, and not in full screen. */
+/**
+ * Layers are picked and changed on the picture itself, Properties open or not, while the film may be changed and the
+ * agent is not at work on it (with Properties open, while it works too). Not on the boards, the storyboard or in full
+ * screen.
+ */
+export function directEditing(): boolean {
+  const working = useWorking.getState();
+  const ui = useUi.getState();
+  if (!editingShown(working) || ui.fullscreen || useVersions.getState().grid || useStoryboard.getState().open) return false;
+  return ui.panel === TWEAKS_PANEL || working.activity !== 'working';
+}
+
+/** The layers can be read now: editing on the picture is on, the film is ready and paused, and not in full screen. */
 export function layersActive(): boolean {
   const ui = useUi.getState();
-  return ui.panel === TWEAKS_PANEL && !ui.fullscreen && useFilm.getState().stage === 'ready' && !usePlayback.getState().playing;
+  return !ui.fullscreen && useFilm.getState().stage === 'ready' && !usePlayback.getState().playing && directEditing();
 }
 
 /** The layers are read now: for the Layers section, or in full screen for the line the floating text styles are for. */
@@ -158,6 +173,7 @@ function received(report: LayersReport): void {
     stretch,
     revision,
     pickedId: again?.id ?? null,
+    carried: again?.id ?? null,
     nearId: findLayer(report.rows, state.nearId)?.id ?? null,
     open,
     touched: new Set(),
@@ -179,7 +195,9 @@ function askStyles(row: LayerRow | null): void {
   }
   stylesSeq += 1;
   useLayers.setState({ styles: { id: row.id, seq: stylesSeq, state: 'reading', look: useLayers.getState().styles?.id === row.id ? (useLayers.getState().styles?.look ?? null) : null } });
-  filmEngine()?.send({ type: 'look', seq: stylesSeq, id: row.id, t: report.at });
+  // Where lines may take a typeface, the stack the line's code names is read as its typeface.
+  const faces: number = videoFlags().layers ? 8 : 0;
+  filmEngine()?.send({ type: 'look', seq: stylesSeq, id: row.id, t: report.at, ...(faces > 0 ? { face: true as const } : {}) });
 }
 
 function looked(message: Extract<StageToHost, { type: 'looked' }>): void {
@@ -192,13 +210,13 @@ function looked(message: Extract<StageToHost, { type: 'looked' }>): void {
 export function pickLayer(row: LayerRow | null, again: 'toggle' | 'keep' = 'toggle'): void {
   const state = useLayers.getState();
   if (row === null || (again === 'toggle' && row.id === state.pickedId)) {
-    if (state.pickedId !== null) useLayers.setState({ pickedId: null, styles: null, choice: EMPTY_LAYER_MOTION_CHOICE });
+    if (state.pickedId !== null) useLayers.setState({ pickedId: null, styles: null, choice: EMPTY_LAYER_MOTION_CHOICE, points: null });
     return;
   }
   if (row.id === state.pickedId) return;
   const open = new Set(state.open);
   for (const id of holdersOf(state.report?.rows ?? null, row.id)) open.add(id);
-  useLayers.setState({ pickedId: row.id, open, choice: EMPTY_LAYER_MOTION_CHOICE, styles: null });
+  useLayers.setState({ pickedId: row.id, carried: null, open, choice: EMPTY_LAYER_MOTION_CHOICE, styles: null, points: null });
   const at = state.report?.at ?? usePlayback.getState().time;
   if (row.box === null || !isLayerOnAt(row, at)) goToLayer(row);
   else askStyles(row);
@@ -226,8 +244,13 @@ export function layerAt(point: Omit<LayerHitTest, 'small'>, filmWidth: number, f
 export function startLayerReader(): () => void {
   const stops = [
     useUi.subscribe((state, previous) => {
-      if (state.panel !== previous.panel || state.fullscreen !== previous.fullscreen) update();
+      if (state.panel !== previous.panel || state.fullscreen !== previous.fullscreen || state.playerSize !== previous.playerSize) update();
     }),
+    useWorking.subscribe((state, previous) => {
+      if (state.activity !== previous.activity || state.readOnlyReason !== previous.readOnlyReason || state.watching !== previous.watching) update();
+    }),
+    useVersions.subscribe((state, previous) => void (state.grid !== previous.grid && update())),
+    useStoryboard.subscribe((state, previous) => void (state.open !== previous.open && update())),
     useFilm.subscribe((state, previous) => {
       if (state.stage !== previous.stage || state.meta !== previous.meta || state.revision !== previous.revision || state.clock !== previous.clock || state.records.retouched !== previous.records.retouched)
         update();

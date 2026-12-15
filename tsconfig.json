@@ -16,5 +16,5 @@
     "noEmit": true,
     "types": ["node"]
   },
-  "include": ["packages/*/src", "packages/*/test", "packages/model-gateway/testing", "plugins/dsh/src", "plugins/dsh/test", "packages/server-sdk/bin", "packages/*/vite.config.ts", "plugins/pi/src", "plugins/pi/test", "plugins/omp/src", "plugins/omp/test", "plugins/doubao/src", "plugins/doubao/test", "plugins/minimax/src", "scripts/*.ts"]
+  "include": ["packages/*/src", "packages/*/test", "packages/model-gateway/testing", "plugins/dsh/src", "plugins/dsh/test", "packages/server-sdk/bin", "packages/*/vite.config.ts", "plugins/pi/src", "plugins/pi/test", "plugins/opencode/src", "plugins/opencode/test", "plugins/omp/src", "plugins/omp/test", "plugins/doubao/src", "plugins/doubao/test", "plugins/minimax/src", "scripts/*.ts"]
 }

@@ -10,7 +10,7 @@ import { useComments } from '../comments/comments.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useUi } from '../stores/ui.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { useText } from '../text/text-store.ts';
 import { TWEAKS_PANEL } from '../tweaks/panel-id.ts';
 import { textBarApplies } from './text-bar-place.ts';
@@ -35,7 +35,7 @@ export function textBarNow(): boolean {
     ready: useFilm.getState().stage === 'ready',
     playing: usePlayback.getState().playing,
     commenting: useComments.getState().on,
-    readOnly: useWorking.getState().readOnlyReason !== null,
+    readOnly: !editingShown(useWorking.getState()),
   });
 }
 
@@ -82,7 +82,7 @@ export function startTextBar(): () => void {
       if (state.on !== before.on) follow();
     }),
     useWorking.subscribe((state, before) => {
-      if (state.readOnlyReason !== before.readOnlyReason) follow();
+      if (editingShown(state) !== editingShown(before)) follow();
     }),
   ];
   return () => {

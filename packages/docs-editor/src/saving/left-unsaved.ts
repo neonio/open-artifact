@@ -24,7 +24,7 @@ export const LEFT_UNSAVED_MAX_AGE_MS = 60 * 60 * 1000;
 /** The notice waits for the tab to say it is saved, but no longer than this. */
 export const RELOAD_NOTICE_WAIT_MS = 10_000;
 
-export const RELOAD_NOTICE_WORDS = 'This page was reloaded before all your edits were saved. Check that nothing is missing.';
+export const RELOAD_NOTICE_WORDS = 'This page was reloaded before all your changes were saved. If anything is missing, Version history may have it.';
 
 export const markKey = (doc: string, tab: string): string => `${PREFIX}${doc}.${tab}`;
 

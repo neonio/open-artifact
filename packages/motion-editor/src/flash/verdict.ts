@@ -95,9 +95,12 @@ export interface FlashScene {
 
 export const flashCacheKey = (signature: string, scene: FlashScene): string => `${signature} ${scene.start}+${scene.nat}`;
 
-/** The least share of its length a scene may play over, from its check; `null`: any. */
-export function leastScale(outcome: FlashOutcome, uncheckedScale: number): number | null {
-  if (typeof outcome === 'number') return outcome;
+/**
+ * The least share of its length a scene may play over, from its check; `null`: any. A film played faster than its own
+ * speed (`speed` above 1) flashes faster too: the share grows with it.
+ */
+export function leastScale(outcome: FlashOutcome, uncheckedScale: number, speed = 1): number | null {
+  if (typeof outcome === 'number') return outcome * Math.max(1, speed);
   switch (outcome) {
     case 'long':
       return null;
@@ -113,10 +116,10 @@ export function leastScale(outcome: FlashOutcome, uncheckedScale: number): numbe
 export const needsNoCheck = (nat: number, playDur: number): boolean => nat <= MIN_SHORT_SCENE_SECONDS || playDur >= nat - 1e-6;
 
 /** The verdict on playing a scene `nat` seconds long over `playDur`, given its check. */
-export function flashVerdict(input: { outcome: FlashOutcome; nat: number; playDur: number; uncheckedScale: number }): FlashVerdict {
+export function flashVerdict(input: { outcome: FlashOutcome; nat: number; playDur: number; uncheckedScale: number; speed?: number }): FlashVerdict {
   const { outcome, nat, playDur } = input;
   if (needsNoCheck(nat, playDur)) return { kind: 'safe' };
-  const scale = leastScale(outcome, input.uncheckedScale);
+  const scale = leastScale(outcome, input.uncheckedScale, input.speed);
   if (scale === null || !(scale > 0)) return { kind: 'safe' };
   const minimum = Math.ceil(Math.min(1, scale) * nat * 100 - 1e-6) / 100;
   if (playDur >= minimum - 1e-6) return { kind: 'safe' };

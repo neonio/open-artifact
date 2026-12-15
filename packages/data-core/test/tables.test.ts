@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   cellToString,
   coerceCellNumber,
+  detectCsvSeparator,
   escapeSpreadsheetFormula,
   hasCutWithoutRows,
   inferDataFileFormat,
@@ -38,6 +39,18 @@ describe('delimited text', () => {
       { a: '1', b: 'x, "y"' },
       { a: '2', b: null },
     ]);
+  });
+
+  it('splits a CSV at the separator its header line uses most', () => {
+    assert.equal(detectCsvSeparator('a;b;c\n1,5;2;3\n'), ';');
+    assert.equal(detectCsvSeparator('\ufeff\r\na\tb\n'), '\t');
+    assert.equal(detectCsvSeparator('"x;y";b\n'), ';');
+    assert.equal(detectCsvSeparator('"a;b;c",d,e\n'), ',');
+    assert.equal(detectCsvSeparator('a;b,c\n'), ',');
+    assert.equal(detectCsvSeparator('single\n1;2;3\n'), ',');
+    const table = parseDataFileTable('region;amount\nEU;1,5\n', 'csv');
+    assert.deepEqual(table?.columns, ['region', 'amount']);
+    assert.deepEqual(plain(table?.rows ?? []), [{ region: 'EU', amount: '1,5' }]);
   });
 
   it('reads TSV', () => {

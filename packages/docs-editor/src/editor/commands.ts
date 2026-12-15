@@ -1,11 +1,12 @@
 /** The edits the toolbar, menus and keys make. */
 import { PARAGRAPH_STYLES } from '@openartifactsai/docs-core';
+import { announce } from '@openartifactsai/editor-kit';
 import { chainCommands, exitCode, lift, setBlockType, splitBlockAs, toggleMark, wrapIn } from 'prosemirror-commands';
 import { type Attrs, Fragment, type MarkType, type Node as PMNode, type NodeType, type ResolvedPos } from 'prosemirror-model';
 import { liftListItem, sinkListItem, wrapInList } from 'prosemirror-schema-list';
 import { type Command, type EditorState, NodeSelection, Selection, TextSelection, type Transaction } from 'prosemirror-state';
 import { CellSelection, selectedRect } from 'prosemirror-tables';
-import { schema, type TextColor } from './schema.ts';
+import { type HighlightColor, schema, type TextColor } from './schema.ts';
 
 const { nodes, marks } = schema;
 
@@ -38,7 +39,8 @@ export const splitKeepingStyles: Command = (state, dispatch) =>
     if (!atEnd || node.type !== nodes.paragraph) return null;
     const heading = Boolean(node.attrs.heading);
     const attrs = Object.fromEntries(PARAGRAPH_STYLES.filter(key => !(heading && (key === 'spaceBefore' || key === 'spaceAfter'))).map(key => [key, node.attrs[key]]));
-    return { type: nodes.paragraph, attrs };
+    // A new line in a footnote's note is more of that note.
+    return { type: nodes.paragraph, attrs: heading ? attrs : { ...attrs, footnote: node.attrs.footnote } };
   })(
     state,
     dispatch &&
@@ -78,7 +80,7 @@ export const toggleStrike = toggleMark(marks.strike!);
 export const toggleCode = toggleMark(marks.code!);
 
 /** Sets (or, with null, clears) a mark that carries a value over the selection, or for what is typed next. */
-function setValueMark(type: MarkType, attrs: Attrs | null): Command {
+export function setValueMark(type: MarkType, attrs: Attrs | null): Command {
   return (state, dispatch) => {
     const { from, to, empty } = state.selection;
     if (!dispatch) return true;
@@ -96,7 +98,8 @@ function setValueMark(type: MarkType, attrs: Attrs | null): Command {
 }
 
 export const setTextColor = (color: TextColor | null) => setValueMark(marks.textColor!, color ? { color } : null);
-export const setHighlight = (on: boolean) => setValueMark(marks.highlight!, on ? { color: null } : null);
+/** A highlight in `color` (yellow is the mark with no colour); null takes it off. */
+export const setHighlight = (color: HighlightColor | null) => setValueMark(marks.highlight!, color ? { color: color === 'yellow' ? null : color } : null);
 
 export function blockStyle(state: EditorState): BlockStyle | null {
   const parent = state.selection.$from.parent;
@@ -145,6 +148,34 @@ export function listKind(state: EditorState): ListKind | null {
   return (listAround(state.selection.$from)?.node.attrs.kind as ListKind | undefined) ?? null;
 }
 
+/** The list items whose first line the selection touches, in the selection's own list. */
+export function selectedListItems({ selection }: Pick<EditorState, 'selection'>): { node: PMNode; pos: number }[] {
+  const { $from, $to } = selection;
+  const around = listAround($from);
+  if (!around) return [];
+  // In an item's later blocks the selection is not on the item's own line.
+  if ($from.depth > around.depth + 1 && $from.index(around.depth + 1) > 0) return [];
+  const items: { node: PMNode; pos: number }[] = [];
+  around.node.forEach((item, offset) => {
+    const pos = around.pos + 1 + offset;
+    const firstEnd = pos + 1 + (item.firstChild?.nodeSize ?? 0);
+    if (firstEnd > $from.pos && pos < $to.pos) items.push({ node: item, pos });
+  });
+  return items;
+}
+
+/** Choosing bullets on a toggle keeps the list and its contents in place. */
+export const makePlainBullets: Command = (state, dispatch) => {
+  const toggles = selectedListItems(state).filter(({ node }) => node.attrs.toggle);
+  if (!toggles.length) return false;
+  if (dispatch) {
+    const tr = state.tr;
+    for (const { pos } of toggles) tr.setNodeAttribute(pos, 'toggle', false);
+    dispatch(tr);
+  }
+  return true;
+};
+
 /** Sets a list's kind, and its items' check boxes to match. */
 function setListKind(tr: Transaction, pos: number, kind: ListKind): void {
   const list = tr.doc.nodeAt(pos);
@@ -152,7 +183,8 @@ function setListKind(tr: Transaction, pos: number, kind: ListKind): void {
   tr.setNodeMarkup(pos, undefined, { ...list.attrs, kind, start: kind === 'ordered' ? list.attrs.start : null });
   list.forEach((item, offset) => {
     const checked = kind === 'check' ? (item.attrs.checked ?? false) : null;
-    if (item.attrs.checked !== checked) tr.setNodeMarkup(pos + 1 + offset, undefined, { ...item.attrs, checked });
+    const toggle = kind === 'bullet' && item.attrs.toggle === true;
+    if (item.attrs.checked !== checked || item.attrs.toggle !== toggle) tr.setNodeMarkup(pos + 1 + offset, undefined, { ...item.attrs, checked, toggle });
   });
 }
 
@@ -161,6 +193,7 @@ export function toggleList(kind: ListKind): Command {
   return (state, dispatch) => {
     const around = listAround(state.selection.$from);
     if (around) {
+      if (kind === 'bullet' && around.node.attrs.kind === kind && makePlainBullets(state, dispatch)) return true;
       if (around.node.attrs.kind === kind) return liftListItem(nodes.listItem!)(state, dispatch);
       if (dispatch) {
         const tr = state.tr;
@@ -210,6 +243,30 @@ export const indent: Command = (state, dispatch) =>
   });
 
 export const outdent: Command = liftListItem(nodes.listItem!);
+
+/** Said when Shift-Tab can't lift a list item out of its list. */
+export const CANT_OUTDENT = 'Can’t move out one level: another list comes right after this list. Move that list out first.';
+
+/** In a list nested in an item, with another list after it in the same item: lifting can't keep the two lists apart. */
+function listFollows($from: ResolvedPos): boolean {
+  if ($from.depth < 4) return false;
+  const [item, list, outer] = [$from.node(-1), $from.node(-2), $from.node(-3)];
+  if (item.type !== nodes.listItem || list.type !== nodes.list || outer.type !== nodes.listItem) return false;
+  const next = $from.index(-3) + 1;
+  return next < outer.childCount && outer.child(next).type === nodes.list;
+}
+
+/** Shift-Tab in a list: lifts the item, or says why it stays when a list after its own holds it in. */
+export const outdentListItem: Command = (state, dispatch) => {
+  if (!listFollows(state.selection.$from)) return outdent(state, dispatch);
+  let lifted: Transaction | null = null;
+  outdent(state, tr => {
+    lifted = tr;
+  });
+  if (lifted) dispatch?.(lifted);
+  else if (dispatch) announce(CANT_OUTDENT);
+  return true;
+};
 
 function isTitle(node: PMNode | null | undefined): boolean {
   return !!node && node.type === nodes.paragraph && node.attrs.heading === 1;

@@ -658,6 +658,27 @@ export function dropPointedReference(state: PageState): PageState {
     dragging: dragging?.kind === 'pointing' ? null : dragging,
   };
 }
+
+export function withReferencePointing(
+  before: Pick<PageState, 'textToEditOfEntryCell' | 'activeCell' | 'workbookChangeCount'> | null,
+  state: PageState,
+  reads: WorkbookReads,
+): PageState {
+  let { textToEditOfEntryCell, activeCell, workbookChangeCount } = state;
+  if (
+    textToEditOfEntryCell === before?.textToEditOfEntryCell &&
+    activeCell.sheetId === before.activeCell.sheetId &&
+    workbookChangeCount === before.workbookChangeCount
+  )
+    return state;
+  let references = isFormulaText(textToEditOfEntryCell) ? highlightedReferences(textToEditOfEntryCell, activeCell.sheetId, reads) : NO_REFERENCES;
+  return references.length === 0 && state.referencesOfEntryCell.length === 0
+    ? state
+    : {
+        ...state,
+        referencesOfEntryCell: references,
+      };
+}
 export const referenceHue = (index: number): string =>
   FORMULA_REFERENCE_HUES[index % FORMULA_REFERENCE_HUES.length] ?? FORMULA_REFERENCE_HUES[0];
 export const NO_REFERENCES: ReferenceInEntry[] = [];

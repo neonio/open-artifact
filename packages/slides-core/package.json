@@ -1,6 +1,6 @@
 {
   "name": "@openartifactsai/slides-core",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "private": true,
   "type": "module",
   "description": "The Slides artifact model: the slide HTML subset, its compiler and serializer, deck.json, merging, view context and project checks.",
@@ -8,7 +8,8 @@
     ".": "./src/index.ts"
   },
   "dependencies": {
-    "@openartifactsai/dc": "0.26.3"
+    "@openartifactsai/dc": "0.28.5",
+    "@openartifactsai/protocol": "0.28.5"
   },
   "license": "Apache-2.0"
 }

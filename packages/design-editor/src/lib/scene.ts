@@ -12,6 +12,7 @@ import { parseColor, type CameraState, type CanvasItem, type Color } from '@open
 import { boardsOnPage, intersects, type BoardEntry, type Canvas, type CanvasNote, type Rect } from '@openartifactsai/design-core';
 import type { Camera } from '../state/view.ts';
 import { IMAGE_PLACEHOLDER, imageLook, noteOpacity, shapeLook } from './note-look.ts';
+import { shaftData, shaftFor } from './line-route.ts';
 import { DEFAULT_STICKY, arrowHeads, noteStroke, penViewBox, isPathNote, noteBounds, noteColor } from './notes.ts';
 
 /** Engine item id of an artboard. */
@@ -161,6 +162,8 @@ export const imageKey = (src: string): string => `img:${src}`;
 export function noteRect(note: CanvasNote, measured?: { w: number; h: number }): Rect {
   if (isPathNote(note)) return noteBounds(note);
   switch (note.kind) {
+    case 'section':
+      return noteBounds(note);
     case 'image':
       return { x: note.x, y: note.y, w: note.w ?? 320, h: note.h ?? 240 };
     case 'rect':
@@ -189,6 +192,11 @@ export function noteItem(id: string, note: CanvasNote, look: NoteLook): CanvasIt
     const line = { ...base, kind: 'path' as const, stroke, strokeWidth: width, ...(dash ? { dash } : {}), ...(opacity !== undefined ? { opacity } : {}), cap: 'round' as const, join: 'round' as const, hitStrokeOnly: true };
     if (note.kind === 'pen' && note.d && !points.length) return { ...line, d: note.d, viewBox: penViewBox(note.d) };
     const heads = arrowHeads(note, points);
+    const curve = shaftFor(note, points);
+    if (curve) {
+      const solid = heads.some(head => head.filled);
+      return { ...line, d: shaftData(curve, solid) + heads.map(head => head.d).join(''), fill: solid ? stroke : undefined };
+    }
     if (heads.length) {
       // Close only the filled triangles. Open subpaths get an implicit closing edge
       // when filled, so retrace open wings and the shaft before adding the heads.
@@ -199,6 +207,9 @@ export function noteItem(id: string, note: CanvasNote, look: NoteLook): CanvasIt
     return { ...line, points: points.flat() };
   }
   switch (note.kind) {
+    case 'section':
+      // The interior is free for marquee gestures. Only the border starts a move.
+      return { ...base, layer: -1, kind: 'rect', fill: 'transparent', hitStrokeOnly: true };
     case 'image':
       // A look only the DOM draws (note-look.ts): the scene keeps a clear box to hit.
       if (look.hidden || !imageLook(note).engine) return { ...base, kind: 'rect', fill: 'transparent' };

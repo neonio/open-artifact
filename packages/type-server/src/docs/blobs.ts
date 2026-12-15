@@ -1,17 +1,23 @@
 /**
  * A doc's images on disk. They are the artifact's uploads: `<artifact>/_blobs/<id>.<ext>`, the id the first 32 hex
- * digits of the bytes' SHA-256 (as ArtifactStore names its uploads), the extension from the picture's own header. A
+ * digits of the bytes' SHA-256 (as ArtifactStore names its uploads), the extension from the file's own header. A
  * `media` atom names one as `blob/<id>`.
  */
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { BLOB_ID, blobRef, imageInfo } from '@openartifactsai/docs-core';
+import { BLOB_ID, blobRef, mediaType } from '@openartifactsai/docs-core';
 import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
 import { extensionOf } from '../http.ts';
 import { sha256 } from '../store.ts';
 
 export const BLOBS_DIR = '_blobs';
+
+/** The type of the stored file `blob/<id>` names, read from its header; null when there is none or it is neither a picture nor a video. */
+export function docBlobType(artifactRoot: string, ref: string): string | null {
+  const bytes = readDocBlob(artifactRoot, ref);
+  return bytes ? mediaType(bytes) : null;
+}
 
 export const blobIdOf = (bytes: Uint8Array): string => sha256(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)).slice(0, 32);
 
@@ -33,7 +39,7 @@ export function putDocBlob(artifactRoot: string, bytes: Uint8Array): string {
   const id = blobIdOf(bytes);
   const files = new WorkspaceDirectory(artifactRoot);
   if (blobFile(files, id)) return blobRef(id);
-  const mime = imageInfo(bytes)?.mime ?? 'application/octet-stream';
+  const mime = mediaType(bytes) ?? 'application/octet-stream';
   const file = files.resolve(path.join(BLOBS_DIR, `${id}.${extensionOf(mime)}`), false);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;

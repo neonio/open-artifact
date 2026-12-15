@@ -83,7 +83,8 @@ describe('a page uses connectors (mcp)', { skip: skip() }, () => {
     await clickOn(page, selector, what);
   }
   const q = selector => `document.querySelector(${JSON.stringify(selector)})`;
-  const askShown = (page, kind) => page.waitFor(`window === window.top && document.querySelector('[data-mcp-ask][data-mcp-kind=${kind}]') && ${STILL}`, 15000);
+  /** A question of `kind` is open in the Shell (`ask`: that one, not one still drawn before it). */
+  const askShown = (page, kind, ask) => page.waitFor(`window === window.top && document.querySelector('[data-mcp-ask${ask ? `="${ask}"` : ''}][data-mcp-kind=${kind}]') && ${STILL}`, 15000);
   const noDialog = page => page.waitFor("window === window.top && !document.querySelector('[role=dialog]')", 10000);
   const dialogText = page => page.evaluate("document.querySelector('[role=dialog]')?.textContent ?? ''");
 
@@ -377,7 +378,8 @@ describe('a page uses connectors (mcp)', { skip: skip() }, () => {
     assert.equal((await ended(page, first)).error, undefined);
     assert.equal(ctx.lent.at(-1).arguments.text, 'Ring\u0007 then \u202Eevil', 'the tool got the arguments as the page sent them');
     await until(() => ctx.asks.length === before + 2, 10000, 'the second confirmation');
-    assert.ok(await askShown(page, 'confirm'));
+    // The page runs in a process of its own: its call can end before the Shell has drawn the next question.
+    assert.ok(await askShown(page, 'confirm', ctx.asks.at(-1).ask));
     assert.match(await page.evaluate("document.querySelector('[data-mcp-arguments]').textContent"), /Second in line/);
     await tap(page, q('[data-mcp-remember=once]'), 'Allow once');
     assert.equal((await ended(page, second)).error, undefined);

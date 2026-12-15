@@ -1,5 +1,6 @@
 import type { Table } from './types.ts';
 import { cellToString } from './tables.ts';
+import { readCalcDeclarations } from './calc-declarations.ts';
 import { DASH_CLAUDE_TOKEN_ALIASES, DASH_PAGE_TOKENS, dashChartToken, MAX_LOOK_CHARTS } from './look.ts';
 
 /** How a page finding is told: the document it is in, and a line of that document's text when it has one. */
@@ -234,11 +235,8 @@ export function checkDashboardPage(
   for (const script of js) {
     const syntax = scriptSyntaxError(script.text);
     if (syntax !== null) report(script.doc, 'error', `A script doesn’t parse (from line ${script.line}): ${syntax}`, script.line);
-    for (const match of script.text.matchAll(/dash\.calc\(\s*(['"`])([^'"`]+)\1/g)) {
-      const after = script.text.slice(match.index, match.index + 600);
-      const inputs = /inputs\s*:\s*\[([^\]]*)\]/.exec(after)?.[1];
-      const id = match[2] ?? '';
-      calcs.set(id, inputs ? [...inputs.matchAll(/(['"`])([^'"`]+)\1/g)].map((input) => input[2] ?? '') : []);
+    for (const [id, inputs] of readCalcDeclarations(script.text)) {
+      calcs.set(id, inputs);
       calcDocs.set(id, script.doc);
     }
     for (const match of script.text.matchAll(/dash\.loader\(\s*(['"`])([^'"`]+)\1/g))

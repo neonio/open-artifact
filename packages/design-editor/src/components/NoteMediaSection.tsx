@@ -4,63 +4,54 @@
  * the video on the canvas, and the Autoplay, Loop and Sound toggles.
  */
 
-import { useEffect, useState } from 'react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { VideoTime } from './VideoTime.tsx';
 import { Pause, Play, RotateCcw } from 'lucide-react';
-import { SliderInput, SwitchInput } from '@openartifactsai/ui';
+import { SwitchInput } from '@openartifactsai/ui';
 import { videoOptions, type CanvasNote } from '@openartifactsai/design-core';
-import { useVideo, videoElements } from '../state/video.ts';
+import { useVideo } from '../state/video.ts';
 import { toggleVideoNote } from '../services/video-play.ts';
-import { patchNote, pickFile, replaceVideo, resetCoverImage, setCoverImage, setNoteCssKeys, setVideoSetting } from '../services/video-note.ts';
+import { fitNotes, patchNote, pickFile, replaceVideo, resetCoverImage, setCoverImage, setNoteCssKeys, setVideoSetting } from '../services/video-note.ts';
 import { fitPatch } from '../lib/note-look.ts';
-import { clockTime, coverName, scrubRefusal, VIDEO_TIPS, videoName, type VideoToggle } from '../lib/video-settings.ts';
+import { coverName, VIDEO_TIPS, videoName, type VideoToggle } from '../lib/video-settings.ts';
 import { VIDEO_ACCEPT } from '../lib/video-files.ts';
 import { PButton, PIconButton, PInput, PRow, PSection, PSelect } from './fields.tsx';
+import { MIXED, mergedValue } from '../lib/selection.ts';
 
-const FITS = ['fill', 'contain', 'cover', 'none', 'scale-down'].map((value) => ({ value, label: value === 'scale-down' ? 'Scale down' : value[0]!.toUpperCase() + value.slice(1) }));
-
-/** The note's `<video>` on the canvas, read again a few times a second. */
-function useVideoClock(id: string) {
-  const [, tick] = useState(0);
-  useEffect(() => {
-    const timer = setInterval(() => tick((n) => n + 1), 250);
-    return () => clearInterval(timer);
-  }, []);
-  const element = videoElements.get(id) ?? null;
-  return {
-    element,
-    time: element?.currentTime ?? 0,
-    duration: element?.duration ?? Number.NaN,
-    loaded: Boolean(element && element.readyState >= 1),
-  };
-}
+const FITS = ['fill', 'contain', 'cover', 'none', 'scale-down'].map((value) => ({ value, label: value === 'scale-down' ? uiText('Scale down') : value[0]!.toUpperCase() + value.slice(1) }));
 
 function Scrubber({ id }: { id: string }) {
+  const video = useVideo(s => s.elements[id]);
   const waiting = useVideo((s) => s.slots.waiting.includes(id));
   const on = useVideo((s) => s.slots.playing.includes(id) || s.slots.waiting.includes(id));
-  const clock = useVideoClock(id);
-  const why = scrubRefusal({ mounted: clock.element !== null, waiting, loaded: clock.loaded, duration: clock.duration });
-  const length = why ? 0 : clock.duration;
   return (
-    <PRow label="Time" title={why ?? undefined}>
-      <PIconButton label={on ? 'Pause video' : 'Play video'} onClick={() => toggleVideoNote(id)}>
+    <VideoTime read={() => video ?? null} waiting={waiting}>
+      <PIconButton label={on ? uiText('Pause video') : uiText('Play video')} onClick={() => toggleVideoNote(id)}>
         {on ? <Pause className="size-3.5" /> : <Play className="size-3.5" />}
       </PIconButton>
-      <span className="min-w-0 flex-1" title={why ?? undefined}>
-        <SliderInput
-          aria-label="Video time"
-          value={why ? 0 : clock.time}
-          min={0}
-          max={length || 1}
-          step={0.01}
-          keyStep={1}
-          disabled={why !== null}
-          onChange={(value) => {
-            if (clock.element && !why) clock.element.currentTime = value;
-          }}
-        />
-      </span>
-      <span className="shrink-0 text-[11px] tabular-nums text-chrome-muted">{why ? '–:––' : clockTime(clock.time)}</span>
-    </PRow>
+    </VideoTime>
+  );
+}
+
+/** A note's fit as its Fit field shows it. */
+const fitOf = (note: CanvasNote) => note.css?.['object-fit'] ?? (note.videoCover ? 'cover' : 'fill');
+
+/** Why the video of several selected videos can't be replaced. */
+export const SELECT_ONE_VIDEO = uiText('Select one video to replace it.');
+
+/** The Video section of several selected videos: their source (replaced one at a time) and their fit. */
+export function NotesVideoSection({ ids, notes, readOnly }: { ids: readonly string[]; notes: readonly CanvasNote[]; readOnly: boolean }) {
+  const source = mergedValue(notes.map((note) => note.video ?? ''));
+  const fit = mergedValue(notes.map(fitOf));
+  return (
+    <PSection title={uiText("Video")}>
+      <PRow label={uiText("Source")} title={SELECT_ONE_VIDEO}>
+        <PInput aria-label={uiText("Source")} value={source === MIXED ? '' : source} placeholder={source === MIXED ? MIXED : undefined} disabled onCommit={() => {}} />
+      </PRow>
+      <PRow label={uiText("Fit")}>
+        <PSelect aria-label={uiText("Object fit")} value={fit === MIXED ? '' : fit} placeholder={MIXED} options={FITS} disabled={readOnly} onChange={(value) => value && fitNotes(ids, value)} />
+      </PRow>
+    </PSection>
   );
 }
 
@@ -79,38 +70,38 @@ export function NoteMediaSection({ id, note, readOnly }: { id: string; note: Can
   const off = readOnly;
   const set = (toggle: VideoToggle) => (on: boolean) => setVideoSetting(id, toggle, on);
   return (
-    <PSection title="Media">
-      <PRow label="Video">
+    <PSection title={uiText("Media")}>
+      <PRow label={uiText("Video")}>
         <PButton
           className="min-w-0 flex-1 justify-start"
-          title="Replace video"
-          aria-label={`Replace video: ${videoName(note)}`}
+          title={uiText("Replace video")}
+          aria-label={uiFormat`Replace video: ${videoName(note)}`}
           disabled={off}
           onClick={() => pickFile(VIDEO_ACCEPT, (file) => void replaceVideo(id, file))}
         >
           <span className="truncate">{videoName(note)}</span>
         </PButton>
       </PRow>
-      <PRow label="Cover image">
+      <PRow label={uiText("Cover image")}>
         <PButton
           className="min-w-0 flex-1 justify-start"
-          title="Set cover image"
-          aria-label={`Set cover image: ${coverName(note)}`}
+          title={uiText("Set cover image")}
+          aria-label={uiFormat`Set cover image: ${coverName(note)}`}
           disabled={off}
           onClick={() => pickFile('image/*', (file) => void setCoverImage(id, file))}
         >
           <span className="truncate">{coverName(note)}</span>
         </PButton>
         {note.videoCover === 'custom' ? (
-          <PIconButton label="Reset cover image" disabled={off} onClick={() => void resetCoverImage(id)}>
+          <PIconButton label={uiText("Reset cover image")} disabled={off} onClick={() => void resetCoverImage(id)}>
             <RotateCcw className="size-3.5" />
           </PIconButton>
         ) : null}
       </PRow>
-      <PRow label="Fit">
+      <PRow label={uiText("Fit")}>
         <PSelect
-          aria-label="Object fit"
-          value={note.css?.['object-fit'] ?? (note.videoCover ? 'cover' : 'fill')}
+          aria-label={uiText("Object fit")}
+          value={fitOf(note)}
           options={FITS}
           disabled={off}
           onChange={(value) => {
@@ -120,14 +111,14 @@ export function NoteMediaSection({ id, note, readOnly }: { id: string; note: Can
           }}
         />
       </PRow>
-      <PRow label="Position">
-        <PInput aria-label="Object position" value={note.css?.['object-position'] ?? ''} placeholder="center" disabled={off} onCommit={(value) => setNoteCssKeys(id, { 'object-position': value || null })} />
+      <PRow label={uiText("Position")}>
+        <PInput aria-label={uiText("Object position")} value={note.css?.['object-position'] ?? ''} placeholder="center" disabled={off} onCommit={(value) => setNoteCssKeys(id, { 'object-position': value || null })} />
       </PRow>
       <Scrubber id={id} />
-      <Toggle label="Autoplay" title={VIDEO_TIPS.autoplay} checked={options.autoplay} disabled={off} onChange={set('autoplay')} />
-      <Toggle label="Loop" checked={options.loop} disabled={off} onChange={set('loop')} />
+      <Toggle label={uiText("Autoplay")} title={VIDEO_TIPS.autoplay} checked={options.autoplay} disabled={off} onChange={set('autoplay')} />
+      <Toggle label={uiText("Loop")} checked={options.loop} disabled={off} onChange={set('loop')} />
       <Toggle
-        label="Sound"
+        label={uiText("Sound")}
         title={options.autoplay ? VIDEO_TIPS.soundUnderAutoplay : undefined}
         checked={options.sound}
         disabled={off || options.autoplay}

@@ -1,36 +1,20 @@
 import { Popover } from '../kit/popover.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
+import { FORMULA_FROM_WORDS_LIST_ID, FORMULA_WRITE_ROW_ID } from './from-words/offer-list-values.ts';
 import { Tooltip } from '../kit/tooltip.tsx';
 import * as React from 'react';
 import { describedArgumentAt, isBooleanLiteralName, describeFunction } from './function-help.ts';
 import { formulaArgumentSeparator } from '../format/number-signs.ts';
 import { Fragment } from 'react/jsx-runtime';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
-import {
-  hasRoomForCardBesideList,
-  useLastNonNull,
-  ListRow,
-  ListRowQuietText,
-  ListGroup,
-  ListUnderCell,
-  ListSeparator,
-  withListTabStops,
-} from '../ui/list-under-cell.tsx';
-import {
-  functionArgumentWords,
-  autocompleteColumnsHeading,
-  autocompleteFunctionsHeading,
-  functionCategoryLabel,
-  autocompleteColumnWords,
-  autocompleteRowWords,
-  functionWithoutArgumentsWords,
-  formulaAutocompleteLabel,
-} from '../messages/formula-autocomplete.ts';
-import { LiveAnnouncer } from '../ui/live-announcer.tsx';
+import { hasRoomForCardBesideList, useLastNonNull, ListRow, ListRowQuietText, ListGroup, ListUnderCell, ListSeparator, listBoxFrameOf } from '../ui/list-under-cell.tsx';
+import { functionArgumentWords, functionCategoryLabel, autocompleteColumnWords, autocompleteRowWords, functionWithoutArgumentsWords, formulaAutocompleteLabel, functionsLabel } from '../messages/formula-autocomplete.ts';
+import { LiveAnnouncer, functionRowHeading, functionRowCells, functionListGroups } from '../ui/live-announcer.tsx';
 import { unscaleComputedPixels } from '../view/device-pixels.ts';
 import { namedRangeMessages } from '../messages/named-ranges.ts';
 import { rememberCaretAtEnd } from '../editor/entry-boxes.ts';
 import { entryEditorOf } from '../dom/entry-editor.ts';
-import { useCoveredUnderCells, popupCollisionPadding } from '../shell/bottom-insets.ts';
+import { useCoveredUnderCells, popupCollisionPadding, functionArgumentNamesOf, functionDescriptionOf } from '../shell/bottom-insets.ts';
 import type { DecimalSignName } from '@openartifactsai/sheets-core';
 import type { CatalogFunction } from './function-catalog.ts';
 import type { CaretInText, FunctionList as FunctionListState, FunctionListRow } from '../state/initial-state.ts';
@@ -95,7 +79,6 @@ interface FunctionHelpProps {
   isCellBoxAComboBox: boolean;
   isReferencePointedAt: boolean;
   cellAnchor: AnchorOnPage;
-  cellElementId: string | null;
   decimalSign: DecimalSignName;
   boxes: EntryBoxes;
   dispatch: (event: PageEvent) => void;
@@ -103,7 +86,6 @@ interface FunctionHelpProps {
 interface FunctionListProps {
   list: FunctionListState | null;
   anchor: AnchorOnPage;
-  cellElementId: string | null;
   inPage: React.RefObject<HTMLElement | null>;
   onRowChosen: (row: FunctionListRow) => void;
   onShut: (event: Event) => void;
@@ -112,15 +94,17 @@ interface FunctionGuideProps {
   guide: FunctionGuideAtCall | null;
   anchor: AnchorOnPage;
 }
-export function argumentPieces(signature: CatalogFunction, argumentAt: number | null, argumentCount: number | null): SignaturePiece[] {
+export function argumentPieces(
+  signature: CatalogFunction,
+  argumentAt: number | null,
+  argumentCount: number | null,
+): SignaturePiece[] {
   let { arguments: allArguments } = signature;
   let shownArgs = allArguments.filter(({ isHidden }) => !isHidden);
-  let pieces = shownArgs.map(
-    ({ name, isOptional, repeats }) => ({
-      text: isOptional ? `[${name}]` : name,
-      repeats,
-    }),
-  );
+  let pieces = shownArgs.map(({ name, isOptional, repeats }) => ({
+    text: isOptional ? `[${functionArgumentNamesOf(name)}]` : functionArgumentNamesOf(name),
+    repeats,
+  }));
   let repeatAt = pieces.findIndex(({ repeats }) => repeats);
   let texts = pieces.map(({ text }) => text);
   if (repeatAt === -1) {
@@ -276,7 +260,7 @@ export function FunctionRowName({ name, isAlone }: FunctionRowNameProps) {
   return <span aria-hidden className="min-w-0 flex-1 truncate">{name}</span>;
 }
 export function FunctionRowSignature({ signature }: FunctionRowSignatureProps) {
-  return <span aria-hidden className="flex min-w-0 flex-1 flex-col"><span><FunctionSignature signature={signature} argumentAt={null} argumentCount={null} /></span><span className="text-footnote break-words text-secondary">{signature.description}</span></span>;
+  return <span aria-hidden className="flex min-w-0 flex-1 flex-col"><span><FunctionSignature signature={signature} argumentAt={null} argumentCount={null} /></span><span className="text-footnote break-words text-secondary">{functionDescriptionOf(signature.description)}</span></span>;
 }
 export function passPointerThroughParent(element: HTMLElement | null): void {
   element?.parentElement?.style.setProperty('pointer-events', 'none');
@@ -290,13 +274,13 @@ export function argumentAnnouncement(call: FunctionGuideAtCall, withFunctionName
     functionName: withFunctionName ? call.name : null,
     number: call.argumentAt + 1,
     count: shownArgs.some(({ repeats }) => repeats) ? null : shownArgs.length,
-    argument: argument.name,
+    argument: functionArgumentNamesOf(argument.name),
     isOptional: argument.isOptional,
   });
 }
 export function functionListHeadingOf({ namedRanges, columns, names, families }: FunctionListState, highlighted: FunctionListRow): string | null {
-  if (typeof highlighted !== 'string') return 'columnId' in highlighted ? autocompleteColumnsHeading() : namedRangeMessages.namedRanges();
-  if (namedRanges.length + columns.length > 0) return autocompleteFunctionsHeading();
+  if (typeof highlighted !== 'string') return functionRowHeading(highlighted);
+  if (namedRanges.length + columns.length > 0) return functionsLabel();
   let family = families.findLast(({ from }) => from <= names.indexOf(highlighted));
   return family === undefined ? null : functionCategoryLabel(family.family);
 }
@@ -385,8 +369,7 @@ export function FunctionHelp({
   isCellBoxAComboBox,
   isReferencePointedAt,
   cellAnchor,
-  cellElementId,
-  decimalSign,
+  decimalSign: decimalSign,
   boxes,
   dispatch,
 }: FunctionHelpProps) {
@@ -433,7 +416,7 @@ export function FunctionHelp({
     }),
     [dispatch, boxes],
   );
-  return <DecimalSignContext value={decimalSign}><FunctionList list={list} anchor={listAnchor} cellElementId={cellElementId} inPage={boxes.formulaBar} onRowChosen={chooseRow} onShut={shut} /><FunctionGuide guide={isBoxInSight ? guide : null} anchor={guideAnchor} /><FunctionListAnnouncer list={list} guide={guide} writtenWhole={writtenWhole} timesCaretTold={timesCaretTold} isBoxAComboBox={isCellBoxAComboBox && typingIn === 'cell'} isReferencePointedAt={isReferencePointedAt} /></DecimalSignContext>;
+  return <DecimalSignContext value={decimalSign}><FunctionList list={list} anchor={listAnchor} inPage={boxes.formulaBar} onRowChosen={chooseRow} onShut={shut} /><FunctionGuide guide={isBoxInSight ? guide : null} anchor={guideAnchor} /><FunctionListAnnouncer list={list} guide={guide} writtenWhole={writtenWhole} timesCaretTold={timesCaretTold} isBoxAComboBox={isCellBoxAComboBox && typingIn === 'cell'} isReferencePointedAt={isReferencePointedAt} /></DecimalSignContext>;
 }
 export const FUNCTION_LIST_ID = 'function-list';
 export const OPENS_FUNCTION_LIST_ATTRIBUTE = 'data-opens-function-list';
@@ -469,30 +452,27 @@ export const functionRowAnchor = (rowId: string, inPage: React.RefObject<HTMLEle
   },
   getBoundingClientRect() {
     let rowElement = inPage.current?.ownerDocument.getElementById(rowId) ?? null;
-    let listFrame = rowElement?.closest('[role=listbox]')?.parentElement;
-    if (rowElement === null || listFrame === null || listFrame === undefined) return new DOMRect();
+    let listFrame = listBoxFrameOf(rowElement);
+    if (rowElement === null || listFrame === null) return new DOMRect();
     let { top, height } = rowElement.getBoundingClientRect();
     let { left, width } = listFrame.getBoundingClientRect();
     return new DOMRect(left, top, width, height);
   },
 });
-export const FunctionList = React.memo(function ({
-  list,
-  anchor,
-  cellElementId,
-  inPage,
-  onRowChosen,
-  onShut,
-}: FunctionListProps) {
+export const FunctionList = React.memo(function ({ list, anchor, inPage, onRowChosen, onShut }: FunctionListProps) {
   let shownList: FunctionListState | null = useLastNonNull(list);
   let names = shownList?.names ?? [];
   let namedRanges = shownList?.namedRanges ?? [];
   let columns = shownList?.columns ?? [];
-  let offeredRowCount = namedRanges.length + columns.length;
+  let offeredRows = [...namedRanges, ...columns];
+  let offeredRowCount = offeredRows.length;
   let families = shownList?.families ?? [];
   let [hasRoomBeside, setHasRoomBeside] = React.useState(true);
   let insets = useCoveredUnderCells();
-  let measureRoomBeside = React.useCallback(() => setHasRoomBeside(hasRoomBesideFunctionList(anchor, inPage)), [anchor, inPage]);
+  let measureRoomBeside = React.useCallback(
+    () => setHasRoomBeside(hasRoomBesideFunctionList(anchor, inPage)),
+    [anchor, inPage],
+  );
   let [pointed, setPointed] = React.useState<PointedFunctionRow | null>(null);
   let pointedRow = pointed !== null && pointed.in === list ? pointed.at : null;
   let [settledPointedRow, setSettledPointedRow] = React.useState<FunctionListRow | null>(null);
@@ -504,49 +484,52 @@ export const FunctionList = React.memo(function ({
   let signatureToShow = typeof rowToDescribe === 'string' ? describeFunction(rowToDescribe) : null;
   let isOpen = list !== null;
   let rowAnchor = React.useMemo(
-    () => (!isOpen || typeof rowToDescribe !== 'string' ? null : functionRowAnchor(functionListRowId(rowToDescribe), inPage)),
+    () =>
+      !isOpen || typeof rowToDescribe !== 'string' ? null : functionRowAnchor(functionListRowId(rowToDescribe), inPage),
     [isOpen, rowToDescribe, inPage],
   );
   let renderRow = (row: FunctionListRow, index: number) =>
     <ListRow key={functionListRowId(row)} id={functionListRowId(row)} placeInList={index + 1} rowsInList={offeredRowCount + names.length} isHighlighted={row === shownList?.highlighted} onChosen={() => onRowChosen(row)} onPointedAt={() =>
-          setPointed(
-            (pointedNow) =>
-              list === null || (pointedNow?.at === row && pointedNow.in === list)
-                ? pointedNow
-                : {
-                    at: row,
-                    in: list,
-                  },
+          setPointed((pointedNow) =>
+            list === null || (pointedNow?.at === row && pointedNow.in === list)
+              ? pointedNow
+              : {
+                  at: row,
+                  in: list,
+                },
           )} isOnlyTintedByPointer tellsOfEveryMove onPointerLeave={() => setPointed(null)}><span className="sr-only">{autocompleteColumnWords(row)}</span>{typeof row === 'string'
             ? <FunctionRowName name={row} isAlone={hasRoomBeside} />
-            : <span aria-hidden className="flex min-w-0 flex-1 items-baseline gap-md"><span className="min-w-0 flex-1 break-words">{row.heading}</span><ListRowQuietText>{'table' in row && row.table !== row.heading ? row.table : row.cells}</ListRowQuietText></span>}</ListRow>;
+            : (<span aria-hidden className="flex min-w-0 flex-1 items-baseline gap-md"><span className="min-w-0 flex-1 break-words">{row.heading}</span>{functionRowCells(row) !== null &&
+                    <ListRowQuietText>{functionRowCells(row)}</ListRowQuietText>}</span>)}</ListRow>;
   let functionRows = names.map((row, index) => renderRow(row, offeredRowCount + index));
   let hasBothKinds = offeredRowCount > 0 && names.length > 0;
   let functionRowsGroup = hasBothKinds
-    ? <ListGroup headingId={`${FUNCTION_LIST_ID}-heading-functions`} heading={autocompleteFunctionsHeading()}>{functionRows}</ListGroup>
+    ? <ListGroup headingId={`${FUNCTION_LIST_ID}-heading-functions`} heading={functionsLabel()}>{functionRows}</ListGroup>
     : functionRows;
-  return <><ListUnderCell id={FUNCTION_LIST_ID} isOpen={isOpen} anchor={anchor} cellElementId={cellElementId} label={columns.length + names.length === 0 && namedRanges.length > 0 ? namedRangeMessages.namedRanges() : formulaAutocompleteLabel(columns.length > 0)} className={hasRoomBeside ? 'w-[200px]' : 'w-[400px] max-w-[calc(100vw-16px)]'} mostHeightOfRows={families.length === 0 ? '264px' : '376px'} doHeadingsStayInSight={families.length > 0} onShut={onShut} onRoomBesideMeasured={measureRoomBeside}>{namedRanges.length > 0 &&
-            <ListGroup headingId={`${FUNCTION_LIST_ID}-heading-named-ranges`} heading={namedRangeMessages.namedRanges()}>{namedRanges.map(renderRow)}</ListGroup>}{namedRanges.length > 0 && columns.length > 0 && <ListSeparator />}{columns.length > 0 &&
-            <ListGroup headingId={`${FUNCTION_LIST_ID}-heading-columns`} heading={autocompleteColumnsHeading()}>{columns.map((row, index) => renderRow(row, namedRanges.length + index))}</ListGroup>}{hasBothKinds && <ListSeparator />}{families.length === 0
+  return <><ListUnderCell id={FUNCTION_LIST_ID} isOpen={isOpen} anchor={anchor} label={columns.length + names.length === 0 && namedRanges.length > 0
+            ? namedRangeMessages.namedRanges()
+            : formulaAutocompleteLabel(columns.length > 0)} className={hasRoomBeside ? 'w-[200px]' : 'w-[400px] max-w-[calc(100vw-16px)]'} mostHeightOfRows={families.length === 0 ? '264px' : '376px'} doHeadingsStayInSight={families.length > 0} onShut={onShut} onRoomBesideMeasured={measureRoomBeside}>{functionListGroups(offeredRows).map(
+            ({ key, heading, from, to }) =>
+              (<React.Fragment key={key}>{from > 0 && <ListSeparator />}<ListGroup headingId={`${FUNCTION_LIST_ID}-heading-${key}`} heading={heading}>{offeredRows
+                        .slice(from, to)
+                        .map((row, index) => renderRow(row, from + index))}</ListGroup></React.Fragment>),
+          )}{hasBothKinds && <ListSeparator />}{families.length === 0
             ? functionRowsGroup
-            : families.map(
-                ({ family, from }, index) =>
-                  <ListGroup key={family} headingId={`${FUNCTION_LIST_ID}-heading-${family}`} heading={functionCategoryLabel(family)} doesHeadingStayInSight>{functionRows.slice(from, families[index + 1]?.from)}</ListGroup>,
+            : families.map(({ family, from }, index) =>
+                <ListGroup key={family} headingId={`${FUNCTION_LIST_ID}-heading-${family}`} heading={functionCategoryLabel(family)} doesHeadingStayInSight>{functionRows.slice(from, families[index + 1]?.from)}</ListGroup>,
               )}</ListUnderCell>{rowAnchor !== null &&
         signatureToShow !== null &&
         (<Tooltip anchor={rowAnchor} open={hasRoomBeside} side="right" align="start" sideOffset={8} collisionPadding={popupCollisionPadding(insets)} collisionAvoidance={{
             fallbackAxisSide: 'none',
-          }} className="max-w-[194px]" content={<span aria-hidden><FunctionSignature signature={signatureToShow} argumentAt={null} argumentCount={null} /></span>} detail={<span aria-hidden>{signatureToShow.description}</span>} />)}</>;
+          }} className="max-w-[194px]" content={<span aria-hidden><FunctionSignature signature={signatureToShow} argumentAt={null} argumentCount={null} /></span>} detail={<span aria-hidden>{functionDescriptionOf(signatureToShow.description)}</span>} />)}</>;
 });
 export const FunctionGuide = React.memo(function ({ guide, anchor }: FunctionGuideProps) {
   let call: FunctionGuideAtCall | null = useLastNonNull(guide);
   let signature = call === null ? null : describeFunction(call.name);
   let insets = useCoveredUnderCells();
-  return withListTabStops(
-    <Popover.Root open={guide !== null}><Popover.Popup anchor={anchor} side="bottom" align="start" sideOffset={2} collisionPadding={popupCollisionPadding(insets)} padding="none" initialFocus={false} finalFocus={false} keepFocus role="presentation" aria-hidden data-function-guide ref={passPointerThroughParent} className="pointer-events-none max-w-[min(420px,calc(100vw-16px))]"><div className="px-sm py-xs text-footnote leading-5">{signature !== null &&
-            call !== null &&
-            <FunctionSignature signature={signature} argumentAt={call.argumentAt} argumentCount={call.argumentCount} />}</div></Popover.Popup></Popover.Root>,
-  );
+  return <Popover.Root open={guide !== null}><Layers.Card mode="beside" anchor={anchor} side="bottom" align="start" sideOffset={2} collisionPadding={popupCollisionPadding(insets)} padding="none" role="presentation" aria-hidden data-function-guide ref={passPointerThroughParent} className="pointer-events-none max-w-[min(420px,calc(100vw-16px))]"><div className="px-sm py-xs text-footnote leading-5">{signature !== null &&
+          call !== null &&
+          <FunctionSignature signature={signature} argumentAt={call.argumentAt} argumentCount={call.argumentCount} />}</div></Layers.Card></Popover.Root>;
 });
 export const FUNCTION_ANNOUNCE_DELAY_MS = 500;
 export const NO_FUNCTION_ANNOUNCEMENT: FunctionAnnouncement = {
@@ -554,4 +537,11 @@ export const NO_FUNCTION_ANNOUNCEMENT: FunctionAnnouncement = {
   call: null,
   row: null,
   heading: null,
+};
+
+export const FORMULA_KEEP_TYPING_ROW_ID = `${FORMULA_FROM_WORDS_LIST_ID}-second`;
+
+export const FORMULA_OFFER_ROW_IDS = {
+  write: FORMULA_WRITE_ROW_ID,
+  keepTyping: FORMULA_KEEP_TYPING_ROW_ID,
 };

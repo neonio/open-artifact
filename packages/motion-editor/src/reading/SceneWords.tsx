@@ -47,6 +47,7 @@ export function SceneWords(): ReactElement | null {
               </p>
               <List head={words.ON_SCREEN} lines={scene.shown ?? []} />
               <List head={words.SPOKEN} lines={scene.spoken} />
+              <List head={words.SOUND} lines={scene.sounds ?? []} />
             </li>
           );
         })}

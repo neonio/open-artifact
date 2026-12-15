@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { MAX_ERROR_MESSAGE_CHARACTERS, sanitizeText } from '@openartifactsai/data-core';
 
 export type PageFaultKind = 'stopped' | 'error' | 'rejection';
@@ -92,15 +93,15 @@ export function describeErrorMessage(error: unknown): string {
 /** What the notes say of a page file (or a `dash.onData` callback) whose code stopped. */
 export function describePageStop(file: string, error: unknown): string {
   if (file === ON_DATA_CALLBACK_NAME)
-    return `This page’s code stopped (a dash.onData callback): ${describeErrorMessage(error)}`;
-  return `This page’s code stopped (${file}): ${describeErrorMessage(error)}`;
+    return uiFormat`This page\u2019s code stopped (a dash.onData callback): ${describeErrorMessage(error)}`;
+  return uiFormat`This page\u2019s code stopped (${file}): ${describeErrorMessage(error)}`;
 }
 
 export function describeMountFailure(error: unknown): string {
-  return `This page couldn’t be shown: ${describeErrorMessage(error)}`;
+  return uiFormat`This page couldn\u2019t be shown: ${describeErrorMessage(error)}`;
 }
 
-export const NO_ENTRY_FILE_MESSAGE = 'This page has no index.html yet.';
+export const NO_ENTRY_FILE_MESSAGE = uiText('This page has no index.html yet.');
 
 /** The name a page file's scripts run under, so errors thrown later can be traced back to it. */
 export function getDashboardSourceUrl(file: string): string {

@@ -225,6 +225,8 @@ export interface LiveCache {
 
 /** Options of {@link createLiveStore}. */
 export interface LiveStoreOptions<T, C = unknown> {
+  /** An editor can supply translated status and notice text. */
+  messages?: { [K in keyof typeof LIVE_MESSAGES]: (typeof LIVE_MESSAGES)[K] extends string ? string : (typeof LIVE_MESSAGES)[K] };
   transport: SyncTransport;
   /** Keeps a saved copy to show when the store is out of reach. */
   cache?: LiveCache;
@@ -438,6 +440,7 @@ function defaultFormatTime(epochMs: number): string {
 
 /** Creates a live store; loading starts at once. */
 export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>): LiveStore<T> {
+  const messages = options.messages ?? LIVE_MESSAGES;
   const { transport, codec } = options;
   const keepsNulls = codec.keepsNulls === true;
   const applyChange = (doc: DocumentValue | undefined, change: Change, removed: boolean): DocumentValue | undefined =>
@@ -585,7 +588,7 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
     entry.parked = undefined;
     if (!entry.goneNoticed) {
       entry.goneNoticed = true;
-      showNotice(LIVE_MESSAGES.itemGone);
+      showNotice(messages.itemGone);
     }
   }
 
@@ -1334,7 +1337,7 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
         return;
       }
       restorePending(entry, now);
-      entry.parked = { message: LIVE_MESSAGES.cannotStore(why), refused: false };
+      entry.parked = { message: messages.cannotStore(why), refused: false };
       return;
     }
     const busy = code === 'resource_exhausted';
@@ -1399,8 +1402,8 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
   /** `true` when stored, a {@link LiveWriteError} when it never will be, `undefined` while waiting. */
   function writeOutcome(paths: readonly string[]): true | LiveWriteError | undefined {
     if (disposed) return new LiveWriteError('disposed', 'The live document was closed.');
-    if (stopped) return new LiveWriteError(lastError?.code ?? 'not_writer', LIVE_MESSAGES.accessEnded);
-    if (readOnly) return new LiveWriteError('readonly', LIVE_MESSAGES.readOnly);
+    if (stopped) return new LiveWriteError(lastError?.code ?? 'not_writer', messages.accessEnded);
+    if (readOnly) return new LiveWriteError('readonly', messages.readOnly);
     let waiting = false;
     for (const path of paths) {
       const entry = entries.get(path);
@@ -1438,7 +1441,7 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
     const paths = writes.map((write) => write.path);
     if (!canEdit()) {
       const outcome = writeOutcome(paths);
-      throw outcome instanceof LiveWriteError ? outcome : new LiveWriteError('unavailable', LIVE_MESSAGES.loading);
+      throw outcome instanceof LiveWriteError ? outcome : new LiveWriteError('unavailable', messages.loading);
     }
     for (const path of paths) {
       const entry = entries.get(path);
@@ -1447,7 +1450,7 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
     urgent = true;
     pump();
     await whenWritten(paths);
-    if (loadState !== 'live') throw new LiveWriteError('unavailable', LIVE_MESSAGES.unreachableLater);
+    if (loadState !== 'live') throw new LiveWriteError('unavailable', messages.unreachableLater);
     for (const path of paths) guarded.set(path, (guarded.get(path) ?? 0) + 1);
     directWrites += 1;
     emitStatus();
@@ -1548,14 +1551,14 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
       ...(lastSyncedAt !== undefined ? { lastSyncedAt } : {}),
       ...(lastError !== undefined ? { lastError } : {}),
     };
-    if (loadState === 'loading') return { ...base, status: 'loading', message: loadSlow ? LIVE_MESSAGES.loadingSlow : LIVE_MESSAGES.loading, retryable: false };
-    if (loadState === 'failed') return { ...base, status: 'error', message: LIVE_MESSAGES.loadFailed, retryable: lastError === undefined || !isAccessError(lastError.code as SyncErrorCode) };
+    if (loadState === 'loading') return { ...base, status: 'loading', message: loadSlow ? messages.loadingSlow : messages.loading, retryable: false };
+    if (loadState === 'failed') return { ...base, status: 'error', message: messages.loadFailed, retryable: lastError === undefined || !isAccessError(lastError.code as SyncErrorCode) };
     if (loadState === 'cached') {
-      const message = readOnly || stopped ? LIVE_MESSAGES.cachedReadOnly : pending > 0 ? LIVE_MESSAGES.cachedEdits : LIVE_MESSAGES.cached;
+      const message = readOnly || stopped ? messages.cachedReadOnly : pending > 0 ? messages.cachedEdits : messages.cached;
       return { ...base, status: readOnly || stopped ? 'readonly' : 'cached', message, retryable: true };
     }
-    if (stopped) return { ...base, status: 'error', message: LIVE_MESSAGES.accessEnded, retryable: false };
-    if (readOnly) return { ...base, status: 'readonly', message: LIVE_MESSAGES.readOnly, retryable: false };
+    if (stopped) return { ...base, status: 'error', message: messages.accessEnded, retryable: false };
+    if (readOnly) return { ...base, status: 'readonly', message: messages.readOnly, retryable: false };
     let parked: Parked | undefined;
     let failing = false;
     for (const entry of entries.values()) {
@@ -1566,23 +1569,23 @@ export function createLiveStore<T, C = unknown>(options: LiveStoreOptions<T, C>)
       return {
         ...base,
         status: 'error',
-        message: `${parked.message} ${LIVE_MESSAGES.parkedSuffix}`,
-        hint: parked.refused ? LIVE_MESSAGES.refusedHint : LIVE_MESSAGES.retryHint,
+        message: `${parked.message} ${messages.parkedSuffix}`,
+        hint: parked.refused ? messages.refusedHint : messages.retryHint,
         retryable: !parked.refused,
       };
     }
     if (backpressureSince !== undefined && failing) {
       const long = timers.now() - backpressureSince >= BACKPRESSURE_ERROR_AFTER_MS;
-      return { ...base, status: long ? 'error' : 'offline', message: LIVE_MESSAGES.busy, retryable: true };
+      return { ...base, status: long ? 'error' : 'offline', message: messages.busy, retryable: true };
     }
-    if (failing) return { ...base, status: 'offline', message: base.flights > 0 ? LIVE_MESSAGES.unreachableNow : LIVE_MESSAGES.unreachableLater, retryable: true };
-    if (base.flights > 0) return { ...base, status: 'saving', message: LIVE_MESSAGES.saving, retryable: false };
-    if (pending > 0) return { ...base, status: 'dirty', message: LIVE_MESSAGES.waiting(pending), retryable: false };
+    if (failing) return { ...base, status: 'offline', message: base.flights > 0 ? messages.unreachableNow : messages.unreachableLater, retryable: true };
+    if (base.flights > 0) return { ...base, status: 'saving', message: messages.saving, retryable: false };
+    if (pending > 0) return { ...base, status: 'dirty', message: messages.waiting(pending), retryable: false };
     return {
       ...base,
       status: 'ready',
-      message: lastSyncedAt !== undefined ? LIVE_MESSAGES.syncedAt(formatTime(lastSyncedAt)) : LIVE_MESSAGES.synced,
-      hint: LIVE_MESSAGES.syncedHint,
+      message: lastSyncedAt !== undefined ? messages.syncedAt(formatTime(lastSyncedAt)) : messages.synced,
+      hint: messages.syncedHint,
       retryable: false,
     };
   }

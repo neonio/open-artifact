@@ -6,7 +6,12 @@ import {
   REFACED_MODULE,
   RETOUCHED_MODULE,
   RETYPED_MODULE,
+  TUNED_MODULE,
+  readTuning,
+  type Tuning,
+  collectSourceColors,
   filmModule,
+  filmSources,
   parseFetchedFontsRecord,
   parseHandTitles,
   parseRecoloredRecord,
@@ -27,6 +32,7 @@ import {
 /** The page's own records (changes made by hand), parsed; `null` where the film has none. */
 export interface FilmRecords {
   recut: RecutRecord | null;
+  tuning?: Tuning[];
   retouched: RetouchedRecord | null;
   retyped: RetypedRecord | null;
   recolored: RecoloredRecord | null;
@@ -60,11 +66,12 @@ export function readFilmRecords(film: Pick<Film, 'modules'>): FilmRecords {
     recolored: read(film, RECOLORED_MODULE, parseRecoloredRecord),
     refaced: read(film, REFACED_MODULE, (input) => parseRefacedRecord(input)),
     fetchedFonts: read(film, FETCHED_FONTS_MODULE, (input) => parseFetchedFontsRecord(input)),
+    tuning: readTuning(filmModule(film, TUNED_MODULE)?.text),
     handTitles: read(film, HAND_TITLES_MODULE, parseHandTitles),
   };
 }
 
-/** The records that hold changes by hand, as page-only record names (for the view context). */
+/** Records with visible adjustments that the properties panel can reset. */
 export function recordsWithChanges(records: FilmRecords): string[] {
   const names: string[] = [];
   if (records.recut !== null && records.recut.scenes.length > 0) names.push(`modules/${RECUT_MODULE}`);
@@ -72,6 +79,23 @@ export function recordsWithChanges(records: FilmRecords): string[] {
   if (records.retyped !== null) names.push(`modules/${RETYPED_MODULE}`);
   if (records.recolored !== null) names.push(`modules/${RECOLORED_MODULE}`);
   if (records.refaced !== null) names.push(`modules/${REFACED_MODULE}`);
+  if (records.tuning?.length) names.push(`modules/${TUNED_MODULE}`);
   if (records.handTitles !== null && records.handTitles.length > 0) names.push(`modules/${HAND_TITLES_MODULE}`);
   return names;
+}
+
+const colorsOf = new WeakMap<Pick<Film, 'script' | 'modules'>, ReadonlySet<string>>();
+
+/** Every colour the film's code writes (lower case); none when its code cannot be read for colours. */
+export function filmColors(film: Pick<Film, 'script' | 'modules'>): ReadonlySet<string> {
+  let colors = colorsOf.get(film);
+  if (colors === undefined) {
+    try {
+      colors = new Set([...collectSourceColors(filmSources(film))].map((color) => color.toLowerCase()));
+    } catch {
+      colors = new Set();
+    }
+    colorsOf.set(film, colors);
+  }
+  return colors;
 }

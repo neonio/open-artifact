@@ -3,7 +3,7 @@
  * refusal is answered `{"kind": "refused", "refusal": …}`.
  */
 
-/** Why operations are refused (`load`, `apply`, and edits once worked out into operations). */
+/** Why operations are refused (`apply`, and edits once worked out into operations). */
 export type OpRefusal =
   | 'unreadableRequest'
   | 'unknownSheet'
@@ -18,10 +18,10 @@ export type OpRefusal =
   | 'movedAfterWhatIsMoved'
   | 'twoMovesToOnePlace'
   | 'idAlreadyHeld'
-  /** Undeleting what a load deleted: the load did not keep it. */
+  /** Undeleting what the workbook's load deleted: the load did not keep what it held. */
   | 'deletedCellsNotLoaded'
   | 'numberNotFinite'
-  /** `load`, `apply`, `undo` or `replay` on a session that syncs. */
+  /** `apply`, `undo` or `replay` on a session that syncs. */
   | 'syncInUse'
   | 'cellFormatSetTwice'
   | 'sheetSettingsSetTwice'
@@ -87,7 +87,7 @@ export type QueueRefusal =
   | 'opIdInUse'
   /** Rows, columns or sheets moved (by a move or a sort) among other edits of one request. */
   | 'moveAmongSeveralEdits'
-  /** The edit would leave the workbook holding more cells than it may (500 000). */
+  /** The edit would leave the workbook holding more cells than it may (1 000 000). */
   | 'tooManyCells'
   /** The edit would leave more than 1000 cells with a default value, and more than there were. */
   | 'tooManyCellsWithADefaultValue'
@@ -227,6 +227,19 @@ export type ConnectedTableRefusal =
   | 'nameOfFieldNotAllowed'
   | 'tooManyConnectedTables';
 
+/** Why an edit of a dropdown, or of the options a cell holds, is refused, besides an unknown sheet, row or column. */
+export type DropdownRefusal =
+  | 'dropdownOptionLabelEmpty'
+  | 'dropdownOptionTooLong'
+  | 'dropdownOptionHoldsControlCharacter'
+  | 'tooManyDropdownOptions'
+  /** A label with a comma in a dropdown that allows several options. */
+  | 'dropdownOptionHoldsComma'
+  /** An option added to those a cell holds, when its dropdown allows one. */
+  | 'dropdownAllowsOneOption'
+  /** More than 40 options in a cell. */
+  | 'tooManyOptionsInCell';
+
 /** Why hiding a sheet, or deleting lines, would leave none. */
 export type NothingLeftRefusal =
   /** Hiding or deleting the last sheet shown. */
@@ -252,6 +265,7 @@ export type Refusal =
   | NamedRangeRefusal
   | ProtectionRefusal
   | ConnectedTableRefusal
+  | DropdownRefusal
   | NothingLeftRefusal;
 
 /** A refused request. */

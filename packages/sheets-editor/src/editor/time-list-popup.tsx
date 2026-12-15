@@ -7,11 +7,11 @@ type TimeListRowView = TimeListView['rows'][number];
 export interface TimeListPopupProps {
   list: TimeListView | null;
   anchor: AnchorOnPage;
-  cellElementId: string | null;
   onRowChosen: (row: number) => void;
   onRowPointedAt: (row: number) => void;
   onShut: (event: Event) => void;
 }
+
 export function timeListActiveDescendant({ rows, highlightedRow }: Pick<TimeListView, 'rows' | 'highlightedRow'>): {
   id: string;
   highlightedRowId: string | null;
@@ -22,6 +22,8 @@ export function timeListActiveDescendant({ rows, highlightedRow }: Pick<TimeList
     highlightedRowId: highlighted === undefined ? null : timeListRowId(highlighted),
   };
 }
+
+export const isOnFaceElement = ({ target }: Pick<Event, 'target'>): boolean => target instanceof Element && target.closest('[data-face]') !== null;
 export const TIME_LIST_ID = 'time-list';
 export const timeListRowId = ({ secondOfDay }: Pick<TimeListRowView, 'secondOfDay'>): string => `${TIME_LIST_ID}-${secondOfDay}`;
 export const EMPTY_TIME_LIST: TimeListView = {
@@ -32,13 +34,12 @@ export const EMPTY_TIME_LIST: TimeListView = {
 export const TimeListPopup = React.memo(function ({
   list,
   anchor,
-  cellElementId,
   onRowChosen,
   onRowPointedAt,
   onShut,
 }: TimeListPopupProps) {
   let { cell, rows, highlightedRow }: TimeListView = useLastNonNull(list) ?? EMPTY_TIME_LIST;
-  return <ListUnderCell id={TIME_LIST_ID} isOpen={list !== null} anchor={anchor} cellElementId={cellElementId} label={timesForCellLabel(cell)} className="min-w-[var(--anchor-width)]" onShut={onShut}>{rows.map(
+  return <ListUnderCell id={TIME_LIST_ID} isOpen={list !== null} anchor={anchor} label={timesForCellLabel(cell)} className="min-w-[var(--anchor-width)]" onShut={onShut}>{rows.map(
       (row, index) =>
         <ListRow key={row.secondOfDay} id={timeListRowId(row)} placeInList={index + 1} rowsInList={rows.length} isHighlighted={index === highlightedRow} onChosen={() => onRowChosen(index)} onPointedAt={() => onRowPointedAt(index)}><ListRowLabel>{row.shown}</ListRowLabel></ListRow>,
     )}</ListUnderCell>;

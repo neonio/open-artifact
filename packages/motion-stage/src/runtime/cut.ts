@@ -33,6 +33,7 @@ export function readCut(given: unknown): Cut | string {
     duration,
     background: typeof background === 'string' ? background : '#ffffff',
     chapters: field('chapters'),
+    speed: field('speed'),
     render: (t: FilmSeconds, kit: Kit): unknown => Reflect.apply(render, given, [t, kit]),
     init: typeof init === 'function' ? (kit: Kit): unknown => Reflect.apply(init, given, [kit]) : null,
     // Read when asked, after init: a film of scenes sets its score and narration there.

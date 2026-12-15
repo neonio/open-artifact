@@ -5,11 +5,13 @@
  * gradient a fill starts from.
  */
 
-import { useState, type ReactNode } from 'react';
-import { formatBackground, toRgba, type Background, type Gradient } from '@openartifactsai/slides-core';
+import { uiText } from '../../i18n/locale.ts';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { formatBackground, isTextPicture, toRgba, type Background, type Gradient } from '@openartifactsai/slides-core';
 import { errorToast } from '@openartifactsai/ui';
 import { formatPicked } from '../../lib/colorspace.ts';
 import { pickFiles, uploadImage } from '../../services/assets.ts';
+import { maybeSession } from '../../services/session.ts';
 import { Button, Segmented, type Option } from './kit.tsx';
 
 /** What a fill is. */
@@ -17,7 +19,7 @@ export type FillKind = 'color' | 'gradient' | 'image';
 
 /** The Type switch of a fill's Custom tab. */
 export function fillKindOptions(kinds: readonly FillKind[]): Option<FillKind>[] {
-  const labels: Record<FillKind, string> = { color: 'Color', gradient: 'Gradient', image: 'Image' };
+  const labels: Record<FillKind, string> = { color: uiText('Color'), gradient: uiText('Gradient'), image: uiText('Image') };
   return kinds.map((value) => ({ value, label: labels[value] }));
 }
 
@@ -29,8 +31,8 @@ export function fillKindOf(background: Background | null): FillKind {
 /** The closed field's swatch and label for a gradient or picture fill. */
 export function fillPreview(background: Background | null): { swatch: string; label: string } | null {
   if (!background) return null;
-  if (background.image) return { swatch: `url("${background.image.url}") center / cover`, label: 'Image' };
-  if (background.gradient) return { swatch: formatBackground({ gradient: background.gradient }), label: background.gradient.type === 'radial' ? 'Radial' : 'Linear' };
+  if (background.image) return { swatch: `url("${background.image.url}") center / cover`, label: uiText('Image') };
+  if (background.gradient) return { swatch: formatBackground({ gradient: background.gradient }), label: background.gradient.type === 'radial' ? uiText('Radial') : uiText('Linear') };
   return null;
 }
 
@@ -48,8 +50,14 @@ export function startGradient(color: string | null | undefined): Gradient {
 }
 
 /** The Image editor of a fill's Custom tab: choose or replace the picture, and how it sizes. */
-export function ImageFillEditor({ image, onImage }: { image: Background['image'] | null; onImage: (next: NonNullable<Background['image']>) => void }): ReactNode {
+export function ImageFillEditor({ image, onImage, stillHere }: { stillHere: () => boolean; image: Background['image'] | null; onImage: (next: NonNullable<Background['image']>) => void }): ReactNode {
   const [busy, setBusy] = useState(false);
+  const available = Boolean(maybeSession()?.assets);
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
   const choose = (): void => {
     void pickFiles('image/png,image/jpeg,image/webp,image/gif', false).then(async (files) => {
       const file = files[0];
@@ -57,9 +65,17 @@ export function ImageFillEditor({ image, onImage }: { image: Background['image']
       setBusy(true);
       try {
         const uploaded = await uploadImage(file);
+        if (!mounted.current || !stillHere()) {
+          errorToast({ title: uiText('The selected text changed. Select it and choose the picture again.') });
+          return;
+        }
+        if (!isTextPicture(uploaded.src)) {
+          errorToast({ title: uiText('Use an uploaded picture or a small PNG or JPEG for the text.') });
+          return;
+        }
         onImage({ url: uploaded.src, size: image?.size ?? 'cover' });
       } catch (error) {
-        errorToast({ title: "Couldn't add the image", description: error instanceof Error ? error.message : String(error) });
+        errorToast({ title: uiText("Couldn't add the image"), description: error instanceof Error ? error.message : String(error) });
       } finally {
         setBusy(false);
       }
@@ -68,20 +84,20 @@ export function ImageFillEditor({ image, onImage }: { image: Background['image']
   return (
     <div className="flex flex-col gap-2">
       <div className="flex min-h-7 items-center gap-2">
-        <span className="w-12 shrink-0 text-[12px] text-chrome-muted">Image</span>
+        <span className="w-12 shrink-0 text-[12px] text-chrome-muted">{uiText('Image')}</span>
         {image ? <span className="size-6 shrink-0 rounded-[4px] bg-cover bg-center shadow-[inset_0_0_0_1px_rgb(0_0_0/0.1)]" style={{ backgroundImage: `url("${image.url}")` }} /> : null}
-        <Button size="sm" className="min-w-0 flex-1" disabled={busy} onClick={choose}>
-          {busy ? 'Uploading…' : image ? 'Replace…' : 'Choose image…'}
+        <Button size="sm" className="min-w-0 flex-1" disabled={busy || !available} title={available ? undefined : uiText('Pictures cannot be added in this view.')} onClick={choose}>
+          {busy ? uiText('Uploading\u2026') : image ? uiText('Replace') : uiText('Choose image')}
         </Button>
       </div>
       <div className="flex min-h-7 items-center gap-2">
-        <span className="w-12 shrink-0 text-[12px] text-chrome-muted">Size</span>
+        <span className="w-12 shrink-0 text-[12px] text-chrome-muted">{uiText('Size')}</span>
         <Segmented<'cover' | 'contain'>
-          aria-label="Image size"
+          aria-label={uiText('Image size')}
           value={image?.size ?? 'cover'}
           options={[
-            { value: 'cover', label: 'Cover' },
-            { value: 'contain', label: 'Contain' },
+            { value: 'cover', label: uiText('Cover') },
+            { value: 'contain', label: uiText('Contain') },
           ]}
           onChange={(size) => image && onImage({ ...image, size })}
         />

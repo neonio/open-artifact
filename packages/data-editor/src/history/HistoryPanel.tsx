@@ -7,6 +7,7 @@
  * versions, each with Restore.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { ArrowLeft, Bot, ChevronRight, LoaderCircle, Pencil } from 'lucide-react';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { announce } from '@openartifactsai/editor-kit';
@@ -81,7 +82,7 @@ import {
   type DraftChange,
   type VersionChange,
 } from './describe.ts';
-import { historyCapability, openDraftPage, openVersion, restoreVersion, restoreVersionNow, setVersionNote, useVersionHistory } from './store.ts';
+import { historyCapability, keepTypedNote, openDraftPage, openVersion, restoreVersion, restoreVersionNow, setVersionNote, useVersionHistory } from './store.ts';
 
 /** Lines of context around a change. */
 const DIFF_CONTEXT_LINES = 2;
@@ -144,7 +145,7 @@ function OpenDraftRow({ now }: { now: number }): ReactNode {
   if (head === null) return null;
   const changed = head.changed !== undefined && head.changed <= now + DRAFT_WHEN_MS ? formatVersionDay(head.changed, now) : null;
   const chip = publishing ? PUBLISHING_LABEL : changed !== null ? OPEN_DRAFT_LABEL : null;
-  const label = changed === null ? describeVersionRowLabel(OPEN_DRAFT_LABEL, false, who) : who === '' ? `${changed}, draft` : `${changed}, draft, ${who}`;
+  const label = changed === null ? describeVersionRowLabel(OPEN_DRAFT_LABEL, false, who) : who === '' ? uiFormat`${changed}, draft` : uiFormat`${changed}, draft, ${who}`;
   return (
     <li className="group/version relative" data-open-draft="">
       <button
@@ -248,7 +249,7 @@ function VersionNote({ note, after }: { note: string; after?: ReactNode }): Reac
 const NOTE_FIELD_MAX_PX = 192;
 
 /** A field that grows with its text, up to {@link NOTE_FIELD_MAX_PX}; the caret starts at the end. */
-function NoteField({ value, label, readOnly, onChange }: { value: string; label: string; readOnly: boolean; onChange(value: string): void }): ReactNode {
+function NoteField({ value, label, readOnly, focus, onChange }: { value: string; label: string; readOnly: boolean; focus: boolean; onChange(value: string): void }): ReactNode {
   const field = useRef<HTMLTextAreaElement | null>(null);
   useLayoutEffect(() => {
     const element = field.current;
@@ -260,7 +261,7 @@ function NoteField({ value, label, readOnly, onChange }: { value: string; label:
     <textarea
       ref={field}
       rows={2}
-      autoFocus
+      autoFocus={focus}
       aria-label={label}
       placeholder={ADD_NOTE_LABEL}
       value={value}
@@ -275,10 +276,16 @@ function NoteField({ value, label, readOnly, onChange }: { value: string; label:
 
 /**
  * A version's note field, under its row: Save writes it (an empty note removes it), Cancel or Escape closes it
- * unchanged. A note that did not save stays open, with a toast.
+ * unchanged. A note that did not save stays open, with a toast. What is typed is kept until the field closes, so
+ * the field comes back with it (and without taking the focus) after the list redraws.
  */
 function NoteEditor({ version, onDone }: { version: HistoryVersion; onDone(): void }): ReactNode {
-  const [text, setText] = useState(version.note ?? '');
+  const [typed] = useState(() => useVersionHistory.getState().typedNotes.get(version.n));
+  const [text, setText] = useState(typed ?? version.note ?? '');
+  const type = (next: string): void => {
+    setText(next);
+    keepTypedNote(version.n, next);
+  };
   const [saving, setSaving] = useState(false);
   const label = version.note === undefined ? ADD_NOTE_LABEL : EDIT_NOTE_LABEL;
   const save = (event: FormEvent<HTMLFormElement>): void => {
@@ -305,7 +312,7 @@ function NoteEditor({ version, onDone }: { version: HistoryVersion; onDone(): vo
       }}
     >
       <form className="flex flex-col gap-1.5" onSubmit={save}>
-        <NoteField value={text} label={label} readOnly={saving} onChange={setText} />
+        <NoteField value={text} label={label} readOnly={saving} focus={typed === undefined} onChange={type} />
         <div role="group" aria-label={label} className="flex gap-1">
           <Button type="submit" variant="primary" size="sm" aria-busy={saving || undefined} aria-disabled={saving || undefined}>
             {saving ? <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" /> : null}
@@ -334,7 +341,7 @@ function VersionRow({ version, now, held }: { version: HistoryVersion; now: numb
   const confirmed = useRef(false);
   const rowButton = useRef<HTMLButtonElement | null>(null);
   const restoreButton = useRef<HTMLButtonElement | null>(null);
-  const [editingNote, setEditingNote] = useState(false);
+  const [editingNote, setEditingNote] = useState(() => useVersionHistory.getState().typedNotes.has(version.n));
   const noteButton = useRef<HTMLButtonElement | null>(null);
   const noteWasOpen = useRef(false);
   // The note field went away with the focus in it, which leaves the focus nowhere: it goes to the row's pencil.
@@ -348,7 +355,10 @@ function VersionRow({ version, now, held }: { version: HistoryVersion; now: numb
     const nowhere = document.activeElement === null || document.activeElement === document.body;
     if (nowhere && document.hasFocus()) noteButton.current?.focus();
   }, [editingNote]);
-  const closeNote = (): void => setEditingNote(false);
+  const closeNote = (): void => {
+    keepTypedNote(version.n, null);
+    setEditingNote(false);
+  };
   // Something took hold of the page while the question was open: it goes away unanswered.
   if (confirming && !offered) setConfirming(false);
   return (

@@ -14,7 +14,7 @@ import { popupTopNearRow, boundsAboveKeyboard } from '../ui/popup-room.ts';
 import { getKeyboardInset } from '../shell/bottom-insets.ts';
 /** What placing comment cards needs: the grid as drawn, the element it is drawn in, and the zoom. */
 export interface CommentCardPlaceContext {
-  grid: Pick<GridView, 'body' | 'marksOfComments' | 'markOfNewComment' | 'lowestFootWithRoomForCommentCard' | 'selectionBox' | 'activeCellBox'>;
+  grid: Pick<GridView, 'body' | 'marksOfComments' | 'markOfNewComment' | 'lowestFootWithRoomForCommentCard' | 'selectionBox' | 'activeCellBox' | 'footOfSideCard'>;
   gridElement: Element;
   zoom: number;
 }
@@ -118,7 +118,16 @@ export function commentMarkRectOnPage(
   mark: DrawnBox,
   { grid, gridElement, zoom }: CommentCardPlaceContext,
 ): { cells: PointBox; edges: CommentCardEdges } {
-  let { left, top, width, height } = boxInBody(clipBoxToShown(mark), grid.body);
+  let shownMark = clipBoxToShown(mark);
+  // A mark above the foot of a side card is cut at the body's right edge, where the card begins.
+  let markBesideCard =
+    shownMark.top + shownMark.height <= grid.footOfSideCard
+      ? {
+          ...shownMark,
+          width: Math.min(shownMark.width, grid.body.width - shownMark.left),
+        }
+      : shownMark;
+  let { left, top, width, height } = boxInBody(markBesideCard, grid.body);
   return {
     cells: boxOnScreen(gridElement, zoom, {
       x: left,

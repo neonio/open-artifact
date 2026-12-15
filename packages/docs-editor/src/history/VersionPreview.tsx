@@ -118,8 +118,8 @@ function PreviewPane({ preview }: { preview: Preview }): ReactNode {
         </div>
       ) : (
         <>
-          <div ref={text}>
-            <VersionText doc={comparison ?? suggested ?? doc} active={activeChange?.id ?? null} />
+          <div ref={text} data-visual-tab={preview.tab} data-visual-rev={comparison ? target.after : preview.rev} data-visual-before={comparison ? target.before : undefined}>
+            <VersionText key={comparison ? `${target.before}-${target.after}` : preview.rev} doc={comparison ?? suggested ?? doc} active={activeChange?.id ?? null} />
           </div>
           {suggested ? <VersionSuggestions doc={suggested} frame={frame} text={text} aligned={!comparison} /> : null}
         </>

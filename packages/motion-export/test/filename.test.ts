@@ -62,7 +62,7 @@ test('leading and trailing dots and spaces go; inner dots stay', () => {
 test('a long title is cut to 120 code points, then trailing dots and spaces go again', () => {
   assert.equal(downloadFileName('x'.repeat(300), 'mp4'), 'x'.repeat(120) + '.mp4');
   const emoji = downloadFileName('😀'.repeat(130), 'mp4');
-  assert.equal(emoji, '😀'.repeat(120) + '.mp4');
+  assert.equal(emoji, '😀'.repeat(59) + '.mp4', 'four bytes each, so the byte cap comes first');
   assert.equal(downloadFileName('x'.repeat(118) + ' .' + 'y'.repeat(10), 'mp4'), 'x'.repeat(118) + '.mp4');
 });
 
@@ -72,4 +72,13 @@ test('a title with nothing left is named video', () => {
   assert.equal(downloadFileName('...', 'mp4'), 'video.mp4');
   assert.equal(downloadFileName('???', 'mp4'), 'video.mp4');
   assert.equal(downloadFileName('​⠀', 'mp4'), 'video.mp4');
+});
+
+test('a long title is cut to the bytes a file name may take, on whole characters', () => {
+  const name = downloadFileName('漢'.repeat(100), 'mp4');
+  assert.ok(new TextEncoder().encode(name).length <= 240);
+  assert.equal(name, `${'漢'.repeat(78)}.mp4`);
+  const flag = '🇯🇵';
+  const cut = downloadFileName(flag.repeat(40), 'mp4').replace(/\.mp4$/, '');
+  assert.equal(cut, flag.repeat(29), 'no flag is split');
 });

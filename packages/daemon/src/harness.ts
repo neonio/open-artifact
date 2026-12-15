@@ -75,7 +75,8 @@ import { automaticOpening } from './orca-open.ts';
 import { ownerGoneMs } from './ownership.ts';
 import { orcaPaneKey, sameOrcaPane } from './orca-cli.ts';
 import { HARNESS_FEATURES, negotiateProtocol } from './harness-features.ts';
-import { harnessProfile, saveAdapterProfile, sessionWorkspaceOf } from './harness-profiles.ts';
+import { harnessProfile, saveAdapterProfile, sessionInfoOf, sessionWorkspaceOf } from './harness-profiles.ts';
+import { SessionInfos } from './session-info.ts';
 import { EMBED_METHODS, EmbedViews, handleEmbedCall } from './harness-embed.ts';
 import { SKILL_METHODS, handleSkillCall } from './harness-skill.ts';
 import { VIEW_METHODS, ViewContexts, handleViewCall } from './harness-view.ts';
@@ -587,8 +588,11 @@ function setStatus(session: LiveSession, status: SessionStatus): boolean {
   return ended;
 }
 
-/** Adapters, attached sessions, and routing to them. Emits `changed` when any of it changes. */
-export class HarnessHub extends EventEmitter<{ changed: [] }> {
+/**
+ * Adapters, attached sessions, and routing to them. Emits `changed` when any of it changes, and `info` when what is
+ * known of a session as its app shows it (title, model, effort) changed.
+ */
+export class HarnessHub extends EventEmitter<{ changed: []; info: [] }> {
   /** Every open connection. */
   readonly connections = new Set<AdapterConnection>();
   /** Attached sessions by key. */
@@ -611,6 +615,8 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
   readonly contexts: ViewContexts;
   /** `sample.create` rounds waiting for their answer, by round id: where their `sample.delta`s go. */
   private readonly sampleRounds = new Map<string, { conn: AdapterConnection; onDelta: (text: string) => void }>();
+  /** Each session's title, model and effort in its app, as its profile's `sessionInfo` reads them (`session-info.ts`). */
+  readonly infos = new SessionInfos({ strategyOf: sessionInfoOf, changed: () => this.emit('info') });
 
   constructor(options: HarnessHubOptions) {
     super();
@@ -767,6 +773,8 @@ export class HarnessHub extends EventEmitter<{ changed: [] }> {
     } else if (orca === null) delete next.orca;
     this.known[key] = next;
     this.persist();
+    // It did something (a hook ran, it attached): its model or title may be new.
+    this.infos.stale(ref);
     if (this.hookStatus(key, ref.harness) !== was) this.emit('changed');
     return key;
   }

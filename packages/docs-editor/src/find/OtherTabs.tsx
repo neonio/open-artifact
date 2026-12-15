@@ -109,6 +109,12 @@ export function useOtherTabs(open: boolean, query: string, caseSensitive: boolea
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** "3 in another tab", "7 in other tabs": the matches the other tabs hold. */
+export function inOtherTabs(rows: ReadonlyArray<{ hits: number }>): string {
+  const total = rows.reduce((sum, row) => sum + row.hits, 0);
+  return `${total} in ${rows.length === 1 ? 'another tab' : 'other tabs'}`;
+}
+
 /** The tabs without a count, said as why: "2 tabs could not be searched", "60 tabs not searched". */
 function unsearched(view: OtherTabsView): string | null {
   const parts = [view.failed > 0 ? `${plural(view.failed, 'tab', 'tabs')} could not be searched` : '', view.skipped > 0 ? `${plural(view.skipped, 'tab', 'tabs')} not searched` : ''].filter(Boolean);
@@ -143,17 +149,22 @@ export function OtherTabsRow({ view, findField }: { view: OtherTabsView; findFie
       </span>
     );
   }
+  const words = inOtherTabs(rows);
+  const look = 'inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[13px] text-chrome-fg ring-1 ring-chrome-line hover:bg-chrome-hover';
+  // One tab with matches: the button opens it.
+  if (rows.length === 1 && !unsearched(view))
+    return (
+      <button type="button" className={look} data-testid="find-in-other-tabs" title={rows[0]!.name} onClick={() => jumpTo(rows[0]!.id, findField)}>
+        {words}
+      </button>
+    );
   return (
     <ChromeMenu
       onOpenChange={open => setListed(open ? view.rows : null)}
       className="max-h-[min(20rem,60vh)] overflow-y-auto"
       trigger={
-        <button
-          type="button"
-          aria-label={plural(rows.length, 'tab with matches', 'tabs with matches')}
-          className="inline-flex h-7 items-center gap-1 rounded-[8px] px-2 text-[13px] text-chrome-fg ring-1 ring-chrome-line hover:bg-chrome-hover"
-        >
-          {plural(rows.length, 'tab', 'tabs')}
+        <button type="button" className={look} data-testid="find-in-other-tabs">
+          {words}
           <ChevronDown className="size-3.5 text-chrome-muted" strokeWidth={1.5} />
         </button>
       }

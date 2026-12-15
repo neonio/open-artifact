@@ -2,7 +2,7 @@
  * The format controls of the typing bar: what the selection bar shows in
  * place of its usual commands while text is edited in place. Bold and
  * italic (pressed when all of the selection has them), a link (⌘K too),
- * and a bulleted list; the selection bar puts them among the element's own
+ * and a list style; the selection bar puts them among the element's own
  * controls (kind, size, color, alignment, fill, lock and the rest).
  *
  * The link control turns the whole bar into a web address field for the
@@ -17,25 +17,25 @@
  *
  * Given a `whole` item (one note, shape or text selected, not being typed
  * into), the same controls act on all of its text: bold and italic toggle
- * the mark over the whole text; link and bullets start editing with all of
- * the text selected, then run as they would while typing.
+ * the mark over the whole text; the link field starts editing with all of the
+ * text selected, and a list choice applies to all its lines.
  */
 
-import { Bold, Italic, Link2, List, LocateFixed } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { LocateFixed } from 'lucide-react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { DEFAULT_TEXT_PROFILE, MAX_TEXT_CHARS, anchorTitle, elementAnchor, elementAnchorId, textProfileForElement, type InlineToken } from '@openartifactsai/whiteboard-core';
-import { markCoverage, markDisabledReason, type RichTextItem, type TextMark } from '../elements/mark-across.ts';
+import { markCoverage, markDisabledReason, type RichTextItem } from '../elements/mark-across.ts';
 import {
-  BULLETS_PRESS_EVENT,
   LINK_CHORD_EVENT,
   captureLinkTarget,
   editableRootOfRange,
   linkEditCostInRange,
   linkSelectionTo,
-  needsWholeBulletToggle,
   readSelectionFormat,
   relinkLink,
   toggleInlineStyle,
+  toggleLineMark,
   unlinkLink,
   type LinkTarget,
   type MarkLocks,
@@ -49,26 +49,31 @@ import {
   visibleLinkHref,
   type EditorBlock,
 } from '../elements/rich-text.ts';
+import { hintKeyNames } from '../lib/item-hints.ts';
 import { isApplePlatform } from '../lib/tools.ts';
-import { LINK_EDIT_MESSAGES, announce, notify } from '../services/announce.ts';
+import { LINK_EDIT_MESSAGES, announce } from '../services/announce.ts';
 import { titledSections } from '../services/navigation.ts';
 import { toggleSelectionMark } from '../services/text-marks.ts';
+import { selectionEditable, typeIntoWhole } from '../services/whole-text.ts';
 import { useBoard } from '../state/board.ts';
 import { useSelection } from '../state/selection.ts';
 import { ChromeButton, ChromeMenu, ChromeMenuItem, ChromeMenuLabel, ToolButton, type ChromeSide } from './chrome.tsx';
+import { SelectionIcon } from './SelectionIcon.tsx';
+import { ListPicker } from './ListPicker.tsx';
+import { LineMarksControl } from './LineMarks.tsx';
 
-/** Said when the link field opens. */
+/** Said when a link field opens: on a link, or on none. */
 export const LINK_FIELD_MESSAGES = {
-  edit: 'Edit the link, then press Return',
-  field: 'Type a web address, then press Return',
+  edit: (): string => uiFormat`Change the address, then press ${hintKeyNames().enter}`,
+  field: (): string => uiFormat`Type the address, then press ${hintKeyNames().enter}`,
 } as const;
 
 /** The format buttons, for the selection bar to place. */
 export interface FormatControls {
-  /** Bold, italic and link. */
+  /** Bold, italic and the underline/strikethrough control. */
   marks: ReactNode[];
-  /** The bulleted list button (none when it cannot work here). */
-  bullets: ReactNode;
+  list: ReactNode;
+  link: ReactNode;
 }
 
 /** Props of {@link FormatBar}. */
@@ -77,11 +82,7 @@ export interface FormatBarProps {
   side: ChromeSide;
   /** Whether a table cell is being edited. */
   cell: boolean;
-  /**
-   * The selected item when its text is not being typed: the controls then
-   * work on all of its text (bold and italic at once; link and bullets
-   * start typing with everything selected, then act).
-   */
+  /** Outside editing, the controls apply to all the text of the selected item. */
   whole?: RichTextItem;
   /** Lays the bar out around the format buttons (not called while the link field shows). */
   children(controls: FormatControls): ReactNode;
@@ -98,42 +99,43 @@ function chordLabel(key: string, shift = false): string {
   return isApplePlatform() ? `${shift ? '⇧' : ''}⌘${key}` : `Ctrl+${shift ? 'Shift+' : ''}${key}`;
 }
 
-/** Focuses and selects the link field when it appears. */
+/** Focuses and selects the link field when it appears, showing the start of the address. */
 function selectOnMount(input: HTMLInputElement | null): void {
-  input?.focus({ preventScroll: true });
-  input?.select();
+  if (input === null || input.dataset.opened !== undefined) return;
+  input.dataset.opened = '';
+  input.focus({ preventScroll: true });
+  input.select();
+  input.scrollLeft = 0;
 }
 
-/** The editing surface the document selection is in. */
-function selectionEditable(): HTMLElement | null {
-  const selection = document.getSelection();
-  return selection && selection.rangeCount > 0 ? editableRootOfRange(selection.getRangeAt(0)) : null;
+/**
+ * While the link field shows a problem under it, lifts the bar holding it
+ * above an on-screen keyboard that would cover it (as far as the top of
+ * the page allows).
+ */
+function useBarAboveKeyboard(field: { readonly current: HTMLInputElement | null }, open: boolean): void {
+  useEffect(() => {
+    const bar = field.current?.closest<HTMLElement>('[data-wb-format-bar]');
+    const view = window.visualViewport;
+    if (!open || !bar || !view) return;
+    const place = (): void => {
+      bar.style.removeProperty('translate');
+      const box = bar.getBoundingClientRect();
+      const covered = box.bottom + 8 - (view.offsetTop + view.height);
+      const lift = Math.min(Math.max(0, covered), Math.max(0, box.top - 8));
+      if (lift > 0) bar.style.translate = `0 ${-lift}px`;
+    };
+    place();
+    view.addEventListener('resize', place);
+    return () => {
+      view.removeEventListener('resize', place);
+      bar.style.removeProperty('translate');
+    };
+  }, [field, open]);
 }
 
 /** The names of the mark buttons. */
-const MARK_LABELS: Readonly<Record<TextMark, string>> = { bold: 'Bold', italic: 'Italic' };
-
-/** Frames to wait for a started edit's text field before giving up. */
-const EDIT_START_FRAMES = 30;
-
-/**
- * Starts typing into an item with all of its text selected, then hands the
- * text field to `then` once it has focus (link and bullets on the whole
- * text work through the field, as while typing).
- */
-function typeIntoWhole(item: RichTextItem, then: (root: HTMLElement) => void): void {
-  useSelection.getState().edit({ kind: 'element', id: item.id, selectAll: true, formatted: true });
-  let frames = 0;
-  const wait = (): void => {
-    const root = selectionEditable();
-    if (root !== null && document.activeElement === root) {
-      then(root);
-      return;
-    }
-    if (++frames < EDIT_START_FRAMES) requestAnimationFrame(wait);
-  };
-  requestAnimationFrame(wait);
-}
+const MARK_LABELS: Readonly<Record<'bold' | 'italic', string>> = { bold: uiText('Bold'), italic: uiText('Italic') };
 
 /** Every line's tokens of some blocks, lists included. */
 function blockLines(blocks: readonly EditorBlock[]): InlineToken[][] {
@@ -159,7 +161,7 @@ function wholeControls(item: RichTextItem, side: ChromeSide): FormatControls {
     .flatMap((token) => (token.kind === 'link' ? [token.href] : []));
   const words = item.text.trim() !== '';
   const marksOn = profile.marks === 'on';
-  const markButton = (mark: TextMark) => {
+  const markButton = (mark: 'bold' | 'italic') => {
     const reason = marksOn ? markDisabledReason(mark, item) : '';
     return (
       <ToolButton
@@ -168,40 +170,34 @@ function wholeControls(item: RichTextItem, side: ChromeSide): FormatControls {
         tip={reason !== '' ? reason : undefined}
         tipSide={side}
         shortcut={chordLabel(mark === 'bold' ? 'B' : 'I')}
-        icon={mark === 'bold' ? <Bold aria-hidden="true" /> : <Italic aria-hidden="true" />}
+        icon={<SelectionIcon name={mark} />}
         pressed={markCoverage(item.text, profile, mark).all}
         disabled={!marksOn || reason !== ''}
         onClick={() => toggleSelectionMark(mark)}
       />
     );
   };
-  const bulleted = blocks.length > 0 && blocks.every((block) => block.kind === 'ul');
+  const line = (mark: 'underline' | 'strike') => ({ pressed: markCoverage(item.text, profile, mark).all, onClick: () => void toggleSelectionMark(mark) });
   return {
     marks: [
       markButton('bold'),
       markButton('italic'),
+      marksOn ? <LineMarksControl key="lines" side={side} keys="both" name="whole-lines" underline={line('underline')} strike={line('strike')} /> : null,
+    ],
+    link: (
       <ToolButton
         key="link"
-        label="Link"
+        label={uiText("Link")}
         data-fold-keep=""
-        tip={links[0] !== undefined ? `Edit the link to ${visibleLinkHref(links[0])}` : words ? 'Link the whole text' : 'Add a link'}
+        tip={links[0] !== undefined ? uiFormat`Edit the link to ${visibleLinkHref(links[0])}` : words ? uiText('Link the whole text') : uiText('Add a link')}
         tipSide={side}
-        icon={<Link2 aria-hidden="true" />}
+        icon={<SelectionIcon name="link" />}
         pressed={links.length > 0}
         disabled={!marksOn}
-        onClick={() => typeIntoWhole(item, () => document.dispatchEvent(new CustomEvent(LINK_CHORD_EVENT)))}
-      />,
-    ],
-    bullets: profile.lists ? (
-      <ToolButton
-        key="bullets"
-        label="Bulleted list"
-        tipSide={side}
-        icon={<List aria-hidden="true" />}
-        pressed={bulleted}
-        onClick={() => typeIntoWhole(item, (root) => root.dispatchEvent(new CustomEvent(BULLETS_PRESS_EVENT)))}
+        onClick={() => typeIntoWhole(item.id, () => document.dispatchEvent(new CustomEvent(LINK_CHORD_EVENT)))}
       />
-    ) : null,
+    ),
+    list: profile.lists ? <ListPicker key="list" whole={item} side={side} /> : null,
   };
 }
 
@@ -217,7 +213,11 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
   const [, rerender] = useState(0);
   const bump = () => rerender((count) => count + 1);
   const [linking, setLinking] = useState<Linking | null>(null);
+  const hintId = useId();
   const field = useRef<HTMLInputElement | null>(null);
+  useBarAboveKeyboard(field, linking !== null && linking.bad !== '');
+  // Whether the last press while linking was outside the link field.
+  const pressedAway = useRef(false);
   const pickingSection = useRef(false);
   const elements = useBoard((state) => state.board.content.elements);
   const sections = useMemo(() => (linking === null ? [] : titledSections(elements)), [linking === null, elements]);
@@ -234,13 +234,20 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
 
   // Follow the selection and typing (pressed states, link labels). The
   // editor stops its keys from bubbling, so keys are heard on the way down.
+  // Typing in a field (the link field) is left alone: a render before the
+  // field's own change would put its old value back.
   useEffect(() => {
+    const onInput = (event: Event) => {
+      const target = event.target;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+      bump();
+    };
     document.addEventListener('selectionchange', bump);
-    document.addEventListener('input', bump, true);
+    document.addEventListener('input', onInput, true);
     document.addEventListener('keyup', bump, true);
     return () => {
       document.removeEventListener('selectionchange', bump);
-      document.removeEventListener('input', bump, true);
+      document.removeEventListener('input', onInput, true);
       document.removeEventListener('keyup', bump, true);
     };
   }, []);
@@ -270,7 +277,11 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
     const selection = document.getSelection();
     selection?.removeAllRanges();
     selection?.addRange(target.range);
-    if (href === undefined || href === target.chips[0]?.dataset.href) return;
+    if (href === undefined) {
+      if (target.url.trim() !== visibleLinkHref(target.chips[0]?.dataset.href ?? '').trim()) announce(LINK_EDIT_MESSAGES.discarded);
+      return;
+    }
+    if (href === target.chips[0]?.dataset.href) return;
     selection?.removeAllRanges();
     selection?.addRange(target.words);
     if (href === null) for (const chip of target.chips) unlinkLink(chip);
@@ -284,6 +295,15 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
 
   // Going back to the text closes the link field, keeping the text as it was.
   const isLinking = linking !== null;
+  useEffect(() => {
+    if (!isLinking) return;
+    pressedAway.current = false;
+    const onPress = (event: PointerEvent) => {
+      pressedAway.current = !(event.target instanceof Element && event.target.closest('[data-link-field]'));
+    };
+    document.addEventListener('pointerdown', onPress, true);
+    return () => document.removeEventListener('pointerdown', onPress, true);
+  }, [isLinking]);
   useEffect(() => {
     if (!isLinking) return;
     const onFocusIn = (event: FocusEvent) => {
@@ -300,7 +320,7 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
     const target = captureLinkTarget(document);
     if (target === null) return;
     setLinking({ ...target, url: visibleLinkHref(target.chips[0]?.dataset.href ?? ''), bad: '' });
-    announce(target.chips.length > 0 ? LINK_FIELD_MESSAGES.edit : LINK_FIELD_MESSAGES.field);
+    announce(target.chips.length > 0 ? LINK_FIELD_MESSAGES.edit() : LINK_FIELD_MESSAGES.field());
   };
   openLink.current = startLinking;
 
@@ -315,14 +335,16 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
       const cap = Number(root?.dataset.cap) || MAX_TEXT_CHARS;
       const problem = href === null ? INVALID_LINK_MESSAGE : root !== null && [...serializeEditorText(root)].length + growth > cap ? LINK_TOO_LONG_MESSAGE : '';
       if (href !== null && problem === '') return finishLinking(href);
+      // The problem shows under the field; saving again while it shows says it.
       setLinking({ ...linking, bad: problem });
-      if (problem === LINK_TOO_LONG_MESSAGE && linking.bad !== problem) notify(problem);
-      else announce(problem);
+      if (linking.bad !== '') announce(problem);
     };
+    const saved = visibleLinkHref(linking.chips[0]?.dataset.href ?? '');
+    const unsaved = linking.url.trim() !== '' && linking.url.trim() !== saved.trim();
     return (
       <form
         data-link-field=""
-        className="flex items-center gap-1"
+        className="flex flex-wrap items-center gap-1"
         onSubmit={(event) => {
           event.preventDefault();
           submit();
@@ -345,6 +367,9 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
             if (pickingSection.current || (next instanceof Element && next.closest('[data-link-field]'))) return;
             // Focus going back to the text is handled by the focusin listener above.
             if (next === editableRootOfRange(linking.range)) return;
+            // An address typed and not saved yet keeps the field open, unless a press outside took the focus.
+            if (unsaved && next !== null && !pressedAway.current) return;
+            if (unsaved) announce(LINK_EDIT_MESSAGES.discarded);
             setLinking(null);
           }}
           onKeyDown={(event) => {
@@ -361,27 +386,28 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
               finishLinking();
             }
           }}
-          placeholder={sections.length > 0 ? 'Paste a link or pick a section' : 'Paste a link'}
-          aria-label="Link address"
+          placeholder={sections.length > 0 ? uiText('Paste a link or pick a section') : uiText('Paste a link')}
+          aria-label={uiText("Link address")}
           aria-invalid={linking.bad !== '' ? true : undefined}
+          aria-describedby={linking.bad !== '' ? hintId : undefined}
           className="h-8 w-60 max-w-[calc(100vw-200px)] rounded-[8px] bg-chrome-field px-2 text-[14px] text-chrome-fg outline-none ring-1 ring-inset ring-chrome-line placeholder:text-chrome-muted focus-visible:ring-2 focus-visible:ring-chrome-accent"
         />
         {sections.length > 0 ? (
           <ChromeMenu
             side="bottom"
             align="end"
-            tip={{ label: 'Link to a section' }}
+            tip={{ label: uiText('Link to a section') }}
             onOpenChange={(open) => {
               pickingSection.current = open;
               if (!open) requestAnimationFrame(() => field.current?.focus({ preventScroll: true }));
             }}
             trigger={
-              <ChromeButton size="lg" square aria-label="Link to a section">
+              <ChromeButton size="lg" square aria-label={uiText("Link to a section")}>
                 <LocateFixed aria-hidden="true" />
               </ChromeButton>
             }
           >
-            <ChromeMenuLabel>Link to a section</ChromeMenuLabel>
+            <ChromeMenuLabel>{uiText("Link to a section")}</ChromeMenuLabel>
             {sections.map((section) => (
               <ChromeMenuItem
                 key={section.id}
@@ -395,15 +421,15 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
             ))}
           </ChromeMenu>
         ) : null}
-        {linking.bad !== '' ? (
-          <span role="status" className="max-w-40 truncate px-1 text-[12px] text-chrome-muted">
-            {linking.bad}
-          </span>
-        ) : null}
         {linking.chips.length > 0 ? (
           <ChromeButton size="lg" onClick={() => finishLinking(null)}>
-            Remove
+            {uiText("Remove")}
           </ChromeButton>
+        ) : null}
+        {linking.bad !== '' ? (
+          <p id={hintId} className="basis-full px-1 text-[12px] text-chrome-muted">
+            {linking.bad}
+          </p>
         ) : null}
       </form>
     );
@@ -413,24 +439,24 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
 
   const editable = selectionEditable();
   const marksOn = editable?.dataset.marks === 'on';
-  const locks: MarkLocks = { bold: !marksOn || editable?.hasAttribute('data-bold-off') === true, italic: !marksOn };
-  const format = editable ? readSelectionFormat(document, locks) : { allBold: false, allItalic: false, ul: false, ol: false };
+  const locks: MarkLocks = { bold: !marksOn || editable?.hasAttribute('data-bold-off') === true, italic: !marksOn, lines: !marksOn };
+  const format = editable ? readSelectionFormat(document, locks) : { allBold: false, allItalic: false, allUnder: false, allStruck: false };
   const links = editable ? (captureLinkTarget(document)?.chips ?? []) : [];
   const selection = document.getSelection();
   const linkTip = links[0]
-    ? `Edit the link to ${visibleLinkHref(links[0].dataset.href ?? '')}`
+    ? uiFormat`Edit the link to ${visibleLinkHref(links[0].dataset.href ?? '')}`
     : (editable?.textContent ?? '').trim() === ''
-      ? 'Add a link'
+      ? uiText('Add a link')
       : selection?.isCollapsed === false
-        ? 'Link the selected text'
-        : 'Link the whole text';
+        ? uiText('Link the selected text')
+        : uiText('Link the whole text');
   const markButton = (mark: 'bold' | 'italic') => (
     <ToolButton
       key={mark}
       label={MARK_LABELS[mark]}
       tipSide={side}
       shortcut={chordLabel(mark === 'bold' ? 'B' : 'I')}
-      icon={mark === 'bold' ? <Bold aria-hidden="true" /> : <Italic aria-hidden="true" />}
+      icon={<SelectionIcon name={mark} />}
       pressed={mark === 'bold' ? format.allBold : format.allItalic}
       disabled={editable === null || locks[mark]}
       onClick={() => {
@@ -439,39 +465,35 @@ export function FormatBar({ side, cell, whole, children }: FormatBarProps): Reac
       }}
     />
   );
-  const wholeBullets = editable !== null && needsWholeBulletToggle(editable);
-  const bulletsShown = editable?.hasAttribute('data-lists') === true && !(wholeBullets && cell);
-
+  const line = (mark: 'underline' | 'strike') => ({
+    pressed: mark === 'underline' ? format.allUnder : format.allStruck,
+    onClick: () => {
+      toggleLineMark(mark);
+      bump();
+    },
+  });
   return children({
     marks: [
       markButton('bold'),
       markButton('italic'),
+      editable !== null && marksOn ? (
+        <LineMarksControl key="lines" side={side} keys="both" name="text-lines" underline={line('underline')} strike={line('strike')} onMenuClosed={() => editable.focus({ preventScroll: true })} />
+      ) : null,
+    ],
+    link: (
       <ToolButton
         key="link"
-        label="Link"
+        label={uiText("Link")}
         data-fold-keep=""
         tip={linkTip}
         tipSide={side}
         shortcut={chordLabel('K')}
-        icon={<Link2 aria-hidden="true" />}
+        icon={<SelectionIcon name="link" />}
         pressed={links.length > 0}
         disabled={editable === null || !marksOn}
         onClick={startLinking}
-      />,
-    ],
-    bullets: bulletsShown ? (
-      <ToolButton
-        key="bullets"
-        label="Bulleted list"
-        tipSide={side}
-        shortcut={chordLabel('8', true)}
-        icon={<List aria-hidden="true" />}
-        pressed={format.ul}
-        onClick={() => {
-          editable?.dispatchEvent(new CustomEvent(BULLETS_PRESS_EVENT));
-          bump();
-        }}
       />
-    ) : null,
+    ),
+    list: <ListPicker key="list" cell={cell} side={side} />,
   });
 }

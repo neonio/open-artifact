@@ -119,6 +119,17 @@ describe('gesture frames on the wire', () => {
     assert.equal(frame?.ink, undefined, 'an unknown ink color is dropped');
     assert.equal(frame?.draft, undefined, 'a point past the coordinate limit is dropped');
   });
+
+  it('carries the bow of a straight or curved arrow being drawn, and drops one out of range', () => {
+    const parts = encodeGestureFrame(4, 1, { elements: [], draft: { from: [0, 0], to: [100, 0], color: 'blue', bow: -0.22 } })!;
+    const heard = createGestureAssembler().hear('peer', readGestureMessage(JSON.parse(JSON.stringify(parts[0])))!);
+    assert.ok(heard?.kind === 'frame');
+    assert.deepEqual(heard.frame.draft, { from: [0, 0], to: [100, 0], color: 'blue', bow: -0.22 });
+    const wild = readGestureFrame(JSON.stringify({ elements: [], draft: { from: [0, 0], to: [1, 0], color: 'blue', bow: 9 } }));
+    assert.deepEqual(wild?.draft, { from: [0, 0], to: [1, 0], color: 'blue' });
+    const [sketch] = handSketches({ elements: [], draft: { from: [0, 0], to: [5, 5], color: 'blue', bow: 0 } });
+    assert.ok(sketch?.kind === 'draft' && sketch.bow === 0);
+  });
 });
 
 describe('frameLanded', () => {

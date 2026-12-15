@@ -313,6 +313,7 @@ impl<'a> Values<'a> {
                 Input::DropdownOption { option_id, label } => {
                     Value::text(sheet.dropdown_option(option_id).map_or(label.as_str(), |o| o.label.as_str()))
                 }
+                Input::DropdownOptions { options } => Value::text(sheet.picked_text(options).as_str()),
                 Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
                     Value::text(cell.input.reads_as_text().unwrap_or_default().as_str())
                 }

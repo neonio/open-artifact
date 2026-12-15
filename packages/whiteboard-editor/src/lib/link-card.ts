@@ -5,6 +5,7 @@
  * `@openartifactsai/ui`. Pure; `services/link-card.ts` runs them.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 export {
   CLICK_MAX_MOVE_PX,
   LINK_CARD_COOLDOWN_MS,
@@ -50,5 +51,5 @@ export function linkBlock(href: string, target: string | undefined): LinkBlock |
 
 /** Told when the selected item holds several links (the controls offer one). */
 export function severalLinksMessage(touch: boolean): string {
-  return `Several links: open one with a ${touch ? 'tap' : 'click'}`;
+  return (touch ? uiFormat`Several links: open one with a tap` : uiFormat`Several links: open one with a click`);
 }

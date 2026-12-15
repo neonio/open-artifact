@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { PAGE_CSS, UPDATE_CSS } from '@openartifactsai/library-page/styles';
 import type { HomeToHost, RuntimeStatus } from '@openartifactsai/protocol';
+import { noteOpening, openingFolder, takeOpening } from '../src/home/folder-address.ts';
 import {
   appOf,
   browserAddress,
@@ -268,6 +269,47 @@ describe('library page: host', () => {
     await settle();
     assert.deepEqual(failures, ['no artifacts.create']);
     assert.deepEqual(sent, []);
+  });
+
+  it('keeps just the Share request in the local Shell address and records the entrance separately', async () => {
+    const { env, went } = hostEnv(fakeFetch({}).fetcher, null);
+    const openings: unknown[][] = [];
+    env.opening = (...args) => openings.push(args);
+    const url = 'http://127.0.0.1:4800/a/art_1?panel=share&toolbar=0#id';
+    await libraryHost(env).show({ url, title: 'Deck', sessionId: '' }, null, 'fld_aaaaaaaaaa');
+    assert.deepEqual(went, ['/a/art_1?panel=share']);
+    assert.deepEqual(openings, [['art_1', 'fld_aaaaaaaaaa']]);
+  });
+
+  it('remembers the folder on this history entry over reload, never for a different or later opening', () => {
+    const folder = 'fld_aaaaaaaaaa';
+    let raw: string | null = null;
+    const win = {
+      sessionStorage: {
+        getItem: () => raw,
+        setItem: (_: string, value: string) => { raw = value; },
+        removeItem: () => { raw = null; },
+      },
+      history: { state: null as unknown, replaceState(state: unknown) { this.state = state; } },
+    } as unknown as Window;
+    noteOpening(win, 'art_1', folder);
+    takeOpening(win, 'art_1');
+    assert.equal(raw, null);
+    takeOpening(win, 'art_1');
+    assert.equal(openingFolder(win.history, 'art_1'), folder);
+    assert.equal(openingFolder(win.history, 'art_2'), null);
+    win.history.replaceState(null, '');
+    takeOpening(win, 'art_1');
+    assert.equal(openingFolder(win.history, 'art_1'), null);
+    noteOpening(win, 'art_1', folder);
+    takeOpening(win, 'art_2');
+    assert.equal(raw, null);
+    assert.equal(win.history.state, null);
+    for (raw of ['bad', JSON.stringify({ artifact: 'art_1', folder, time: 0 }), JSON.stringify({ artifact: 'art_1', folder: '../other', time: Date.now() })]) {
+      takeOpening(win, 'art_1');
+      assert.equal(win.history.state, null);
+      assert.equal(raw, null);
+    }
   });
 
   it('shows an opened card in the app, with its type from the list', async () => {

@@ -6,8 +6,10 @@
  * would be on its body, which the engine draws (services/engine.ts).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { imageLook, NOTE_BORDER_WIDTH, noteOpacity, reactStyle, shapeLook, shapeRadius } from '../lib/note-look.ts';
 import { NotePicture } from './NotePicture.tsx';
+import { InlineLink, LinkCardFace } from './LinkCardFace.tsx';
 import { memo, useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import type { CanvasNote } from '@openartifactsai/design-core';
 import { cn, isComposingKey } from '@openartifactsai/ui';
@@ -16,6 +18,7 @@ import { useView } from '../state/view.ts';
 import { observeNoteSize } from '../services/engine.ts';
 import { registerNoteEditor, reportNoteTyping } from '../services/note-typing.ts';
 import { KEEP_TEXT_EDIT, focusInKeepChrome } from '../services/text-edit.ts';
+import { shaftData, shaftFor } from '../lib/line-route.ts';
 import { DEFAULT_STICKY, arrowHeads, penViewBox, noteStroke, inlineRuns, isPathNote, markdownBlocks, noteBounds, noteColor, noteFontSize, textLines } from '../lib/notes.ts';
 
 /** Renders inline Markdown runs. */
@@ -150,6 +153,7 @@ function NoteEditor({ id, note, style }: { id: string; note: CanvasNote; style: 
   return (
     <textarea
       ref={ref}
+      aria-label={note.kind === 'title1' ? uiText('Edit title text') : !note.kind || note.kind === 'sticky' ? uiText('Edit note text') : undefined}
       value={draft}
       onChange={(event) => {
         setDraft(event.target.value);
@@ -184,7 +188,8 @@ function PathNote({ note }: { note: CanvasNote }) {
   const { width, color, dash } = noteStroke(note);
   const stroke = noteColor(color, 'stroke', '#2b2b2b');
   const points = (note.points ?? []).map(([x, y]) => [x + note.x - bounds.x + pad, y + note.y - bounds.y + pad] as const);
-  const d = points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' ');
+  const shaft = shaftFor(note, points);
+  const d = shaft ? shaftData(shaft) : points.map(([x, y], i) => `${i ? 'L' : 'M'}${x} ${y}`).join(' ');
   if (note.kind === 'pen' && note.d && !points.length) {
     return <svg width={bounds.w} height={bounds.h} viewBox={`0 0 ${penViewBox(note.d).join(' ')}`} preserveAspectRatio="none" className="overflow-visible">
       <path d={note.d} fill="none" stroke={stroke} strokeWidth={width} strokeDasharray={dash?.join(' ')} vectorEffect="non-scaling-stroke" strokeLinecap="round" strokeLinejoin="round" />
@@ -205,6 +210,39 @@ function PathNote({ note }: { note: CanvasNote }) {
   );
 }
 
+function SectionName({ id, name }: { id: string; name: string }) {
+  const closed = useRef(false);
+  function finish(value: string) {
+    if (closed.current) return;
+    closed.current = true;
+    const label = value.trim();
+    if (label && label !== name) useDocument.getState().updateCanvas(canvas => {
+      const note = canvas.notes[id];
+      if (!note || note.locked || note.kind !== 'section') return canvas;
+      return { ...canvas, notes: { ...canvas.notes, [id]: { ...note, name: label } } };
+    }, uiText('Section name'));
+    if (useView.getState().noteEdit === id) useView.getState().setNoteEdit(null);
+  }
+  return (
+    <input
+      autoFocus aria-label={uiText("Section name")} defaultValue={name}
+      className="w-56 max-w-full rounded border border-chrome-line bg-chrome px-1"
+      onFocus={event => event.currentTarget.select()}
+      onPointerDown={event => event.stopPropagation()}
+      onDoubleClick={event => event.stopPropagation()}
+      onBlur={event => finish(event.currentTarget.value)}
+      onKeyDown={event => {
+        event.stopPropagation();
+        if (isComposingKey(event.nativeEvent)) return;
+        if (event.key === 'Escape' || event.key === 'Enter') {
+          event.preventDefault();
+          finish(event.key === 'Escape' ? name : event.currentTarget.value);
+        }
+      }}
+    />
+  );
+}
+
 export interface NoteViewProps {
   id: string;
   note: CanvasNote;
@@ -221,6 +259,7 @@ export interface NoteViewProps {
 export const NoteView = memo(function NoteView({ id, note, bare = false }: NoteViewProps) {
   const editing = useView((s) => s.noteEdit === id);
   const cropping = useView((s) => s.noteCrop === id);
+  const zoom = useView(s => note.kind === 'section' ? s.camera.zoom : 1);
   const outer = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => (bare && outer.current ? observeNoteSize(outer.current) : undefined), [bare]);
   const fontSize = noteFontSize(note.size, note.kind);
@@ -235,6 +274,13 @@ export const NoteView = memo(function NoteView({ id, note, bare = false }: NoteV
     measure();
     return () => observer.disconnect();
   }, [note.kind, note.maxW, note.maxH, editing]);
+  // A sticky whose words run past its height scrolls: it says so, and takes focus to be scrolled from the keyboard.
+  const [scrolls, setScrolls] = useState(false);
+  useLayoutEffect(() => {
+    const el = outer.current;
+    const sticky = !note.kind || note.kind === 'sticky';
+    setScrolls(Boolean(el && sticky && !editing && el.scrollHeight > el.clientHeight + 1));
+  }, [note.text, note.w, note.h, note.size, note.kind, editing]);
   const textStyle: CSSProperties = {
     fontSize,
     lineHeight: 1.35,
@@ -245,6 +291,26 @@ export const NoteView = memo(function NoteView({ id, note, bare = false }: NoteV
   };
   const position: CSSProperties = { left: note.x, top: note.y,
     ...(note.rotate || note.flipX || note.flipY ? { transform: `rotate(${note.rotate ?? 0}deg) scale(${note.flipX ? -1 : 1},${note.flipY ? -1 : 1})` } : {}) };
+
+  if (note.kind === 'section') {
+    const color = noteColor(note.color, 'stroke', 'var(--color-chrome-fg)');
+    return (
+      <div data-note={id} data-section={id} className="pointer-events-none absolute" style={{ ...position, width: note.w, height: note.h, zIndex: bare ? undefined : -1 }}>
+        <div
+          data-section-title={id}
+          className="pointer-events-auto absolute bottom-full left-0 origin-bottom-left cursor-move select-none pb-1.5 text-sm font-medium"
+          style={{ color: `color-mix(in srgb, ${color} 38%, var(--color-chrome-fg))`, maxWidth: Math.max(64, (note.w ?? 1200) * zoom), transform: `scale(${1 / zoom})` }}
+        >
+          {editing ? <SectionName id={id} name={note.name ?? ''} /> : <div className="truncate">{note.name || uiText('Section')}</div>}
+        </div>
+        {!bare && (
+          <svg aria-hidden className="absolute inset-0 size-full overflow-visible">
+            <rect width="100%" height="100%" fill="none" stroke="transparent" strokeWidth={8} vectorEffect="non-scaling-stroke" pointerEvents="stroke" />
+          </svg>
+        )}
+      </div>
+    );
+  }
 
   if (bare && isPathNote(note)) return null;
 
@@ -272,21 +338,10 @@ export const NoteView = memo(function NoteView({ id, note, bare = false }: NoteV
       <div
         ref={outer}
         data-note={id}
-        className={cn('absolute flex flex-col justify-center gap-1 rounded-lg border px-6', bare ? 'pointer-events-none border-transparent' : 'border-black/10 bg-white shadow-sm')}
+        className={cn('absolute flex items-center gap-5 rounded-lg border py-5 pr-6 pl-5', bare ? 'pointer-events-none border-transparent' : 'border-black/10 bg-white shadow-sm')}
         style={{ ...position, width: note.w ?? 640, height: note.h ?? 112 }}
       >
-        <div className="truncate text-[24px] font-semibold text-[#1d1d1b]">{note.title || note.text || note.href}</div>
-        {note.href ? (
-          <a
-            href={note.href}
-            target="_blank"
-            rel="noreferrer noopener"
-            onPointerDown={(event) => event.stopPropagation()}
-            className="pointer-events-auto truncate text-[16px] text-[#2f6fd6] underline"
-          >
-            {note.href}
-          </a>
-        ) : null}
+        {note.live ? <InlineLink note={note} /> : <LinkCardFace note={note} />}
       </div>
     );
   }
@@ -338,6 +393,9 @@ export const NoteView = memo(function NoteView({ id, note, bare = false }: NoteV
       ref={outer}
       data-note={id}
       data-sticky-scroll=""
+      tabIndex={scrolls ? 0 : undefined}
+      role={scrolls ? 'region' : undefined}
+      aria-label={scrolls ? uiText('Note, scrolls') : undefined}
       className={cn('absolute rounded-sm p-3', !editing && 'touch-none', bare ? 'pointer-events-none' : 'shadow-[0_1px_2px_rgba(0,0,0,0.12),0_4px_12px_rgba(0,0,0,0.06)]')}
       style={{ ...position, width: note.w ?? 240, minHeight: note.h ?? 80, maxHeight: editing ? undefined : Math.max(note.h ?? 80, Math.round((note.w ?? 240) * 4 / 3)), overflowY: 'auto', background: bare ? undefined : noteColor(note.fill, 'sticky', DEFAULT_STICKY) }}
     >

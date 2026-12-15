@@ -13,6 +13,7 @@
  *   compiler's property table).
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { Plus, X } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import {
@@ -47,7 +48,7 @@ function Subsection({ title, children }: { title: string; children: ReactNode })
 /** Every Advanced subsection the selection has. */
 export function AdvancedSection({ target }: { target: Target }): ReactNode {
   return (
-    <Section title="Advanced" collapsible>
+    <Section title={uiText('Advanced')} collapsible>
       <SizingRows target={target} />
       <EffectRows target={target} />
       <CssRows target={target} />
@@ -60,11 +61,11 @@ export function AdvancedSection({ target }: { target: Target }): ReactNode {
 /* -------------------------------------------------------------------------- */
 
 const SELF_OPTIONS = [
-  { value: 'auto', label: 'Auto' },
-  { value: 'start', label: 'Start' },
-  { value: 'center', label: 'Center' },
-  { value: 'end', label: 'End' },
-  { value: 'stretch', label: 'Stretch' },
+  { value: 'auto', label: uiText('Auto') },
+  { value: 'start', label: uiText('Start') },
+  { value: 'center', label: uiText('Center') },
+  { value: 'end', label: uiText('End') },
+  { value: 'stretch', label: uiText('Stretch') },
 ] as const;
 
 /** grow, shrink and basis of a flow child, from `flex` or its longhands. */
@@ -110,29 +111,29 @@ function SizingRows({ target }: { target: Target }): ReactNode {
   const basisPx = /^([\d.]+)px$/.exec(flex.basis);
   const selfValue = (shared: { value: string | undefined; mixed: boolean }): string | null => (shared.mixed ? null : (shared.value?.replace(/^flex-/, '') ?? 'auto'));
   return (
-    <Subsection title="Sizing">
-      <Row label="Align self">
-        <SelectInput aria-label="Align self" value={selfValue(alignSelf)} placeholder="Mixed" options={SELF_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'align-self', v === 'auto' ? '' : v, 'Align self')} />
+    <Subsection title={uiText('Sizing')}>
+      <Row label={uiText('Align self')}>
+        <SelectInput aria-label={uiText('Align self')} value={selfValue(alignSelf)} placeholder={uiText('Mixed')} options={SELF_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'align-self', v === 'auto' ? '' : v, uiText('Align self'))} />
       </Row>
       {grid ? (
-        <Row label="Justify self">
-          <SelectInput aria-label="Justify self" value={selfValue(justifySelf)} placeholder="Mixed" options={SELF_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'justify-self', v === 'auto' ? '' : v, 'Justify self')} />
+        <Row label={uiText('Justify self')}>
+          <SelectInput aria-label={uiText('Justify self')} value={selfValue(justifySelf)} placeholder={uiText('Mixed')} options={SELF_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'justify-self', v === 'auto' ? '' : v, uiText('Justify self'))} />
         </Row>
       ) : (
         <>
-          <Row label="Grow" tip="How much of the group's spare room this child takes">
-            <NumberInput aria-label="Grow" value={flex.grow} min={0} max={1000} onCommit={(v) => writeFlex(target, 'Grow', (f) => ({ ...f, grow: v ?? 0 }))} />
+          <Row label={uiText('Grow')} tip={uiText('How much of the group\'s spare room this child takes')}>
+            <NumberInput aria-label={uiText('Grow')} value={flex.grow} min={0} max={1000} onCommit={(v) => writeFlex(target, uiText('Grow'), (f) => ({ ...f, grow: v ?? 0 }))} />
           </Row>
-          <Row label="Shrink" tip="How much this child gives up when the group runs out of room">
-            <NumberInput aria-label="Shrink" value={flex.shrink} min={0} max={1000} onCommit={(v) => writeFlex(target, 'Shrink', (f) => ({ ...f, shrink: v ?? 1 }))} />
+          <Row label={uiText('Shrink')} tip={uiText('How much this child gives up when the group runs out of room')}>
+            <NumberInput aria-label={uiText('Shrink')} value={flex.shrink} min={0} max={1000} onCommit={(v) => writeFlex(target, uiText('Shrink'), (f) => ({ ...f, shrink: v ?? 1 }))} />
           </Row>
-          <Row label="Basis" tip="The size this child starts from before growing or shrinking">
-            <NumberInput aria-label="Basis" value={basisPx ? Number(basisPx[1]) : null} placeholder={flex.basis === '0%' ? '0' : 'Auto'} unit="px" min={0} max={4096} step={8} onCommit={(v) => writeFlex(target, 'Basis', (f) => ({ ...f, basis: v === null ? 'auto' : `${v}px` }))} />
+          <Row label={uiText('Basis')} tip={uiText('The size this child starts from before growing or shrinking')}>
+            <NumberInput aria-label={uiText('Basis')} value={basisPx ? Number(basisPx[1]) : null} placeholder={flex.basis === '0%' ? '0' : uiText('Auto')} unit="px" min={0} max={4096} step={8} onCommit={(v) => writeFlex(target, uiText('Basis'), (f) => ({ ...f, basis: v === null ? 'auto' : `${v}px` }))} />
           </Row>
         </>
       )}
-      <Row label="Aspect">
-        <CssField target={target} property="aspect-ratio" label="Aspect ratio" placeholder="Auto" />
+      <Row label={uiText('Aspect')}>
+        <CssField target={target} property="aspect-ratio" label={uiText('Aspect ratio')} placeholder={uiText('Auto')} />
       </Row>
     </Subsection>
   );
@@ -143,14 +144,14 @@ function SizingRows({ target }: { target: Target }): ReactNode {
 /* -------------------------------------------------------------------------- */
 
 const FILTER_LABELS: Record<FilterFunction, string> = {
-  blur: 'Blur',
-  brightness: 'Brightness',
-  contrast: 'Contrast',
-  saturate: 'Saturate',
-  grayscale: 'Grayscale',
-  sepia: 'Sepia',
-  invert: 'Invert',
-  'hue-rotate': 'Hue',
+  blur: uiText('Blur'),
+  brightness: uiText('Brightness'),
+  contrast: uiText('Contrast'),
+  saturate: uiText('Saturate'),
+  grayscale: uiText('Grayscale'),
+  sepia: uiText('Sepia'),
+  invert: uiText('Invert'),
+  'hue-rotate': uiText('Hue'),
 };
 
 /** Amounts with no effect (a field at this value removes the function). */
@@ -171,17 +172,17 @@ function unitOf(fn: FilterFunction): string {
 /** "Blur 4px · Brightness 120%", or "None". */
 function filterSummary(filters: Filters): string {
   const parts = FILTER_KEYS.filter((fn) => filters[fn] !== undefined).map((fn) => `${FILTER_LABELS[fn]} ${shownAmount(fn, filters[fn]!)}${unitOf(fn)}`);
-  return parts.length ? parts.join(' · ') : 'None';
+  return parts.length ? parts.join(' \u00b7 ') : uiText('None');
 }
 
 const BLEND_OPTIONS = [
-  { value: 'default', label: 'Default' },
-  { value: 'normal', label: 'Normal' },
-  { value: 'multiply', label: 'Multiply' },
-  { value: 'screen', label: 'Screen' },
-  { value: 'overlay', label: 'Overlay' },
-  { value: 'darken', label: 'Darken' },
-  { value: 'lighten', label: 'Lighten' },
+  { value: 'default', label: uiText('Default') },
+  { value: 'normal', label: uiText('Normal') },
+  { value: 'multiply', label: uiText('Multiply') },
+  { value: 'screen', label: uiText('Screen') },
+  { value: 'overlay', label: uiText('Overlay') },
+  { value: 'darken', label: uiText('Darken') },
+  { value: 'lighten', label: uiText('Lighten') },
 ] as const;
 
 const FILTER_KINDS = new Set(['box', 'text', 'list', 'textbox', 'image', 'shape']);
@@ -195,13 +196,13 @@ function EffectRows({ target }: { target: Target }): ReactNode {
   if (!filterable && !transformable) return null;
   const blend = sharedStyle(target, 'mix-blend-mode');
   return (
-    <Subsection title="Effects">
-      {filterable ? <FilterRow target={target} property="filter" label="Filter" /> : null}
-      {filterable ? <FilterRow target={target} property="backdrop-filter" label="Backdrop" /> : null}
+    <Subsection title={uiText('Effects')}>
+      {filterable ? <FilterRow target={target} property="filter" label={uiText('Filter')} /> : null}
+      {filterable ? <FilterRow target={target} property="backdrop-filter" label={uiText('Backdrop')} /> : null}
       {transformable ? <TransformRow target={target} /> : null}
       {filterable ? (
-        <Row label="Blend">
-          <SelectInput aria-label="Blend mode" value={blend.mixed ? null : (blend.value ?? 'default')} placeholder="Mixed" options={BLEND_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'mix-blend-mode', v === 'default' ? '' : v, 'Blend mode')} />
+        <Row label={uiText('Blend')}>
+          <SelectInput aria-label={uiText('Blend mode')} value={blend.mixed ? null : (blend.value ?? 'default')} placeholder={uiText('Mixed')} options={BLEND_OPTIONS.map((o) => ({ ...o }))} onChange={(v) => commitCss(target, 'mix-blend-mode', v === 'default' ? '' : v, uiText('Blend mode'))} />
         </Row>
       ) : null}
     </Subsection>
@@ -213,7 +214,7 @@ function FilterRow({ target, property, label }: { target: Target; property: 'fil
   const shared = sharedStyle(target, property);
   const parsed = shared.value && !shared.mixed ? parseFilters(shared.value) : null;
   const filters: Filters = parsed?.ok ? parsed.value : {};
-  const title = property === 'filter' ? 'Filter' : 'Background filter';
+  const title = property === 'filter' ? uiText('Filter') : uiText('Background filter');
   const set = (fn: FilterFunction, shown: number | null): void => {
     const next: Filters = { ...filters };
     const amount = shown === null ? null : FILTER_FUNCTIONS[fn].unit === '' ? shown / 100 : shown;
@@ -222,8 +223,8 @@ function FilterRow({ target, property, label }: { target: Target; property: 'fil
     commitCss(target, property, formatFilters(next), title, `${property}-${fn}`);
   };
   return (
-    <Row label={label} onReset={shared.value ? () => commitCss(target, property, '', title) : undefined} resetLabel={`Remove ${title.toLowerCase()}`}>
-      <PanelField title={title} text={shared.mixed ? 'Mixed' : filterSummary(filters)}>
+    <Row label={label} onReset={shared.value ? () => commitCss(target, property, '', title) : undefined} resetLabel={uiFormat`Remove ${title.toLowerCase()}`}>
+      <PanelField title={title} text={shared.mixed ? uiText('Mixed') : filterSummary(filters)}>
         {FILTER_KEYS.map((fn) => {
           const spec = FILTER_FUNCTIONS[fn];
           const ratio = spec.unit === '' ? 100 : 1;
@@ -250,11 +251,11 @@ function FilterRow({ target, property, label }: { target: Target; property: 'fil
 /** "Move 10, 0 · Rotate 15°", or "None". */
 function transformSummary(t: Transform): string {
   const parts: string[] = [];
-  if (t.translateX !== undefined || t.translateY !== undefined) parts.push(`Move ${t.translateX ?? 0}, ${t.translateY ?? 0}`);
-  if (t.scale !== undefined) parts.push(`Scale ${Math.round(t.scale * 100)}%`);
-  if (t.rotate !== undefined) parts.push(`Rotate ${t.rotate}°`);
-  if (t.skewX !== undefined || t.skewY !== undefined) parts.push(`Skew ${t.skewX ?? 0}°, ${t.skewY ?? 0}°`);
-  return parts.length ? parts.join(' · ') : 'None';
+  if (t.translateX !== undefined || t.translateY !== undefined) parts.push(uiFormat`Move ${t.translateX ?? 0}, ${t.translateY ?? 0}`);
+  if (t.scale !== undefined) parts.push(uiFormat`Scale ${Math.round(t.scale * 100)}%`);
+  if (t.rotate !== undefined) parts.push(uiFormat`Rotate ${t.rotate}\u00b0`);
+  if (t.skewX !== undefined || t.skewY !== undefined) parts.push(uiFormat`Skew ${t.skewX ?? 0}\u00b0, ${t.skewY ?? 0}\u00b0`);
+  return parts.length ? parts.join(' \u00b7 ') : uiText('None');
 }
 
 /** The transform as a field; its panel moves, scales, rotates and skews. */
@@ -268,25 +269,25 @@ function TransformRow({ target }: { target: Target }): ReactNode {
       const neutral = key === 'scale' ? 1 : 0;
       if (next[key] === undefined || next[key] === neutral) delete next[key];
     }
-    commitCss(target, 'transform', formatTransform(next), 'Transform', 'transform');
+    commitCss(target, 'transform', formatTransform(next), uiText('Transform'), 'transform');
   };
   const px = (v: number | '-50%' | undefined): number | null => (typeof v === 'number' ? v : null);
   return (
-    <Row label="Transform" onReset={shared.value ? () => commitCss(target, 'transform', '', 'Transform') : undefined} resetLabel="Remove transform">
-      <PanelField title="Transform" text={shared.mixed ? 'Mixed' : transformSummary(transform)}>
-        <Row label="Move">
-          <NumberInput aria-label="Move x" label="X" value={px(transform.translateX)} placeholder={transform.translateX === '-50%' ? '−50%' : '0'} steppers={false} min={-4000} max={4000} onCommit={(v) => set({ translateX: v ?? 0 })} />
-          <NumberInput aria-label="Move y" label="Y" value={px(transform.translateY)} placeholder={transform.translateY === '-50%' ? '−50%' : '0'} steppers={false} min={-4000} max={4000} onCommit={(v) => set({ translateY: v ?? 0 })} />
+    <Row label={uiText('Transform')} onReset={shared.value ? () => commitCss(target, 'transform', '', uiText('Transform')) : undefined} resetLabel={uiText('Remove transform')}>
+      <PanelField title={uiText('Transform')} text={shared.mixed ? uiText('Mixed') : transformSummary(transform)}>
+        <Row label={uiText('Move')}>
+          <NumberInput aria-label={uiText('Move x')} label="X" value={px(transform.translateX)} placeholder={transform.translateX === '-50%' ? '\u221250%' : '0'} steppers={false} min={-4000} max={4000} onCommit={(v) => set({ translateX: v ?? 0 })} />
+          <NumberInput aria-label={uiText('Move y')} label="Y" value={px(transform.translateY)} placeholder={transform.translateY === '-50%' ? '\u221250%' : '0'} steppers={false} min={-4000} max={4000} onCommit={(v) => set({ translateY: v ?? 0 })} />
         </Row>
-        <Row label="Scale">
-          <NumberInput aria-label="Scale" value={transform.scale === undefined ? null : Math.round(transform.scale * 100)} placeholder="100" unit="%" min={50} max={200} onCommit={(v) => set({ scale: (v ?? 100) / 100 })} />
+        <Row label={uiText('Scale')}>
+          <NumberInput aria-label={uiText('Scale')} value={transform.scale === undefined ? null : Math.round(transform.scale * 100)} placeholder="100" unit="%" min={50} max={200} onCommit={(v) => set({ scale: (v ?? 100) / 100 })} />
         </Row>
-        <Row label="Rotate">
-          <NumberInput aria-label="Rotate" value={transform.rotate ?? null} placeholder="0" unit="°" min={-360} max={360} onCommit={(v) => set({ rotate: v ?? 0 })} />
+        <Row label={uiText('Rotate')}>
+          <NumberInput aria-label={uiText('Rotate')} value={transform.rotate ?? null} placeholder="0" unit={'\u00b0'} min={-360} max={360} onCommit={(v) => set({ rotate: v ?? 0 })} />
         </Row>
-        <Row label="Skew">
-          <NumberInput aria-label="Skew x" label="X" value={transform.skewX ?? null} placeholder="0" unit="°" steppers={false} min={-60} max={60} onCommit={(v) => set({ skewX: v ?? 0 })} />
-          <NumberInput aria-label="Skew y" label="Y" value={transform.skewY ?? null} placeholder="0" unit="°" steppers={false} min={-60} max={60} onCommit={(v) => set({ skewY: v ?? 0 })} />
+        <Row label={uiText('Skew')}>
+          <NumberInput aria-label={uiText('Skew x')} label="X" value={transform.skewX ?? null} placeholder="0" unit={'\u00b0'} steppers={false} min={-60} max={60} onCommit={(v) => set({ skewX: v ?? 0 })} />
+          <NumberInput aria-label={uiText('Skew y')} label="Y" value={transform.skewY ?? null} placeholder="0" unit={'\u00b0'} steppers={false} min={-60} max={60} onCommit={(v) => set({ skewY: v ?? 0 })} />
         </Row>
       </PanelField>
     </Row>
@@ -311,7 +312,7 @@ function CssRows({ target }: { target: Target }): ReactNode {
 
   return (
     <Subsection title="CSS">
-      {declared.length === 0 ? <p className="px-4 text-[12px] text-chrome-muted">No declarations.</p> : null}
+      {declared.length === 0 ? <p className="px-4 text-[12px] text-chrome-muted">{uiText('No declarations.')}</p> : null}
       <div className="flex flex-col gap-1 px-4">
         {declared.map((property) => (
           <div key={property} {...ROW_MARK} className="flex min-w-0 items-center gap-1">
@@ -319,21 +320,21 @@ function CssRows({ target }: { target: Target }): ReactNode {
               {property}
             </span>
             <CssField target={target} property={property} />
-            <IconButton {...NO_LANDING_MARK} label={`Remove ${property}`} icon={<X className="size-3" />} onClick={() => commitCss(target, property, '', `Remove ${property}`)} />
+            <IconButton {...NO_LANDING_MARK} label={uiFormat`Remove ${property}`} icon={<X className="size-3" />} onClick={() => commitCss(target, property, '', uiFormat`Remove ${property}`)} />
           </div>
         ))}
       </div>
       <div className="flex min-w-0 items-center gap-1 px-4 pt-2">
         <div className="w-28 shrink-0">
-          <SelectInput<CssProperty> aria-label="Property to add" value={adding} placeholder="Add…" options={available.map((p) => ({ value: p, label: p }))} onChange={setAdding} />
+          <SelectInput<CssProperty> aria-label={uiText('Property to add')} value={adding} placeholder={uiText('Add\u2026')} options={available.map((p) => ({ value: p, label: p }))} onChange={setAdding} />
         </div>
         {adding ? (
           <CommitInput
             autoFocus
-            aria-label={`${adding} value`}
+            aria-label={uiFormat`${adding} value`}
             className="min-w-0 flex-1 font-mono text-xs"
             value=""
-            placeholder="value"
+            placeholder={uiText('value')}
             onCommit={(value) => {
               if (value.trim() && commitCss(target, adding, value, adding)) setAdding(null);
             }}

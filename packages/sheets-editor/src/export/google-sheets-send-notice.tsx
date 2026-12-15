@@ -50,7 +50,8 @@ export interface ConnectedTableIssueMessageProps extends ConnectedTableActions {
   whyInWords: MessagePart[];
   onKeyDown: (event: React.KeyboardEvent) => void;
   zoom: number;
-  isUnderFindBar: boolean;
+  /** How far the find bar over the records reaches down, in pixels; the message sits below it. */
+  reachOfFindBar: number;
   ref?: React.Ref<HTMLDivElement>;
 }
 /** Takes the place of the records when a connected table has none to show. */
@@ -58,18 +59,13 @@ export function ConnectedTableIssueMessage({
   whyInWords,
   onKeyDown,
   zoom,
-  isUnderFindBar,
+  reachOfFindBar,
   ref,
   ...actions
 }: ConnectedTableIssueMessageProps) {
   return (
     <ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onKeyDown}>
-      <div
-        ref={ref}
-        className="sheet-no-records"
-        data-is-under-find-bar={isUnderFindBar || undefined}
-        style={{ top: RECORD_HEIGHT_PX * zoom }}
-      >
+      <div ref={ref} className="sheet-no-records" style={{ top: RECORD_HEIGHT_PX * zoom + reachOfFindBar }}>
         <span className="text-body font-medium wrap-anywhere text-primary">
           <WordsWithColumnNames words={whyInWords} />
         </span>

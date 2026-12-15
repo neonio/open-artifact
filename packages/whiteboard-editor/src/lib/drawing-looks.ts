@@ -3,14 +3,14 @@
  * at, how big a painting gets, and the cache key that names one.
  */
 
-import type { ColorScheme, DrawingLook } from '@openartifactsai/whiteboard-core';
+import { isPaintedLook, type ColorScheme, type DrawingLook, type PaintedLook } from '@openartifactsai/whiteboard-core';
 
 /** Looks that are painted as pixels. */
-export type RasterLook = 'marker' | 'watercolor' | 'paper';
+export type RasterLook = PaintedLook;
 
 /** True for a look that is painted as pixels. */
 export function isRasterLook(look: DrawingLook): look is RasterLook {
-  return look === 'marker' || look === 'watercolor' || look === 'paper';
+  return isPaintedLook(look);
 }
 
 /** Smallest and largest paint scale (device pixels per board unit). */

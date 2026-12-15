@@ -10,6 +10,7 @@
  *   artboard's errors change.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Copy, TriangleAlert, Wand2, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, type CSSProperties, type MouseEvent, type SyntheticEvent } from 'react';
 import { boardsOnPage, type Canvas } from '@openartifactsai/design-core';
@@ -84,16 +85,16 @@ export function ErrorsList() {
         open={open}
         onOpenChange={(next) => useView.getState().setErrorsOpen(next)}
         className="w-80 max-w-[calc(100vw-24px)]"
-        tip={{ label: `Show errors on ${boards}` }}
+        tip={{ label: uiFormat`Show errors on ${boards}` }}
         trigger={
-          <ChromeButton className="mx-0.5 gap-1.5 pl-1.5 pr-2" aria-label={`${errorsLabel(count)} on ${boards}`}>
+          <ChromeButton className="mx-0.5 gap-1.5 pl-1.5 pr-2" aria-label={uiFormat`${errorsLabel(count)} on ${boards}`}>
             <TriangleAlert className="size-4 text-danger" strokeWidth={1.75} />
             <span>{errorsLabel(count)}</span>
           </ChromeButton>
         }
       >
         <div className="px-2.5 pb-2 pt-1.5 whitespace-normal">
-          <div className="font-medium">Artboards with errors</div>
+          <div className="font-medium">{uiText("Artboards with errors")}</div>
           <ul className="m-0 mt-1 flex max-h-64 list-none flex-col gap-1.5 overflow-y-auto p-0">
             {problems.map((problem) => (
               <li key={problem.path}>
@@ -106,10 +107,10 @@ export function ErrorsList() {
               </li>
             ))}
           </ul>
-          {guest ? <p className="m-0 mt-2 text-[13px] text-chrome-muted">The owner of this canvas can ask the agent to fix them.</p> : null}
+          {guest ? <p className="m-0 mt-2 text-[13px] text-chrome-muted">{uiText("The owner of this canvas can ask the agent to fix them.")}</p> : null}
           {request ? (
             <div className="mt-2">
-              <p className="m-0 text-[12px] leading-4 text-chrome-muted">The agent could not be reached. Copy this request and paste it into its conversation:</p>
+              <p className="m-0 text-[12px] leading-4 text-chrome-muted">{uiText("The agent could not be reached. Copy this request and paste it into its conversation:")}</p>
               <pre className="m-0 mt-1 max-h-32 select-text overflow-auto whitespace-pre-wrap break-words rounded-[8px] bg-chrome-hover p-2 font-mono text-[11px] leading-snug text-chrome-muted">
                 {request}
               </pre>
@@ -119,12 +120,12 @@ export function ErrorsList() {
         {canAsk || request ? <ChromeMenuSeparator /> : null}
         {request ? (
           <ChromeMenuItem icon={<Copy className="size-4" />} onSelect={() => void copyRequest(request)}>
-            Copy the request
+            {uiText("Copy the request")}
           </ChromeMenuItem>
         ) : null}
         {canAsk ? (
           <ChromeMenuItem icon={<Wand2 className="size-4" />} onSelect={() => void askAgentToFix(problems)}>
-            Ask agent to fix
+            {uiText("Ask agent to fix")}
           </ChromeMenuItem>
         ) : null}
       </ChromeMenu>
@@ -136,9 +137,9 @@ export function ErrorsList() {
 async function copyRequest(text: string): Promise<void> {
   try {
     await writeClipboardText(text, session().shell);
-    toast.add({ title: 'Copied the request' });
+    toast.add({ title: uiText('Copied the request') });
   } catch {
-    toast.add({ title: 'Couldn’t copy the request', description: 'Select it in the list and copy it.' });
+    toast.add({ title: uiText('Couldn\u2019t copy the request'), description: uiText('Select it in the list and copy it.') });
   }
 }
 
@@ -180,7 +181,7 @@ export function ErrorNotice({ problem, canAsk, onShowAll, className, style }: Er
     <div data-error-notice={problem.path} className={cn('@container/notice pointer-events-none flex', className)} style={style}>
       <div
         role="group"
-        aria-label={`Errors on artboard ${problem.title}`}
+        aria-label={uiFormat`Errors on artboard ${problem.title}`}
         className="pointer-events-auto inline-flex h-[34px] max-w-full select-none items-center gap-1 rounded-[12px] bg-chrome px-[3px] text-[13px] text-chrome-fg shadow-chrome"
         onPointerDown={stop}
         onClick={stop}
@@ -188,7 +189,7 @@ export function ErrorNotice({ problem, canAsk, onShowAll, className, style }: Er
       >
         {onShowAll ? (
           <Tip label={first}>
-            <ChromeButton square aria-label="Show all artboards with errors" className="text-danger hover:text-danger" onClick={onShowAll}>
+            <ChromeButton square aria-label={uiText("Show all artboards with errors")} className="text-danger hover:text-danger" onClick={onShowAll}>
               {sign}
             </ChromeButton>
           </Tip>
@@ -200,11 +201,11 @@ export function ErrorNotice({ problem, canAsk, onShowAll, className, style }: Er
         <span className="whitespace-nowrap pr-1 @max-[14rem]/notice:hidden">{errorsLabel(problem.errors.length)}</span>
         {canAsk ? (
           <ChromeButton className="h-6 rounded-[6px] bg-chrome-hover px-2 text-[13px] @max-[10.5rem]/notice:hidden" onClick={() => void ask()}>
-            Ask agent to fix
+            {uiText("Ask agent to fix")}
           </ChromeButton>
         ) : null}
-        <Tip label="Dismiss">
-          <ChromeButton square aria-label={`Dismiss error notice on artboard ${problem.title}`} className="text-chrome-muted @max-[4rem]/notice:hidden" onClick={close}>
+        <Tip label={uiText("Dismiss")}>
+          <ChromeButton square aria-label={uiFormat`Dismiss error notice on artboard ${problem.title}`} className="text-chrome-muted @max-[4rem]/notice:hidden" onClick={close}>
             <X className="size-4" strokeWidth={1.75} />
           </ChromeButton>
         </Tip>
@@ -228,7 +229,7 @@ export function ErrorMark({ problem }: { problem: BoardProblem }) {
       <button
         type="button"
         data-error-mark={problem.path}
-        aria-label={`Show error notice on artboard ${problem.title}`}
+        aria-label={uiFormat`Show error notice on artboard ${problem.title}`}
         onPointerDown={stop}
         onClick={reopen}
         className="flex size-4 shrink-0 items-center justify-center rounded text-danger hover:bg-hover"

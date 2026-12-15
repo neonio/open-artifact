@@ -19,8 +19,8 @@ export type SubscribeToChange = (onChange: () => void) => () => void;
 /** Says words in the live region; `null` takes back what was said. */
 export type SayWords = (words: string | null) => void;
 export type AnnouncerStore = Pick<SheetController, 'subscribe' | 'getView'>;
-export function isUndoOfferAnnounced({ kind }: Pick<UndoOffer, 'kind'>): boolean {
-  switch (kind) {
+export function isUndoOfferAnnounced(undoOffer: UndoOffer): boolean {
+  switch (undoOffer.kind) {
     case 'sheetDeleted':
     case 'sheetHidden':
     case 'placedViewDeleted':
@@ -29,22 +29,25 @@ export function isUndoOfferAnnounced({ kind }: Pick<UndoOffer, 'kind'>): boolean
     case 'rowsDeleted':
     case 'columnsDeleted':
     case 'mergeClearedCells':
-    case 'tableImportedIntoSheet':
     case 'tableImportedAsNewSheet':
     case 'versionRestored':
     case 'textsConverted':
     case 'optionsGoneClearedCells':
     case 'sortChangedResults':
     case 'moveOfColumnsChangedResults':
-      return true;
+      return !0;
+    case 'namedViewUpdated':
     case 'filledByFinger':
+    case 'interactiveDefaultsSaved':
     case 'clearedWithNoKeyboard':
     case 'sortedWithNoKeyboard':
     case 'dropdownClearedCells':
+    case 'allowsSeveralChangedCells':
     case 'dropdownOptionDeleted':
     case 'replacedInCells':
+      return !1;
     case 'moveReplacedCells':
-      return false;
+      return 'isByFill' in undoOffer;
   }
 }
 export function undoOfferWords(undoOffer: PageView['undoOffer'], saving: PageView['saving']) {

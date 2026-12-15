@@ -1,4 +1,5 @@
 import type { NumberFormatChoice } from '../format/number-format-choices.ts';
+import type { DecimalPlacesStep } from '../format/decimal-places.ts';
 import type { Color, HorizontalAlignment, NumberFormat, Underline, VerticalAlignment, Wrap } from '@openartifactsai/sheets-core';
 import type {
   DropdownClearedCellsOffer,
@@ -18,7 +19,7 @@ import { translateMessage } from './messages.ts';
 import { cellColorName, currencyName } from './format-labels.ts';
 import { PHONE_NUMBER_FORMAT, isCurrencyCodeOffered } from '../format/number-format-choices.ts';
 import { wrappingOfWrapText } from '../grid/text-overflow.ts';
-import { namedViewDeletedLabels } from '../tables/named-view-messages.ts';
+import { namedViewDeletedLabels, namedViewSaveWords } from '../tables/named-view-messages.ts';
 import {
   truncateGraphemes,
   SHEET_NAME_IN_NOTICE_MAX_CHARACTERS,
@@ -28,7 +29,7 @@ import {
 import { versionRestoredToast } from '../history/version-text.ts';
 import { matchesNotReplacedText } from './notice-labels.ts';
 import { placedViewDeletedNotice } from '../messages/charts.ts';
-import { importDoneWords } from '../messages/import.ts';
+import { savedAsDefaultUndoWords } from '../messages/import.ts';
 import { agentUpdatedCellsText } from './agent-turn-labels.ts';
 import { sheetMessages } from './sheet-messages.ts';
 import { namedRangeDeletedNotice, formulasOnSeveralSheetsText } from '../messages/named-ranges.ts';
@@ -42,7 +43,7 @@ export interface CellFormatChoice {
   fillColor?: Color;
   textColor?: Color;
   customNumberFormat?: NumberFormat;
-  decimalPlaces?: { pattern: string; count: number };
+  decimalPlaces?: DecimalPlacesStep;
   numberFormatChoice?: NumberFormatChoice;
   verticalAlignment?: VerticalAlignment;
   wrapText?: Wrap;
@@ -149,7 +150,8 @@ export function markInEntryText(mark: FontMark, isOn: boolean): string {
       );
   }
 }
-export function cellFormatChangeText(format: CellFormatChoice, cells: string): string {
+/** What a change of format did to cells; with the polish on, fill colors are named and no text color is the default. */
+export function cellFormatChangeText(format: CellFormatChoice, cells: string, isPolishOn?: boolean): string {
   if (format.bold !== undefined)
     return translateMessage(
       {
@@ -205,6 +207,28 @@ export function cellFormatChangeText(format: CellFormatChoice, cells: string): s
         cells,
       },
     );
+  if (isPolishOn && format.fillColor !== undefined)
+    return translateMessage(
+      {
+        defaultMessage: '{isNone, select, true {No fill color for {cells}} other {{color} fill color for {cells}}}',
+        id: 'BvqLI8SDo3',
+      },
+      {
+        isNone: String(format.fillColor.kind === 'none'),
+        color: cellColorName('fillColor', format.fillColor),
+        cells,
+      },
+    );
+  if (isPolishOn && format.textColor?.kind === 'none')
+    return translateMessage(
+      {
+        defaultMessage: 'Default text color for {cells}',
+        id: 'IYItJ1WCL1',
+      },
+      {
+        cells,
+      },
+    );
   if (format.fillColor !== undefined || format.textColor !== undefined) {
     // Without a fill color, the check above leaves a text color.
     let [property, color]: [ColorProperty, Color] =
@@ -226,7 +250,8 @@ export function cellFormatChangeText(format: CellFormatChoice, cells: string): s
   if (format.customNumberFormat !== undefined)
     return translateMessage(
       {
-        defaultMessage: '{isPhoneNumber, select, true {US phone number format for {cells}} other {Custom format for {cells}}}',
+        defaultMessage:
+          '{isPhoneNumber, select, true {US phone number format for {cells}} other {Custom format for {cells}}}',
         id: 'sj8iKxKHZe',
       },
       {
@@ -237,7 +262,8 @@ export function cellFormatChangeText(format: CellFormatChoice, cells: string): s
   if (format.decimalPlaces !== undefined)
     return translateMessage(
       {
-        defaultMessage: '{count, plural, =0 {No decimal places for {cells}} one {# decimal place for {cells}} other {# decimal places for {cells}}}',
+        defaultMessage:
+          '{count, plural, =0 {No decimal places for {cells}} one {# decimal place for {cells}} other {# decimal places for {cells}}}',
         id: 'vWkO+rj+3K',
       },
       {
@@ -283,7 +309,8 @@ export function cellFormatChangeText(format: CellFormatChoice, cells: string): s
   if (format.wrapText !== undefined)
     return translateMessage(
       {
-        defaultMessage: '{wrapping, select, wrap {Wrap text on for {cells}} clip {Clipped text for {cells}} other {Overflowing text for {cells}}}',
+        defaultMessage:
+          '{wrapping, select, wrap {Wrap text on for {cells}} clip {Clipped text for {cells}} other {Overflowing text for {cells}}}',
         id: '6RfxDTuS+1',
       },
       {
@@ -309,7 +336,29 @@ export function deletedRowsOrColumnsTitle({
   last,
   isSaved,
   countInView,
-}: LinesDeletedOffer & { countInView?: number }): string {
+}: LinesDeletedOffer & {
+  countInView?: number;
+}): string {
+  if (countInView !== undefined && kind === 'columnsDeleted')
+    return isSaved
+      ? translateMessage(
+          {
+            defaultMessage: '{count, plural, one {Deleted # column} other {Deleted # columns}}',
+            id: '3iSKftwW0m',
+          },
+          {
+            count: countInView,
+          },
+        )
+      : translateMessage(
+          {
+            defaultMessage: '{count, plural, one {Deleting # column…} other {Deleting # columns…}}',
+            id: 'lqd7Ql4UYz',
+          },
+          {
+            count: countInView,
+          },
+        );
   if (countInView !== undefined)
     return isSaved
       ? translateMessage(
@@ -474,7 +523,22 @@ export function dropdownClearedCellsOffer({
     }),
   };
 }
-export function optionsGoneClearedCellsOffer({ count, isSaved }: OptionsGoneClearedCellsOffer): UndoOfferWords {
+export function optionsGoneClearedCellsOffer({
+  count,
+  allowsSeveral,
+  isSaved,
+}: OptionsGoneClearedCellsOffer): UndoOfferWords {
+  if (allowsSeveral)
+    return {
+      ...cellsChangedTitle({
+        count,
+        isSaved,
+      }),
+      description: translateMessage({
+        defaultMessage: 'This removes options that are no longer in the list.',
+        id: 'FjgJ1nvjQh',
+      }),
+    };
   return {
     title: isSaved
       ? translateMessage(
@@ -552,8 +616,12 @@ export function dropdownOptionDeletedTitle(
         },
       );
 }
-export function sheetThemeFollowedNotice(theme: ThemeMode): ThemeFollowedNoticeWords {
-  return {
+/**
+ * The words of the notice that the sheet follows the user's theme; with the polish on they say where to change it: from
+ * View beside the sheet's name when the notice is under the view menu, else under Sheet appearance.
+ */
+export function sheetThemeFollowedNotice(theme: ThemeMode, isPolishOn = false, isUnderView = false): ThemeFollowedNoticeWords {
+  let words: ThemeFollowedNoticeWords = {
     title:
       theme === 'dark'
         ? translateMessage({
@@ -587,6 +655,46 @@ export function sheetThemeFollowedNotice(theme: ThemeMode): ThemeFollowedNoticeW
         : translateMessage({
             defaultMessage: 'This Sheet now follows your light theme. You can change this under Sheet theme in the zoom menu.',
             id: 'AZfH4mOUi3',
+          }),
+  };
+  if (!isPolishOn) return words;
+  if (isUnderView)
+    return {
+      ...words,
+      whereToChange: translateMessage({
+        defaultMessage: 'You can change this from View, in the menu beside the Sheet’s name.',
+        id: '3wPMnpzdRP',
+      }),
+      said:
+        theme === 'dark'
+          ? translateMessage({
+              defaultMessage:
+                'This Sheet now follows your dark theme. You can change this from View, in the menu beside the Sheet’s name.',
+              id: 'Q+zOQ2RhUy',
+            })
+          : translateMessage({
+              defaultMessage:
+                'This Sheet now follows your light theme. You can change this from View, in the menu beside the Sheet’s name.',
+              id: 'zelTKtaJmo',
+            }),
+    };
+  return {
+    ...words,
+    whereToChange: translateMessage({
+      defaultMessage: 'You can change this here, under Sheet appearance.',
+      id: 'zVonIg/7XK',
+    }),
+    said:
+      theme === 'dark'
+        ? translateMessage({
+            defaultMessage:
+              'This Sheet now follows your dark theme. You can change this under Sheet appearance in the zoom menu.',
+            id: '8AX0id8+MQ',
+          })
+        : translateMessage({
+            defaultMessage:
+              'This Sheet now follows your light theme. You can change this under Sheet appearance in the zoom menu.',
+            id: 'N3/sgxhJ9l',
           }),
   };
 }
@@ -694,10 +802,15 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
               name: sheetName,
             },
           ),
-      description: translateMessage({
-        defaultMessage: 'Anyone with access can still open it from the All sheets list.',
-        id: '2O/wA5OYtn',
-      }),
+      description: translateMessage(
+        {
+          defaultMessage: 'Anyone with access can still open it from the {button} list.',
+          id: 'KF8qZS3Kw5',
+        },
+        {
+          button: sheetMessages.allSheets(),
+        },
+      ),
       undoLabel: translateMessage({
         defaultMessage: 'Undo hide',
         id: 'gmiBsohSU/',
@@ -788,8 +901,14 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
       ...offer,
       name: truncateGraphemes(offer.name, PLACED_VIEW_NAME_IN_NOTICE_MAX_CHARACTERS),
     });
+  if (offer.kind === 'interactiveDefaultsSaved') return savedAsDefaultUndoWords(offer);
   if (offer.kind === 'namedViewDeleted')
     return namedViewDeletedLabels({
+      ...offer,
+      name: truncateGraphemes(offer.name, PLACED_VIEW_NAME_IN_NOTICE_MAX_CHARACTERS),
+    });
+  if (offer.kind === 'namedViewUpdated')
+    return namedViewSaveWords({
       ...offer,
       name: truncateGraphemes(offer.name, PLACED_VIEW_NAME_IN_NOTICE_MAX_CHARACTERS),
     });
@@ -805,17 +924,6 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
       }),
     };
   }
-  if (offer.kind === 'tableImportedIntoSheet')
-    return {
-      title: importDoneWords({
-        ...offer,
-        sheetName: truncateGraphemes(offer.sheetName, SHEET_NAME_IN_NOTICE_MAX_CHARACTERS),
-      }),
-      undoLabel: translateMessage({
-        defaultMessage: 'Undo import',
-        id: '4xK1LPI7Xl',
-      }),
-    };
   if (offer.kind === 'tableImportedAsNewSheet')
     return {
       title: translateMessage(
@@ -844,10 +952,13 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
           count: offer.count,
         },
       ),
-      undoLabel: translateMessage({
-        defaultMessage: 'Undo move',
-        id: 'DKsPpGRLzw',
-      }),
+      undoLabel:
+        offer.isByFill === true
+          ? undoFillLabel()
+          : translateMessage({
+              defaultMessage: 'Undo move',
+              id: 'DKsPpGRLzw',
+            }),
     };
   if (offer.kind === 'filledByFinger')
     return {
@@ -860,10 +971,7 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
           cells: offer.cells,
         },
       ),
-      undoLabel: translateMessage({
-        defaultMessage: 'Undo fill',
-        id: 'c9yu7bwq9z',
-      }),
+      undoLabel: undoFillLabel(),
     };
   if (offer.kind === 'clearedWithNoKeyboard')
     return {
@@ -939,6 +1047,16 @@ export function describeUndoOffer(offer: UndoOffer): UndoOfferWords {
     };
   if (offer.kind === 'dropdownClearedCells') return dropdownClearedCellsOffer(offer);
   if (offer.kind === 'optionsGoneClearedCells') return optionsGoneClearedCellsOffer(offer);
+  if (offer.kind === 'allowsSeveralChangedCells')
+    return offer.allowsSeveral
+      ? {
+          ...cellsChangedTitle(offer),
+          description: translateMessage({
+            defaultMessage: 'This splits options that have commas.',
+            id: '7oeRvGwlAX',
+          }),
+        }
+      : cellsChangedTitle(offer);
   if (offer.kind !== 'mergeClearedCells')
     return {
       // The kinds handled above leave only deleted rows or columns.
@@ -1153,6 +1271,39 @@ export function columnWidthSetText({ widthInPixels, first, last, lineCount }: Li
         },
       );
 }
+
+/** The words of the offer to undo changing cells to fit a dropdown's options. */
+export function cellsChangedTitle({ count, isSaved }: { count: number; isSaved: boolean }): Required<UndoOfferWords> {
+  return {
+    title: isSaved
+      ? translateMessage(
+          {
+            defaultMessage: '{count, plural, one {# cell changed} other {# cells changed}}',
+            id: 'FYUMIl9Itk',
+          },
+          {
+            count,
+          },
+        )
+      : translateMessage(
+          {
+            defaultMessage: '{count, plural, one {Changing # cell…} other {Changing # cells…}}',
+            id: 'G/zRxyr2ZS',
+          },
+          {
+            count,
+          },
+        ),
+    description: translateMessage({
+      defaultMessage: 'This keeps only the first option.',
+      id: '2cL5+fWyQd',
+    }),
+    undoLabel: translateMessage({
+      defaultMessage: 'Undo change to options',
+      id: 'SPcE6rYvs4',
+    }),
+  };
+}
 export const fixErrorsLabel = (count: number | null): string =>
   count === null
     ? translateMessage({
@@ -1182,10 +1333,22 @@ export const dropdownOptionDeletedOffer = (
   maxLabelLength: number = DROPDOWN_OPTION_IN_NOTICE_MAX_CHARACTERS,
 ): UndoOfferWords => ({
   title: dropdownOptionDeletedTitle(offer, maxLabelLength),
-  description: translateMessage(
+  description: offer.allowsSeveral
+    ? translateMessage(
     {
-      defaultMessage: '{count, plural, one {This clears the cell that had it.} other {This clears the # cells that had it.}}',
-      id: 'pABH1YHDud',
+      defaultMessage:
+            '{count, plural, =1 {This removes it from the cell that had it.} one {This removes it from the # cell that had it.} other {This removes it from the # cells that had it.}}',
+      id: '63ywS/0hBF',
+        },
+        {
+          count: offer.cellCount,
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage:
+            '{count, plural, =1 {This clears the cell that had it.} one {This clears the # cell that had it.} other {This clears the # cells that had it.}}',
+          id: '6vqKZQN3qk',
     },
     {
       count: offer.cellCount,
@@ -1223,3 +1386,9 @@ export const formulasAffectedText = ({ count, sheetNames: [firstSheet, ...otherS
           count,
         },
       );
+
+export let undoFillLabel = () =>
+  translateMessage({
+    defaultMessage: 'Undo fill',
+    id: 'c9yu7bwq9z',
+  });

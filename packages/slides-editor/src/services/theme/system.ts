@@ -8,6 +8,7 @@
 
 
 
+import { uiText } from '../../i18n/locale.ts';
 import type { NormalizedTokens } from '@openartifactsai/design-system-core';
 import { familyList, parseColor } from '@openartifactsai/slides-core';
 import { contrast, hexOf, isChromatic, isDark, lightness, statusBand, type StatusMeaning } from './color.ts';
@@ -52,23 +53,23 @@ export const COLOR_ROLES: readonly ColorRole[] = [
 
 /** Human names of the roles. */
 export const ROLE_LABELS: Record<ColorRole, string> = {
-  background: 'Background',
-  surface: 'Surface',
-  text: 'Text',
-  muted: 'Secondary text',
-  border: 'Lines',
-  accent: 'Accent',
-  'accent-soft': 'Accent tint',
-  'on-accent': 'Text on accent',
-  inverse: 'Inverse ground',
-  'on-inverse': 'Text on inverse',
-  'on-inverse-muted': 'Secondary on inverse',
-  'inverse-accent': 'Accent on inverse',
-  success: 'Success',
-  warning: 'Warning',
-  danger: 'Error',
-  info: 'Info',
-  other: 'Other',
+  background: uiText('Background'),
+  surface: uiText('Surface'),
+  text: uiText('Text'),
+  muted: uiText('Secondary text'),
+  border: uiText('Lines'),
+  accent: uiText('Accent'),
+  'accent-soft': uiText('Accent tint'),
+  'on-accent': uiText('Text on accent'),
+  inverse: uiText('Inverse ground'),
+  'on-inverse': uiText('Text on inverse'),
+  'on-inverse-muted': uiText('Secondary on inverse'),
+  'inverse-accent': uiText('Accent on inverse'),
+  success: uiText('Success'),
+  warning: uiText('Warning'),
+  danger: uiText('Error'),
+  info: uiText('Info'),
+  other: uiText('Other'),
 };
 
 /** A theme colour with its role and how good a fit it is (0 best). */

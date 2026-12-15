@@ -14,6 +14,7 @@ export interface FindBarProps {
   /** Label and placeholder of the field ("Find in design"). */
   label: string;
   query: string;
+  maxLength?: number;
   count: number;
   /** The match shown, or -1. */
   index: number;
@@ -32,9 +33,16 @@ export interface FindBarProps {
   stopEscape?: boolean;
   /** Announce "n of m" through a polite live region. */
   liveStatus?: boolean;
+  literalSpaces?: boolean;
+  /** Editors with a local dictionary can supply the other labels too. */
+  words?: { previous: string; next: string; close: string; empty: string; count(current: number, total: number): string };
+  /** Extra search controls placed beside the query. */
+  actions?: ReactNode;
+  /** An optional second row for editing the matches. */
+  children?: ReactNode;
 }
 
-export function FindBar({ label, query, count, index, onQuery, onStep, onClose, focusEvent, className, closeLabel = 'Close', f3, stopEscape, liveStatus }: FindBarProps): ReactNode {
+export function FindBar({ label, query, maxLength, count, index, onQuery, onStep, onClose, focusEvent, className, closeLabel = 'Close', f3, stopEscape, liveStatus, literalSpaces, words, actions, children }: FindBarProps): ReactNode {
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -47,7 +55,9 @@ export function FindBar({ label, query, count, index, onQuery, onStep, onClose, 
     return () => window.removeEventListener(focusEvent, focus);
   }, [focusEvent]);
 
-  const status = !query.trim() ? '' : count === 0 ? 'No results' : `${index + 1} of ${count}`;
+  const previous = words?.previous ?? 'Previous match';
+  const next = words?.next ?? 'Next match';
+  const status = !(literalSpaces ? query : query.trim()) ? '' : count === 0 ? (words?.empty ?? 'No results') : (words?.count(index + 1, count) ?? `${index + 1} of ${count}`);
 
   return (
     <Card role="search" className={className}>
@@ -57,7 +67,8 @@ export function FindBar({ label, query, count, index, onQuery, onStep, onClose, 
         aria-label={label}
         placeholder={label}
         value={query}
-        className="w-48 bg-transparent text-[13px] text-chrome-fg outline-none placeholder:text-chrome-muted"
+        maxLength={maxLength}
+        className="w-48 min-w-0 bg-transparent text-[13px] text-chrome-fg outline-none placeholder:text-chrome-muted"
         onChange={(event) => onQuery(event.target.value)}
         onKeyDown={(event) => {
           if (isComposingKey(event.nativeEvent)) return;
@@ -71,24 +82,26 @@ export function FindBar({ label, query, count, index, onQuery, onStep, onClose, 
           }
         }}
       />
+      {actions}
       <span aria-live={liveStatus ? 'polite' : undefined} className="min-w-14 text-right text-[12px] tabular-nums text-chrome-muted">
         {status}
       </span>
-      <Tip label="Previous match" shortcut="⇧↵">
-        <ChromeButton square aria-label="Previous match" disabled={count === 0} onClick={() => onStep(-1)}>
+      <Tip label={previous} shortcut={'\u21e7\u21b5'}>
+        <ChromeButton square aria-label={previous} disabled={count === 0} onClick={() => onStep(-1)}>
           <ChevronUp className="size-4" strokeWidth={1.5} />
         </ChromeButton>
       </Tip>
-      <Tip label="Next match" shortcut="↵">
-        <ChromeButton square aria-label="Next match" disabled={count === 0} onClick={() => onStep(1)}>
+      <Tip label={next} shortcut={'\u21b5'}>
+        <ChromeButton square aria-label={next} disabled={count === 0} onClick={() => onStep(1)}>
           <ChevronDown className="size-4" strokeWidth={1.5} />
         </ChromeButton>
       </Tip>
-      <Tip label="Close" shortcut="Esc">
+      <Tip label={words?.close ?? 'Close'} shortcut="Esc">
         <ChromeButton square aria-label={closeLabel} onClick={onClose}>
           <X className="size-4" strokeWidth={1.5} />
         </ChromeButton>
       </Tip>
+      {children}
     </Card>
   );
 }

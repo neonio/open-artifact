@@ -75,6 +75,63 @@ export function entryEditorLineStyle(lineHeight: number, format: CellFont) {
   );
   return lineStyle;
 }
+
+export interface FocusBackFromF6 {
+  page: Document;
+  ownWindow: Window;
+  tabStops: () => HTMLElement[];
+  isLeftAlone: (tabStop: HTMLElement) => boolean;
+}
+export function growEditorOnIos({ page, ownWindow, tabStops, isLeftAlone }: FocusBackFromF6): () => void {
+  let focusedAtF6: Element | null = null,
+    focusedWhenLeft: Element | null = null,
+    forgetTimer: ReturnType<typeof setTimeout> | undefined,
+    aborter = new AbortController(),
+    { signal } = aborter,
+    options = {
+      capture: !0,
+      signal,
+    },
+    forget = () => {
+      ((focusedAtF6 = null), (focusedWhenLeft = null));
+    },
+    onKeyDown = (event: KeyboardEvent) => {
+      if ((forget(), 'key' in event && event.key === 'F6' && !('shiftKey' in event && event.shiftKey === !0))) focusedAtF6 = page.activeElement;
+    },
+    onWindowBlur = () => {
+      (clearTimeout(forgetTimer), (focusedWhenLeft = focusedAtF6), (focusedAtF6 = null));
+    },
+    onFocusIn = (event: FocusEvent) => {
+      if (((focusedAtF6 = null), focusedWhenLeft === null)) return;
+      let stops = tabStops(),
+        index = stops.findIndex((stop) => stop === page.activeElement),
+        focused = stops[index];
+      if (focused === void 0 || stops[index - 1] !== focusedWhenLeft || isLeftAlone(focused)) return;
+      if (index === stops.length - 1) return;
+      if (
+        (forget(),
+        stops[0]?.focus({
+          preventScroll: !0,
+        }),
+        page.activeElement !== focused)
+      )
+        event.stopImmediatePropagation();
+    };
+  return (
+    page.addEventListener('keydown', onKeyDown, options),
+    page.addEventListener('pointerdown', forget, options),
+    page.addEventListener('focusin', onFocusIn, options),
+    ownWindow.addEventListener('blur', onWindowBlur, {
+      signal,
+    }),
+    ownWindow.addEventListener('focus', () => void (forgetTimer = setTimeout(forget, 250)), {
+      signal,
+    }),
+    () => {
+      (aborter.abort(), clearTimeout(forgetTimer));
+    }
+  );
+}
 export const IOS_UNZOOMED_FONT_SIZE = 16;
 export const grownEditorPixels = (pixels: number | undefined): string | undefined =>
   pixels === undefined ? undefined : `calc(${pixels}px * var(--sheet-editor-grown, 1))`;

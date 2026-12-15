@@ -11,6 +11,8 @@ import { schema } from '../editor/schema.ts';
 import { DropdownChipView } from './dropdown-view.ts';
 import { InsertBar } from './InsertBar.tsx';
 import { InsertLayer } from './InsertLayer.tsx';
+import { ChipMenu } from './ChipMenu.tsx';
+import { chipMenuPlugin } from './chip-menu.ts';
 import { canWrite, insertMenusPlugin, registerSource } from './plugin.ts';
 import { emojiSource, mentionSource, slashSource } from './sources.ts';
 
@@ -21,11 +23,12 @@ registerSource('mention', mentionSource);
 registerSource('emoji', emojiSource);
 
 addEditorExtension({
-  plugins: () => [insertMenusPlugin()],
+  plugins: () => [insertMenusPlugin(), chipMenuPlugin()],
   nodeViews: { dropdown: node => new DropdownChipView(node) },
 });
 
 fillSlot('layer', 'insert-menus', InsertLayer);
+fillSlot('layer', 'chip-menu', ChipMenu, 30);
 fillSlot('foot', 'insert', InsertBar, 50);
 
 /** Types "/" at the caret (after a space when the word before it isn't done), which opens the slash menu. */

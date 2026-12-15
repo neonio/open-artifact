@@ -52,6 +52,31 @@
   animation: none;
 }
 
+/* The agent's caret while it works on a thread, before it writes: it pulses, and its name stays. */
+.doc-text .doc-peer-caret[data-working] {
+  animation: doc-agent-working 1.2s ease-in-out infinite;
+}
+
+.doc-text .doc-peer-label.is-working {
+  opacity: 1;
+  animation: none;
+}
+
+.doc-text .doc-peer-label.is-working::after {
+  content: " · working";
+  opacity: 0.85;
+}
+
+@keyframes doc-agent-working {
+  0%,
+  100% {
+    border-left-color: var(--peer);
+  }
+  50% {
+    border-left-color: transparent;
+  }
+}
+
 @keyframes doc-peer-label {
   0%,
   85% {
@@ -97,6 +122,9 @@
 @media (prefers-reduced-motion: reduce) {
   .doc-text .doc-peer-label {
     animation-timing-function: steps(1, end);
+  }
+  .doc-text .doc-peer-caret[data-working] {
+    animation: none;
   }
 }
 

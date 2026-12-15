@@ -4,26 +4,13 @@ import { FieldRoot } from '../kit/field.tsx';
 import { TextInput } from '../kit/text-input.tsx';
 import { useRovingToolbar } from '../kit/roving-toolbar.ts';
 import * as React from 'react';
-import {
-  ELLIPSIS_INPUT_CLASSES,
-  PANE_SELECT_HEIGHT_CLASSES,
-  PANE_SELECT_TRIGGER_CLASSES,
-  PaneEmptyState,
-  PaneRow,
-  PaneRowNote,
-  PaneSection,
-  PaneSelect,
-  PaneSelectCaret,
-  PaneTableButton,
-  SidePane,
-  focusPaneStart,
-  revealInSidePane,
-  useSidePaneCaret,
-} from '../ui/side-pane/side-pane.tsx';
+import { ELLIPSIS_INPUT_CLASSES, PANE_SELECT_HEIGHT_CLASSES, PANE_SELECT_TRIGGER_CLASSES, PaneEmptyState, PaneRow, PaneRowNote, PaneSection, PaneSelect, PaneSelectCaret, PaneTableButton, SidePane, focusPaneStart, revealInSidePane, useSidePaneCaret, scrollIntoSidePane } from '../ui/side-pane/side-pane.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
-import { whenBlurredToNothing } from '../grid/focus-left.ts';
+import { whenBlurredToNothing } from '../grid/focus-left.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
 import { isElementFocused } from './own-filter-bar-view.tsx';
 import { columnLettersLabel } from './sort-filter-labels.ts';
+import { useLayerFocusContext } from '../ui/repeated-key-guards.tsx';
 import { filterMessages } from './filter-messages.ts';
 import {
   pivotAddToSectionLabel,
@@ -40,7 +27,6 @@ import {
   pivotTotalLabel,
 } from './pivot-table-messages.tsx';
 import type { ColumnId, PivotAxis, PivotOrder, PivotPeriod } from '@openartifactsai/sheets-core';
-import type { CaretTarget } from './own-filter-bar-view.tsx';
 import type {
   DrawnPivotTablePane,
   PivotColumnOfTable,
@@ -122,15 +108,14 @@ export interface PivotTablePaneProps {
   pane: DrawnPivotTablePane | null;
   timesAsked: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
-  onKeyDownInPane: (event: React.KeyboardEvent) => void;
-  whatHasCaretAfter: () => CaretTarget;
-  wasPointerPressedLast: () => boolean;
+  onKeyDownInPane: (event: React.KeyboardEvent<HTMLElement>) => void;
   onAct: ActInPivotTablePane;
   onShut: () => void;
 }
+/** A field to put the caret on once the pane is drawn again; `isAdded` when it was just added, to bring it in sight. */
+export type PivotFieldToFocus = PivotFieldAt & { isAdded?: boolean };
 export function PivotChoice<Choice extends string | null>(props: PivotChoiceProps<Choice>) {
   let { label, column, value, among, inWords, onChange } = props;
   return (
@@ -152,8 +137,10 @@ export function PivotChoice<Choice extends string | null>(props: PivotChoiceProp
   );
 }
 export function PivotTypedField(props: PivotTypedFieldProps) {
-  let { pane, field, label, column, text, saidUnderBy, slotEnd, onAct } = props,
-    typing = pivotTypingOf(pane, field),
+  let { pane, field, label, column, text, saidUnderBy, slotEnd, onAct } = props;
+  let
+    typing = pivotTypingOf(pane, field);
+  let
     enterTyping = () => {
       if (typing !== null && typing.isRefused !== true)
         onAct({
@@ -192,14 +179,15 @@ export function PivotTypedField(props: PivotTypedFieldProps) {
             else whenBlurredToNothing(currentTarget, enterTyping);
           }}
           onKeyDown={(event) => {
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation();
-            if (event.key === 'Enter') (event.preventDefault(), enterTyping());
-            if (event.key === 'Escape' && typing !== null)
-              (event.preventDefault(),
-                event.stopPropagation(),
+            if (isAddressComposing(event.nativeEvent)) return event.stopPropagation();
+            if (event.key === 'Enter') {event.preventDefault(); enterTyping();
+            }
+            if (event.key === 'Escape' && typing !== null) {event.preventDefault();
+                event.stopPropagation();
                 onAct({
                   kind: 'dropTyped',
-                }));
+                });
+            }
             return;
           }}
         />
@@ -541,210 +529,133 @@ export const pivotTypingOf = ({ typed }: Pick<PivotTablePaneFields, 'typed'>, { 
   typed?.of.among === among && typed.of.at === index ? typed : null;
 export const pivotFilterByLabel = (by: PivotFilterByKind): string =>
   by === 'values' ? pivotTableMessages.keepSelectedValues() : pivotTableMessages.matchACell();
-export const PivotTablePane = React.memo(function ({
+export let PivotTablePane = React.memo(function ({
   pane,
   timesAsked,
   paneRef,
-  takesNoTyping,
   paneWidth,
   onPaneWidthChange,
   onKeyDownInPane,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
   onAct,
   onShut,
 }: PivotTablePaneProps) {
-  let fieldToFocusRef = React.useRef<PivotFieldAt | null>(null);
-  React.useLayoutEffect(() => {
+  let { wasPointerPressedLast } = useLayerFocusContext();
+  let fieldToFocusRef = React.useRef<PivotFieldToFocus | null>(null);
+  let filterAddedRef = React.useRef<HTMLLIElement | null>(null);
+  let areValuesComing = pane?.shows === 'fields' && pane.listed?.values === 'notReadYet';
+  let focusFieldAsked = () => {
     let field = fieldToFocusRef.current;
-    if (((fieldToFocusRef.current = null), field === null)) return;
-    let buttons = paneRef.current?.querySelectorAll<HTMLElement>(`[${PIVOT_FIELD_COLUMN_ATTRIBUTE}="${field.among}"] button`),
-      target =
-        buttons?.[field.at] ??
-        buttons?.[field.at - 1] ??
-        paneRef.current?.querySelector<HTMLElement>(`[${PIVOT_ADD_TO_SECTION_ATTRIBUTE}="${field.among}"]`);
-    if (
-      (target?.focus({
-        preventScroll: true,
-        focusVisible: !wasPointerPressedLast(),
-      }),
-      target !== undefined && target !== null)
-    )
-      // TypeScript does not narrow through `&&` on the right of a comma.
-      revealInSidePane(paneRef.current, target!, true);
+    fieldToFocusRef.current = null;
+    if (field === null) return;
+    let buttons = paneRef.current?.querySelectorAll<HTMLElement>(`[${PIVOT_FIELD_COLUMN_ATTRIBUTE}="${field.among}"] button`);
+    let target =
+      buttons?.[field.at] ??
+      buttons?.[field.at - 1] ??
+      paneRef.current?.querySelector<HTMLElement>(`[${PIVOT_ADD_TO_SECTION_ATTRIBUTE}="${field.among}"]`);
+    target?.focus({
+      preventScroll: true,
+      focusVisible: !wasPointerPressedLast(),
+    });
+    if (target === undefined || target === null) return;
+    let fieldItem = field.isAdded === true ? target.closest('li') : null;
+    if (fieldItem === null) return revealInSidePane(paneRef.current, target, true);
+    scrollIntoSidePane(paneRef.current, fieldItem);
+    if (field.among === 'filters' && areValuesComing) filterAddedRef.current = fieldItem;
+  };
+  React.useLayoutEffect(() => {
+    let filterAdded = filterAddedRef.current;
+    if (filterAdded === null || areValuesComing) return;
+    filterAddedRef.current = null;
+    if (filterAdded.contains(filterAdded.ownerDocument.activeElement)) scrollIntoSidePane(paneRef.current, filterAdded);
   });
+  React.useLayoutEffect(focusFieldAsked);
   let putCaretWhereToStart = React.useCallback(() => {
-      let firstField = paneRef.current?.querySelector<HTMLElement>(`[${PIVOT_FIELD_COLUMN_ATTRIBUTE}] button`),
-        isByPointer = wasPointerPressedLast();
-      if (firstField === null || firstField === undefined)
-        focusPaneStart(paneRef.current, 'start', {
-          isByPointer,
-        });
-      else
-        firstField.focus({
-          preventScroll: true,
-          focusVisible: !isByPointer,
-        });
-    }, [paneRef, wasPointerPressedLast]),
-    caretBackAfterUpdate = React.useCallback(
-      (element: HTMLElement) => () => {
-        if (isElementFocused(element)) putCaretWhereToStart();
-      },
-      [putCaretWhereToStart],
-    );
+    let firstField = paneRef.current?.querySelector<HTMLElement>(`[${PIVOT_FIELD_COLUMN_ATTRIBUTE}] button`);
+    let isByPointer = wasPointerPressedLast();
+    if (firstField === null || firstField === undefined)
+      focusPaneStart(paneRef.current, 'start', {
+        isByPointer,
+      });
+    else
+      firstField.focus({
+        preventScroll: true,
+        focusVisible: !isByPointer,
+      });
+  }, [paneRef, wasPointerPressedLast]);
+  let caretBackAfterUpdate = React.useCallback<React.RefCallback<HTMLElement>>(
+    (element: HTMLElement) => () => {
+      if (isElementFocused(element)) putCaretWhereToStart();
+    },
+    [putCaretWhereToStart],
+  );
   useSidePaneCaret({
     isOpen: pane !== null,
     timesAsked,
     paneRef,
     putCaretWhereToStart,
-    whatHasCaretAfter,
   });
-  let says = pane === null ? null : pivotPaneSays(pane),
-    announcer = <LiveAnnouncer words={says} timesSaid={timesAsked} />;
-  if (pane === null) return <>{announcer}</>;
+  let says = pane === null ? null : pivotPaneSays(pane);
+  let announcer = <LiveAnnouncer words={says} timesSaid={timesAsked} />;
+  if (pane === null)
+    return <>{announcer}</>;
   let act: ActInPivotTablePane = (paneAct, onDone) => {
-      let paneDocument = paneRef.current?.ownerDocument,
-        focusedBefore = paneDocument?.activeElement;
-      onAct(
-        paneAct,
-        onDone === undefined
-          ? undefined
-          : (isDone) => {
-              let focused = paneDocument?.activeElement ?? null,
-                hasCaretMovedAway =
-                  focused !== null &&
-                  focused !== focusedBefore &&
-                  focused !== paneDocument?.body &&
-                  (focused.matches('input') || paneRef.current?.contains(focused) === false);
-              onDone(isDone && !hasCaretMovedAway);
-            },
-      );
-    },
-    focusFieldAfter = (field: PivotFieldAt) => void (fieldToFocusRef.current = field),
-    groupingSection = (pane: PivotTablePaneFields, among: PivotGroupingAt['among']) => (
-      <PivotSection pane={pane} among={among} onAdded={focusFieldAfter} onAct={act}>
-        {withPlaces(pane[among]).map(({ each: grouping, at: index }) => (
-          <PivotGroupingField
-            key={index}
-            pane={pane}
-            field={{
+    let paneDocument = paneRef.current?.ownerDocument;
+    let focusedBefore = paneDocument?.activeElement;
+    onAct(
+      paneAct,
+      onDone === undefined
+        ? undefined
+        : (isDone) => {
+            let focused = paneDocument?.activeElement ?? null;
+            let hasCaretMovedAway =
+              focused !== null &&
+              focused !== focusedBefore &&
+              focused !== paneDocument?.body &&
+              (focused.matches('input') || paneRef.current?.contains(focused) === false);
+            onDone(isDone && !hasCaretMovedAway);
+          },
+    );
+  };
+  let focusFieldAfter = (field: PivotFieldAt) => void (fieldToFocusRef.current = field);
+  let focusFieldAdded = (field: PivotFieldAt) =>
+    void (fieldToFocusRef.current = {
+      ...field,
+      isAdded: true,
+    });
+  let groupingSection = (fields: PivotTablePaneFields, among: 'rows' | 'columns') =>
+    <PivotSection pane={fields} among={among} onAdded={focusFieldAdded} onAct={act}>{withPlaces(fields[among]).map(({ each: grouping, at: index }) =>
+        (<PivotGroupingField key={index} pane={fields} field={{
               among,
               at: index,
-            }}
-            groupedBy={grouping}
-            onRemoved={focusFieldAfter}
-            onAct={act}
-          />
-        ))}
-      </PivotSection>
-    );
-  return (
-    <>
-      {announcer}
-      <SidePane
-        ref={paneRef}
-        title={pivotTableMessages.pivotTable()}
-        takesNoTyping={takesNoTyping}
-        width={paneWidth}
-        onWidthChange={onPaneWidthChange}
-        onClose={onShut}
-        onKeyDown={onKeyDownInPane}
-        wasPointerPressedLast={wasPointerPressedLast}
-      >
-        {pane.shows !== 'fields' && says !== null && <PaneEmptyState title="" hint={says} />}
-        {pane.shows === 'fields' && (
-          <>
-            <div className="flex flex-col gap-1 pb-2">
-              <PaneRow>
-                <p dir="auto" className="min-w-0 text-footnote text-secondary">
-                  {pivotDataSourceLabel(pane.sheetName, pane.cells)}
-                </p>
-              </PaneRow>
-              {pane.isOutOfDate && (
-                <PaneRow keepsKeys>
-                  <p className="min-w-0 flex-1 text-footnote leading-snug text-primary">{pivotTableMessages.outOfDate()}</p>
-                  <Button
-                    variant="secondary"
-                    ref={caretBackAfterUpdate}
-                    onClick={() =>
-                      act({
-                        kind: 'update',
-                      })
-                    }
-                  >
-                    {pivotTableMessages.update()}
-                  </Button>
-                </PaneRow>
-              )}
-            </div>
-            {groupingSection(pane, 'rows')}
-            {groupingSection(pane, 'columns')}
-            <PivotSection pane={pane} among="values" onAdded={focusFieldAfter} onAct={act}>
-              {withPlaces(pane.values).map(({ each: { column, total, totals, order, name }, at: index }) => (
-                <PivotField
-                  key={index}
-                  pane={pane}
-                  field={{
-                    among: 'values',
-                    at: index,
-                  }}
-                  column={column}
-                  taken={[]}
-                  onRemoved={pane.values.length > 1 ? focusFieldAfter : null}
-                  onAct={act}
-                >
-                  <PivotChoice
-                    label={pivotTableMessages.summarizeBy()}
-                    column={pivotColumnLabelOf(pane, column)}
-                    value={total}
-                    among={totals}
-                    inWords={pivotTotalLabel}
-                    onChange={(total) =>
-                      act({
-                        kind: 'setTotal',
-                        at: index,
-                        total,
-                      })
-                    }
-                  />
-                  {pane.rows.length > 0 && (
-                    <PivotChoice
-                      label={pivotTableMessages.sortRowsByThis()}
-                      column={pivotColumnLabelOf(pane, column)}
-                      value={order}
-                      among={PIVOT_ORDERS_BY_VALUE}
-                      inWords={pivotOrderByValueLabel}
-                      onChange={(order) =>
-                        act({
-                          kind: 'setOrderByValue',
+            }} groupedBy={grouping} onRemoved={focusFieldAfter} onAct={act} />),
+      )}</PivotSection>;
+  return <>{announcer}<SidePane ref={paneRef} title={pivotTableMessages.pivotTable()} width={paneWidth} onWidthChange={onPaneWidthChange} onClose={onShut} onKeyDown={onKeyDownInPane}>{pane.shows !== 'fields' &&
+            says !== null &&
+            <PaneEmptyState title="" hint={says} />}{pane.shows === 'fields' &&
+            (<><div className="flex flex-col gap-1 pb-2"><PaneRow><p dir="auto" className="min-w-0 text-footnote text-secondary">{pivotDataSourceLabel(pane.sheetName, pane.cells)}</p></PaneRow>{pane.isOutOfDate &&
+                      (<PaneRow keepsKeys><p className="min-w-0 flex-1 text-footnote leading-snug text-primary">{pivotTableMessages.outOfDate()}</p><Button variant="secondary" ref={caretBackAfterUpdate} onClick={() =>
+                              act({
+                                kind: 'update',
+                              })}>{pivotTableMessages.update()}</Button></PaneRow>)}</div>{groupingSection(pane, 'rows')}{groupingSection(pane, 'columns')}<PivotSection pane={pane} among="values" onAdded={focusFieldAdded} onAct={act}>{withPlaces(pane.values).map(({ each: { column, total, totals, order, name }, at: index }) =>
+                    (<PivotField key={index} pane={pane} field={{
+                          among: 'values',
                           at: index,
-                          order,
-                        })
-                      }
-                    />
-                  )}
-                  <PivotTypedField
-                    pane={pane}
-                    field={{
-                      among: 'values',
-                      at: index,
-                    }}
-                    label={pivotTableMessages.heading()}
-                    column={pivotColumnLabelOf(pane, column)}
-                    text={name ?? ''}
-                    onAct={act}
-                  />
-                </PivotField>
-              ))}
-            </PivotSection>
-            <PivotSection pane={pane} among="filters" onAdded={focusFieldAfter} onAct={act}>
-              {withPlaces(pane.filters).map(({ each: filter, at: index }) => (
-                <PivotFilterField key={index} pane={pane} at={index} filter={filter} onRemoved={focusFieldAfter} onAct={act} />
-              ))}
-            </PivotSection>
-          </>
-        )}
-      </SidePane>
-    </>
-  );
+                        }} column={column} taken={[]} onRemoved={pane.values.length > 1 ? focusFieldAfter : null} onAct={act}><PivotChoice label={pivotTableMessages.summarizeBy()} column={pivotColumnLabelOf(pane, column)} value={total} among={totals} inWords={pivotTotalLabel} onChange={(totalChosen) =>
+                              act({
+                                kind: 'setTotal',
+                                at: index,
+                                total: totalChosen,
+                              })} />{pane.rows.length > 0 &&
+                            (<PivotChoice label={pivotTableMessages.sortRowsByThis()} column={pivotColumnLabelOf(pane, column)} value={order} among={PIVOT_ORDERS_BY_VALUE} inWords={pivotOrderByValueLabel} onChange={(orderChosen) =>
+                                act({
+                                  kind: 'setOrderByValue',
+                                  at: index,
+                                  order: orderChosen,
+                                })} />)}<PivotTypedField pane={pane} field={{
+                              among: 'values',
+                              at: index,
+                            }} label={pivotTableMessages.heading()} column={pivotColumnLabelOf(pane, column)} text={name ?? ''} onAct={act} /></PivotField>),
+                  )}</PivotSection><PivotSection pane={pane} among="filters" onAdded={focusFieldAdded} onAct={act}>{withPlaces(pane.filters).map(({ each: filter, at: index }) =>
+                    <PivotFilterField key={index} pane={pane} at={index} filter={filter} onRemoved={focusFieldAfter} onAct={act} />,
+                  )}</PivotSection></>)}</SidePane></>;
 });

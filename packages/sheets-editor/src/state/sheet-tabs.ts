@@ -1,6 +1,6 @@
 import type { PlacedViewsOfADuplicate, SheetId } from '@openartifactsai/sheets-core';
 import type { PlacementOnGrid, SheetSummary, WorkbookReads } from '../model/workbook.ts';
-import type { LastDone, PageState, SavingState, UndoOffer } from './initial-state.ts';
+import type { DoneToCells, LastDone, PageState, SavingState, UndoOffer } from './initial-state.ts';
 import type { ChartNodesCopiedFor, SheetDuplicateChosen } from './event-reducer.ts';
 import type { PageTransition } from './transitions.ts';
 import type { FormulasReadingSheet, Place } from './places.ts';
@@ -60,11 +60,7 @@ export function finishDuplicateSheet(
           asked: 'duplicateOfSheet',
         },
       },
-      effects: [
-        {
-          kind: 'dropWhatIsHeld',
-        },
-      ],
+      effects: [],
     };
   let placedViews: PlacedViewsOfADuplicate =
     copiedNodes === 'never'
@@ -75,7 +71,7 @@ export function finishDuplicateSheet(
           kind: 'copied',
           copiedWidgetNodes: [...copiedNodes],
         };
-  let queued = queueEdit(
+  return queueEdit(
     state,
     {
       kind: 'duplicateSheet',
@@ -83,22 +79,8 @@ export function finishDuplicateSheet(
       name,
       placedViews,
     },
-    {
-      ...IF_QUEUED_PLACE_CHANGED,
-      dropsWhatIsHeld: 'ifRefused',
-    },
+    IF_QUEUED_PLACE_CHANGED,
   );
-  return copiedNodes === 'never'
-    ? {
-        ...queued,
-        effects: [
-          {
-            kind: 'dropWhatIsHeld',
-          },
-          ...queued.effects,
-        ],
-      }
-    : queued;
 }
 export function duplicateSheet(
   state: PageState,
@@ -109,7 +91,7 @@ export function duplicateSheet(
   let sheetName = findSheetById(workbook, sheetId)?.name;
   if (sheetName === undefined) return withNoEffects(state);
   let mostCharacters =
-    workbook.longestSheetNameInCharacters() - Array.from<string>(`${beforeName}${afterName}`).length - DUPLICATE_NAME_SLACK;
+    workbook.limits.longestSheetNameInCharacters - Array.from<string>(`${beforeName}${afterName}`).length - DUPLICATE_NAME_SLACK;
   let keptName: string = '';
   for (let segment of graphemesOf(sheetName)) {
     if (Array.from<string>(`${keptName}${segment}`).length > mostCharacters) break;
@@ -245,10 +227,6 @@ export function finishRenamingSheet(state: PageState, workbook: WorkbookReads, i
     },
   );
 }
-export function leaveRenamingOrEntry(state: PageState, workbook: ReadsWithTextMeasurer): PageTransition | null {
-  if (state.sheetBeingRenamed !== null) return finishRenamingSheet(state, workbook, true);
-  return isFormulaUnfinishedInEntry(state) ? withNoEffects(state) : commitEntryInPlaceIfEditing(state, workbook);
-}
 export const addSheetAfter = (state: PageState, nameStem: string): PageTransition =>
   queueEdit(
     state,
@@ -289,6 +267,8 @@ export type DuplicateOfSheet = Extract<ChartNodesCopiedFor, { kind: 'duplicateOf
 export interface SheetShownDone {
   what: 'sheetShown';
   name: string;
+  /** The agent's formula kept just before the sheet was shown, told with it. */
+  formulaEntered?: DoneToCells;
 }
 /** The notice that a sheet is not duplicated, for its charts could not be copied now. */
 export interface DuplicateRefusedNotice {

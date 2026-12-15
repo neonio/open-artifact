@@ -66,6 +66,12 @@ describe('scene items', () => {
     assert.equal(noteRect(link, { w: 280, h: 90 }).h, 90);
   });
 
+  it('lets presses through the interior of a section', () => {
+    const item = noteItem('zone', { kind: 'section', x: 0, y: 0, w: 900, h: 600 }, { z: 0, editable: true });
+    assert.equal(item.hitStrokeOnly, true);
+    assert.equal(item.layer, -1);
+  });
+
   it('draws paths in their own bounds, hit by the stroke only and never resized', () => {
     const line = { kind: 'line', x: 10, y: 10, points: [[0, 0], [100, 40]] } as CanvasNote;
     const item = noteItem('l1', line, { z: 0, editable: true });

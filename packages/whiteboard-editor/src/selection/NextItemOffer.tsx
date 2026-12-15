@@ -5,8 +5,9 @@
  * enough on screen. Its rules run while it shows.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useEffect } from 'react';
-import { blockColorHex, roundedPolygonPathData, shapeFillPaint, type NextItem } from '@openartifactsai/whiteboard-core';
+import { noteFillColor, roundedPolygonPathData, shapeFillPaint, type NextItem } from '@openartifactsai/whiteboard-core';
 import { paperTextColor } from '../export/look.ts';
 import { useCamera } from '../state/camera.ts';
 import { useColorScheme } from '../state/theme.ts';
@@ -46,12 +47,12 @@ function OfferView({ next }: { next: NextItem }) {
       <i style={{ inset: hitInset }} />
       <svg width={next.w} height={next.h} viewBox={`0 0 ${next.w} ${next.h}`}>
         {next.type === 'note' ? (
-          <path d={`M0 0H${next.w}V${next.h}H0Z`} fill={blockColorHex(next.color)} />
+          <path d={`M0 0H${next.w}V${next.h}H0Z`} fill={noteFillColor(next.color)} />
         ) : (
           <path d={roundedPolygonPathData(next.kind, next.w, next.h, true)} fill={shapeFillPaint(next)} />
         )}
       </svg>
-      {hint ? <span style={{ scale: String(1 / zoom) }}>{touch ? 'Tap to add' : `Click or ${enterKeyLabel()}`}</span> : null}
+      {hint ? <span style={{ scale: String(1 / zoom) }}>{touch ? uiText('Tap to add') : uiFormat`Click or ${enterKeyLabel()}`}</span> : null}
     </div>
   );
 }

@@ -44,6 +44,9 @@ function tell(stage: HTMLElement): void {
   say({ type: 'titles', boxes });
 }
 
+/** The element of the hand title `id` on show, for typing into. */
+export const titleElement = (id: string): HTMLElement | null => layer?.el(id) ?? null;
+
 /** Draws the titles up at the film's own second `T`. */
 export function drawTitles(T: FilmSeconds): void {
   drawnAt = T;
@@ -52,7 +55,7 @@ export function drawTitles(T: FilmSeconds): void {
   if (layer === null || parts === null || cut === null) return;
   try {
     const on = sceneAt(film.meta?.parts ?? [], T, showsCard);
-    layer.draw(on?.scene ?? null, on?.local ?? 0, parts.stage, cut.width, cut.height, fontFamilies.display || fontFamilies.sans);
+    layer.draw(on?.scene ?? null, on?.local ?? 0, parts.stage, cut.width, cut.height, fontFamilies.display || fontFamilies.sans, on?.length);
     tell(parts.stage);
   } catch (error) {
     untitled(error);

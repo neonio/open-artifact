@@ -85,16 +85,6 @@ export function assignOptionColors<Option extends { label: string }>(
 }
 export const DROPDOWN_HUES: Hue[] = ['blue', 'orange', 'teal', 'yellow', 'magenta', 'green', 'purple', 'red'];
 export const DROPDOWN_CHIP_SHADE = 200 satisfies Shade;
-export const DROPDOWN_COLOR_CHOICES: Color[] = [
-  NO_COLOR,
-  ...(['red', 'orange', 'yellow', 'green', 'teal', 'blue', 'purple', 'magenta'] satisfies Hue[]).map(
-    (hue): Color => ({
-      kind: 'standard',
-      hue,
-      shade: DROPDOWN_CHIP_SHADE,
-    }),
-  ),
-];
 export const DROPDOWN_SHADES: Shade[] = [DROPDOWN_CHIP_SHADE, 300];
 export const wholeWordPattern = (words: string): RegExp =>
   new RegExp(`(?<![\\p{L}\\p{N}])(?:${words})(?![\\p{L}\\p{N}])`, 'iu');

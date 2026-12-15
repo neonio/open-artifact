@@ -34,3 +34,34 @@ export function isFixedPreset(width: number, widths: Omit<PanelWidths, 'custom'>
   const rounded = Math.round(width);
   return rounded === widths.default || rounded === Math.round(widths.max) || rounded === widths.min;
 }
+
+/** At this window width and narrower, the panel is a sheet along the bottom of the window. */
+export const SHEET_QUERY = '(max-width: 599px)';
+
+export interface SheetHeights {
+  /** Where the sheet opens, and where a step comes back to. */
+  home: number;
+  min: number;
+  max: number;
+}
+
+/**
+ * The bottom sheet's heights in a window `viewport` pixels tall: it opens at
+ * half the window (at most 384 pixels of panel), goes down to 160 pixels of
+ * panel and up to 85% of the window; `foot` is the room the window keeps
+ * under it, `ceiling` the tallest it may be.
+ */
+export function sheetHeights(viewport: number, foot = 0, ceiling = viewport): SheetHeights {
+  const half = viewport / 2;
+  const max = Math.round(Math.min(viewport * 0.85, ceiling));
+  const min = Math.round(Math.min(half, 160 + foot, max));
+  const home = Math.round(clampTo(Math.min(half, 384 + foot, ceiling), min, max));
+  return { home, min, max };
+}
+
+/** The sheet height after `current` when its grip is clicked: home, then the tallest, then the shortest. */
+export function nextSheetHeight(current: number, heights: SheetHeights): number {
+  const steps = [...new Set([heights.home, heights.max, heights.min])];
+  const at = steps.indexOf(Math.round(current));
+  return steps[(at + 1) % steps.length]!;
+}

@@ -1,17 +1,17 @@
 import { Toolbar } from '../kit/toolbar.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
-import { useLatestCallback } from '../ui/latest-callback.ts';
 import { restoreOfVersion } from './version-history-pane.tsx';
 import { versionHistoryMessages, versionTimeText } from './version-text.ts';
 import { useStartOfToday } from './cell-history-popover.tsx';
 import { LAST_DONE_SETTLE_MS } from '../ui/last-done-announcer.ts';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
+import { STANDS_IN_FOR_INPUT_ATTRIBUTE } from '../dom/grid-role.ts';
+import { usesBaseMessageLocale } from '../i18n/messages.ts';
 import type { VersionHistoryAct } from '../state/event-reducer.ts';
 import type { ShownVersionHistory, ShownVersionLook } from './version-history.ts';
-import { usePendingFooterResize } from '../app/footer-insets.ts';
 import { Icon } from '../kit/icon.tsx';
+import { IS_IOS_BROWSER } from '../grid/cell-drawing-values.ts';
 
 export function earlierVersionBarActions({ history: versionHistory, look, onAct }: Pick<EarlierVersionBarProps, 'history' | 'look' | 'onAct'>) {
   let lookedVersion =
@@ -66,11 +66,22 @@ export function EarlierVersionAnnouncer({ look, isEarlierVersionLeft }: EarlierV
   }, [announcement]);
   return <LiveAnnouncer words={said} />;
 }
+
+/** What the field takes, whether it is drawn as an input or as a text area. */
+export type VersionNameFieldProps = React.InputHTMLAttributes<HTMLInputElement> &
+  React.TextareaHTMLAttributes<HTMLTextAreaElement> & { ref?: (element: HTMLInputElement | HTMLTextAreaElement | null) => void };
+/** A one-line field: an input, or a text area of one row that is marked as standing in for one. */
+export function VersionNameField(props: VersionNameFieldProps) {
+  return React.useContext(VERSION_NAME_FIELD_KIND) === 'textarea'
+    ? <textarea rows={1} {...{
+          [STANDS_IN_FOR_INPUT_ATTRIBUTE]: !0,
+        }} {...props} />
+    : <input {...props} />;
+}
 export const EARLIER_VERSION_BAR_RESTORE_WIDTH = 340;
 export const pressAndFocus =
   (action: () => void) =>
   (event: React.MouseEvent<HTMLElement>) => {
-    swallowRestOfPress(event);
     event.currentTarget.focus({
       preventScroll: true,
     });
@@ -89,7 +100,7 @@ interface EarlierVersionBarProps {
 }
 export const EarlierVersionBar = React.memo(function (props: EarlierVersionBarProps) {
   let { look, barRef, onRoomForRestore } = props;
-  let onGoneWithKeyboardEvent = useLatestCallback(props.onGoneWithKeyboard);
+  let onGoneWithKeyboardEvent = React.useEffectEvent(props.onGoneWithKeyboard);
   let todayMs = useStartOfToday();
   let [barWidthRem, setBarWidthRem] = React.useState(1 / 0);
   React.useLayoutEffect(() => {
@@ -110,10 +121,10 @@ export const EarlierVersionBar = React.memo(function (props: EarlierVersionBarPr
       onRoomForRestore(false);
       if (bar.contains(ownerDocument.activeElement)) onGoneWithKeyboardEvent();
     };
-  }, [barRef, onRoomForRestore, onGoneWithKeyboardEvent]);
+  }, [barRef, onRoomForRestore]);
   let { restore, goBack, name: versionName } = earlierVersionBarActions(props);
-  let isFooterResizePending = usePendingFooterResize();
-  let isWide = barWidthRem >= 556;
+  // The back button shows its words only in the base locale, where they are known to fit this width.
+  let isWide = barWidthRem >= 556 && usesBaseMessageLocale();
   let isMedium = barWidthRem >= 464;
   let atText = look.isOpening ? null : versionTimeText(look.atMs, todayMs);
   let barTitle = look.isOpening ? versionHistoryMessages.openingVersion() : versionHistoryMessages.viewOnly();
@@ -122,9 +133,7 @@ export const EarlierVersionBar = React.memo(function (props: EarlierVersionBarPr
       event.preventDefault();
       event.stopPropagation();
       if (!event.repeat) goBack();
-    }} onKeyDown={props.onKeyDown} actions={<div className={isFooterResizePending
-        ? 'pointer-events-none flex items-center gap-1 opacity-0 focus-within:opacity-100'
-        : 'flex items-center gap-1'}>{isWide
+    }} onKeyDown={props.onKeyDown} actions={<div className="flex items-center gap-1">{isWide
           ? <Button variant="ghost" onClick={pressAndFocus(goBack)}>{versionHistoryMessages.backToEditing()}</Button>
           : <Button variant="ghost" iconOnly icon="X" aria-label={versionHistoryMessages.backToEditing()} onClick={pressAndFocus(goBack)} />}{restore !== null &&
           barWidthRem >= EARLIER_VERSION_BAR_RESTORE_WIDTH &&
@@ -136,3 +145,8 @@ export const EarlierVersionBar = React.memo(function (props: EarlierVersionBarPr
           versionName !== null &&
           <><Icon name="BookmarkFilled" size="sm" className="shrink-0 text-accent" /><bdi className="truncate text-body-semibold text-primary">{versionName}</bdi></>}<span className="shrink-0 text-caption text-secondary">{barTitle}</span></div></Toolbar>;
 });
+
+/** The element a one-line field is drawn as: a text area on large iOS screens, an input elsewhere. */
+export const VERSION_NAME_FIELD_KIND = React.createContext<'textarea' | 'input'>(
+  IS_IOS_BROWSER && Math.min(screen.width, screen.height) >= 600 ? 'textarea' : 'input',
+);

@@ -11,12 +11,61 @@ import {
   isRuleReadable,
   matchesRulePattern,
   parseDataset,
+  parseQueryRule,
+  getTextRuleVerdict,
   ruleAllows,
 } from '../src/index.ts';
 import type { Parameters } from '../src/index.ts';
 
 const params = (record: Record<string, unknown>): Parameters => record as Parameters;
 const ZERO_WIDTH_SPACE = String.fromCharCode(0x200b);
+
+describe('query argument schema', () => {
+  it('preserves descriptions on lists and their items without granting additional values', () => {
+    const rule = {
+      title: 'Dates', description: 'Days to display', $comment: 'Local dates',
+      examples: [['2027-02-01']], default: ['2027-01-31'],
+      type: 'array', minItems: 1, maxItems: 2,
+      items: { format: 'date', description: 'Each day', enum: ['2027-02-01'] },
+    };
+    assert.deepEqual(parseQueryRule(rule), rule);
+    const parsed = parseQueryRule(rule)!;
+    assert.equal(isRulePinned(parsed), true);
+    assert.equal(ruleAllows(parsed, ['2027-02-01']), true);
+    assert.equal(ruleAllows(parsed, []), false);
+    assert.equal(ruleAllows(parsed, '2027-02-01'), false);
+    assert.equal(ruleAllows(parsed, rule.default), false);
+    const annotation = parseQueryRule({ title: 'Year', default: 2027, examples: [2027], format: 'year' });
+    assert.ok(annotation);
+    assert.equal(isRulePinned(annotation), false);
+  });
+
+  it('applies open bounds to numbers and lists without allowing text coercion or joining', () => {
+    const between = parseQueryRule({ exclusiveMinimum: 5, exclusiveMaximum: 10 });
+    assert.ok(between);
+    assert.ok(isRulePinned(between));
+    for (const value of [5, 10, 4.9, 10.1, '6', false, [6, 10]]) assert.equal(ruleAllows(between, value), false);
+    assert.equal(ruleAllows(between, 5.5), true);
+    assert.equal(ruleAllows(between, [6, 9]), true);
+    assert.equal(getTextRuleVerdict(between, [6, 9]), 'oneValue');
+    const items = parseQueryRule({ minItems: 1, items: { type: 'integer', exclusiveMaximum: 8 } });
+    assert.ok(items);
+    assert.ok(isRulePinned(items));
+    assert.equal(ruleAllows(items, [1, 7]), true);
+    assert.equal(ruleAllows(items, [1, 8]), false);
+    assert.equal(ruleAllows(items, [4.5]), false);
+  });
+
+  it('rejects unknown keys, malformed annotations, nested arrays and invalid limits', () => {
+    for (const input of [{ type: 'array' }, { items: { items: {} } }, { items: {}, format: 'date' },
+      { description: [] }, { examples: {} }, { $comment: 42 }, { format: null }, { title: false },
+      { exclusiveMinimum: true }, { exclusiveMaximum: Infinity }, { type: 'string', allOf: [] },
+      { minLength: 2147483648 }, { items: {}, maxItems: 2147483648 }, { enum: ['bad\ntext'] }]) {
+      assert.equal(parseQueryRule(input), null, JSON.stringify(input));
+    }
+    assert.deepEqual(parseQueryRule({ description: 'a\nb', default: null }), { description: 'a\nb', default: null });
+  });
+});
 
 describe('rule patterns', () => {
   it('match the whole value and refuse lookaround', () => {

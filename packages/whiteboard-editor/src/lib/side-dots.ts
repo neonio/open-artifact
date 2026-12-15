@@ -5,6 +5,7 @@
  * item when one fits there, and a drag draws an arrow.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { sideDotHasRoom, type ArrowSide, type BoardElement, type Box, type ElementMeasures } from '@openartifactsai/whiteboard-core';
 import type { Point } from './camera.ts';
 
@@ -55,7 +56,7 @@ export function sideDotsWithRoom(
 
 /** A side dot's tooltip: what a click adds (when something fits), then the drag. */
 export function sideDotTitle(type: BoardElement['type'], adds: boolean): string {
-  const drag = 'Drag to connect';
+  const drag = uiText('Drag to connect');
   if (!adds) return drag;
-  return `${type === 'note' ? 'Click to add a sticky note' : 'Click to add a shape'}\n${drag}`;
+  return `${type === 'note' ? uiText('Click to add a sticky note') : uiText('Click to add a shape')}\n${drag}`;
 }

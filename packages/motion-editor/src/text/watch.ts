@@ -9,12 +9,12 @@ import { useComments } from '../comments/comments.ts';
 import { filmEngine } from '../engine/engine-context.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { shownText } from './text-model.ts';
 import { useText } from './text-store.ts';
 
 const wanted = (): boolean =>
-  useFilm.getState().stage === 'ready' && !usePlayback.getState().playing && useWorking.getState().readOnlyReason === null && !useComments.getState().on;
+  useFilm.getState().stage === 'ready' && !usePlayback.getState().playing && editingShown(useWorking.getState()) && !useComments.getState().on;
 
 export function startTextWatch(): () => void {
   let on = false;
@@ -23,10 +23,10 @@ export function startTextWatch(): () => void {
     if (want === on && !again) return;
     on = want;
     filmEngine()?.send({ type: 'watch', on, places: true });
-    if (!on) useText.setState({ nodes: [] });
+    useText.setState(on ? { waiting: true } : { nodes: [], waiting: false });
   };
   const hear = (message: StageToHost): void => {
-    if (message.type === 'texts' && on) useText.setState({ nodes: message.nodes.map(shownText) });
+    if (message.type === 'texts' && on) useText.setState({ nodes: message.nodes.map(shownText), waiting: false });
   };
   let stopHearing = filmEngine()?.onStageMessage(hear) ?? null;
   const stops = [
@@ -43,7 +43,7 @@ export function startTextWatch(): () => void {
       if (state.playing !== before.playing) tell(false);
     }),
     useWorking.subscribe((state, before) => {
-      if (state.readOnlyReason !== before.readOnlyReason) tell(false);
+      if (editingShown(state) !== editingShown(before)) tell(false);
     }),
     useComments.subscribe((state, before) => {
       if (state.on !== before.on) tell(false);
@@ -54,6 +54,6 @@ export function startTextWatch(): () => void {
     for (const stop of stops) stop();
     stopHearing?.();
     if (on) filmEngine()?.send({ type: 'watch', on: false, places: true });
-    useText.setState({ nodes: [], typed: null, held: null, order: null, near: null, asked: null });
+    useText.setState({ nodes: [], waiting: false, typed: null, held: null, order: null, near: null, asked: null });
   };
 }

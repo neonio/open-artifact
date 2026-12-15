@@ -17,6 +17,8 @@ export interface ScenesRecord {
   scenes: SceneEntry[];
   /** The film's language tag, as written. */
   lang?: string;
+  /** The speed the film plays at, as written. */
+  speed?: number;
   /** Scenes ("scene 3") whose "enter" the player cannot read: they cut in. */
   odd: string[];
 }
@@ -74,6 +76,7 @@ export function readScenes(text: string): ScenesRecord {
   const fps = record['fps'];
   const background = record['background'];
   const lang = record['lang'];
+  const speed = record['speed'];
   return {
     stage: record['stage'],
     width: whole(record['width'], 1920),
@@ -82,12 +85,21 @@ export function readScenes(text: string): ScenesRecord {
     background: typeof background === 'string' && background !== '' && background.length <= 64 ? background : '#ffffff',
     scenes,
     ...(typeof lang === 'string' ? { lang } : {}),
+    ...(typeof speed === 'number' ? { speed } : {}),
     odd,
   };
 }
 
 /** Shared modules that run after shared.js, each in its own scope, in number order. */
 const SHARED_PART = /^shared-\d+-.+\.js$/;
+
+/** A shared module's number: 'main' for shared.js, n for shared-<n>-<thing>.js, null for any other name. */
+export function sharedNumber(name: string): number | 'main' | null {
+  if (name === 'shared.js') return 'main';
+  if (!SHARED_PART.test(name)) return null;
+  const digits = name.slice('shared-'.length, name.indexOf('-', 'shared-'.length));
+  return Number(digits);
+}
 
 /** shared-<n>-<thing>.js in number order (shared-2 before shared-10), and the other shared-*.js names, which never run. */
 export function sharedParts(names: readonly string[]): { run: string[]; skipped: string[] } {

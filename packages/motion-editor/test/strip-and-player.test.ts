@@ -8,9 +8,9 @@ import { fetchableRef, snapTileSecond } from '../src/laid/tiles.ts';
 import { firstRaised, moveForBuilds, nextBehind, reachedStop, runStart, stopFor, type SceneBuild } from '../src/player/autoplay-plan.ts';
 import { onceEvery, toastFoot, TOAST_GAP_PX } from '../src/player/toast-place.ts';
 import { CUT_GRACE_S, cutAfter, cutBefore, cutTimes } from '../src/timeline/cuts.ts';
-import { lengthSuffix, makingSceneIndex, nameRoom, NAME_MIN_PX, plateLeft, sceneCardLabel, sceneStatusText, showsSceneName } from '../src/timeline/scene-names.ts';
+import { hoverPlace, hoverStillTime, lengthSuffix, makingSceneIndex, nameRoom, NAME_MIN_PX, plateLeft, sceneCardLabel, sceneStatusText, showsSceneName } from '../src/timeline/scene-names.ts';
 import { stripFormFor, stripLeavesRoom, wantedForm } from '../src/timeline/strip-fit.ts';
-import { HEIGHT_PAGE_STEP, nudgedStripHeight, stripDefault } from '../src/timeline/strip-height.ts';
+import { HEIGHT_PAGE_STEP, STRIP_MIN_PX, heightAfterClick, stripDefault } from '../src/timeline/strip-height.ts';
 import { boxNeedsReveal, edgeScrollStep, EDGE_ZONE_PX } from '../src/timeline/view.ts';
 import { HEIGHT_HANDLE_TIP, sceneName, scenesHigh } from '../src/timeline/words.ts';
 import { spokenJump, spokenSeconds } from '../src/transport/time-format.ts';
@@ -64,13 +64,16 @@ describe('strip form', () => {
 });
 
 describe('strip height', () => {
-  it('steps from the default when taller is asked of an unset height', () => {
-    assert.equal(nudgedStripHeight(1, 40, null, false, 240), stripDefault(false) + HEIGHT_PAGE_STEP);
-    assert.equal(nudgedStripHeight(-1, 100, null, false, 240), 100 - HEIGHT_PAGE_STEP);
+  it('steps the height on a click: to the default, two page steps up, the tallest, then the least', () => {
+    const base = stripDefault(false);
+    assert.equal(heightAfterClick(20, base, 240), base);
+    assert.equal(heightAfterClick(base, base, 240), base + 2 * HEIGHT_PAGE_STEP);
+    assert.equal(heightAfterClick(base + 2 * HEIGHT_PAGE_STEP, base, 240), 240);
+    assert.equal(heightAfterClick(240, base, 240), STRIP_MIN_PX);
   });
   it('names the reset and the tip', () => {
     assert.equal(scenesHigh(72), 'Scenes 72 pixels high');
-    assert.equal(HEIGHT_HANDLE_TIP, 'Drag to resize, or double-click to reset');
+    assert.equal(HEIGHT_HANDLE_TIP, 'Drag or click to resize');
   });
 });
 
@@ -87,7 +90,7 @@ describe('scene card names', () => {
     assert.equal(makingSceneIndex(['final', 'todo'], false), -1);
   });
   it('says the card for screen readers', () => {
-    assert.equal(lengthSuffix(4), ' · 4 s');
+    assert.equal(lengthSuffix(4), '\u00a0· 4s');
     assert.equal(sceneCardLabel({ label: 'Intro', index: 0, count: 3, seconds: 4, byHand: true }), 'Intro, scene 1 of 3, 4 seconds, length set by hand. Scene options');
     assert.equal(sceneCardLabel({ label: ' ', index: 1, count: 3, seconds: 1, byHand: false }), 'Scene 2 of 3, 1 second. Scene options');
     assert.equal(sceneStatusText('todo', true, 'Agent'), 'Agent is making this scene');
@@ -169,6 +172,9 @@ describe('full screen tab', () => {
   it('describes the single keys', () => {
     assert.equal(letterKeysDescription(true), 'F for full screen, C for comments');
     assert.equal(letterKeysDescription(false), 'F for full screen');
+    assert.equal(letterKeysDescription(true, false, true), 'F for full screen, C for comments, J, K, and L to play');
+    assert.equal(letterKeysDescription(false, false, true), 'F for full screen, J, K, and L to play');
+    assert.equal(letterKeysDescription(true, true, true), 'F for full screen, T for text, and more');
   });
 });
 
@@ -189,6 +195,8 @@ describe('notes', () => {
     const focus = { top: 650, bottom: 690, left: 600, right: 700 };
     assert.equal(toastFoot({ ...base, toasts, focus }), TOAST_GAP_PX);
     assert.equal(toastFoot({ ...base, hold: 60 }), 60);
+    const tall = { top: 600, bottom: 790, left: 600, right: 700 };
+    assert.equal(toastFoot({ ...base, toasts, focus: tall }), 800 - (784 - 700) - TOAST_GAP_PX, 'with the gap covered too, the top of the room');
   });
 });
 
@@ -221,5 +229,23 @@ describe('autoplay', () => {
     assert.deepEqual(moveForBuilds({ ...change, before: after, playing: true, playingOwn: true, time: 4 }), { kind: 'stop-at', stop: 6 });
     assert.equal(reachedStop(6, 5.95), true);
     assert.equal(reachedStop(null, 100), false);
+  });
+});
+
+describe('timeline hover preview', () => {
+  const span = (index: number, label: string, start: number, dur: number) => ({ index, key: `s${index}`, label, start, dur, left: start * 10, width: dur * 10 });
+  const spans = [span(0, 'Opening', 0, 16.2), span(1, '', 16.2, 5)];
+  it('names the scene under the moment, not the one the card starts at', () => {
+    assert.equal(hoverPlace(spans, [], 12), 'Opening');
+    assert.equal(hoverPlace(spans, [], 18), sceneName('', 1));
+  });
+  it('falls back to the chapter, and to nothing', () => {
+    assert.equal(hoverPlace([], [{ t: 0, label: 'Intro' }, { t: 10, label: 'Middle' }], 12), 'Middle');
+    assert.equal(hoverPlace([], [{ t: 5, label: 'Later' }], 2), null);
+    assert.equal(hoverPlace([], [], 2), null);
+  });
+  it('asks for the still at the nearest quarter second', () => {
+    assert.equal(hoverStillTime(16.2), 16.25);
+    assert.equal(hoverStillTime(0.1), 0);
   });
 });

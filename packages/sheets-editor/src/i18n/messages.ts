@@ -71,6 +71,8 @@ export interface MessageCache {
 interface IntlFallbackLocale {
   locale: string;
   plural?: string;
+  /** Use the fallback even where the browser knows the language. */
+  always?: boolean;
 }
 export function compileMessage(message: string, cache: MessageCache): IntlMessageformat.IntlMessageFormat {
   let cached = cache.read.get(message);
@@ -113,7 +115,7 @@ export function fallbackIntlLocale(kind: IntlFormatterKind, tag: string): string
   if (fallback === undefined) return tag;
   let Formatter: { supportedLocalesOf(locales: string[]): string[] } | undefined = Intl[kind];
   try {
-    if (Formatter === undefined || Formatter.supportedLocalesOf([tag]).length > 0) return tag;
+    if (Formatter === undefined || (Formatter.supportedLocalesOf([tag]).length > 0 && !fallback.always)) return tag;
   } catch {
     return tag;
   }
@@ -193,7 +195,8 @@ export const isTranslationRecord = (value: unknown): value is Record<string, unk
 export const joinMessageParts = (parts: readonly MessagePart[]): string =>
   parts.map((part) => (typeof part === 'string' ? part : part.setApart)).join('');
 export const INTL_FALLBACK_LOCALES: Record<string, IntlFallbackLocale> = {
-  bho: { locale: 'hi' },
+  be: { locale: 'en-GB' },
+  bho: { locale: 'hi', always: true },
   ha: { locale: 'en-NG' },
   ig: { locale: 'en-NG' },
   ny: { locale: 'en-MW' },
@@ -206,6 +209,8 @@ export const INTL_FALLBACK_LOCALES: Record<string, IntlFallbackLocale> = {
 };
 export const SHEET_LANGUAGE_TAG = /^[a-zA-Z]{2,3}(-[a-zA-Z0-9]{2,8}){0,3}$/;
 export const MESSAGE_LOCALE = 'en-US';
+
+export const activeSheetLocaleNow = (): SheetLocale | null => activeSheetLocale;
 export const createMessageCache = (localeFor: (kind: IntlFormatterKind) => string): MessageCache => ({
   locale: localeFor('DateTimeFormat'),
   formatters: makeSheetIntlFormatters(localeFor),

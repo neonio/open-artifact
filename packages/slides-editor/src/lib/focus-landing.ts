@@ -240,3 +240,18 @@ export function landAfterDismissPress(event: MouseEvent, within: HTMLElement): v
   const pressed = pressedControl(event, within);
   if (pressed) landAfterDismiss(pressed, event.detail === 0);
 }
+
+/** A keyboard destination when a transient control goes away. */
+export function stageDestination(): HTMLElement | undefined {
+  const stage = document.querySelector<HTMLElement>('[data-open-artifacts-stage]');
+  if (!stage) return;
+  if (!stage.hasAttribute('tabindex')) {
+    stage.setAttribute('tabindex', '-1');
+    stage.addEventListener('blur', () => stage.removeAttribute('tabindex'), { once: true });
+  }
+  return stage;
+}
+
+export function focusStage(): void {
+  stageDestination()?.focus({ preventScroll: true });
+}

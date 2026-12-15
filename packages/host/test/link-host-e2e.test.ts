@@ -17,11 +17,11 @@ import { createServer, request, type IncomingMessage, type Server } from 'node:h
 import type { AddressInfo, Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { after, before, describe, it } from 'node:test';
 import { LINK_API_PREFIX, type LinkArtifact, type LinkArtifactsResult, type LinkDeviceStart, type LinkFilesResult, type LinkHello, type LinkManifest, type LinkToken } from '@openartifactsai/protocol';
-import { archiveEntries, writeZip } from '@openartifactsai/type-server';
+import { archiveEntries, writeZip, TYPES, TITLE_FROM, contentDirOf, readArtifactTitle, type TypeName } from '@openartifactsai/type-server';
 import { APP_MAX_BODY_BYTES, appRouter, createAppHandler, type AppCtx } from '../src/core/app/index.ts';
 import type { Catalog } from '../src/core/catalog/catalog.ts';
 import { parseConfig } from '../src/core/config.ts';
@@ -342,5 +342,81 @@ describe('Link on a Node host, end to end', () => {
     await assert.rejects(readFile(join(rooms.rootOf(id), 'stale.txt')));
     const relisted = (await (await fetch(link('artifacts'), { headers: bearer(access) })).json()) as { artifacts: LinkArtifact[] };
     assert.ok(relisted.artifacts.some((artifact) => artifact.id === id));
+  });
+
+  const libraryRename = (id: string, title: string): Promise<Response> =>
+    fetch(`${app}/api/open-artifacts.artifacts.update`, {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie, origin: app }, body: JSON.stringify({ id, title }),
+    });
+
+  const make = async (type: TypeName | 'page', locked = false): Promise<string> => {
+    const { id } = await catalog.createArtifact({ type, title: 'Original', ownerUser: ada.id });
+    const root = rooms.rootOf(id);
+    const content = type === 'page' ? root : join(root, contentDirOf(type));
+    await mkdir(content, { recursive: true });
+    const files = type === 'page' ? { 'index.html': '<title>Original</title>' } : TYPES[type].scaffold('Original', content);
+    if (locked) files['doc.json'] = JSON.stringify({ ...JSON.parse(files['doc.json']!), locked: { by: { id: ada.id, name: ada.name }, at: new Date().toISOString() } });
+    for (const [name, value] of Object.entries(files)) {
+      await mkdir(dirname(join(content, name)), { recursive: true });
+      await writeFile(join(content, name), value);
+    }
+    await writeFile(join(root, '.artifact.json'), JSON.stringify({ type, id, title: 'Original' }));
+    return id;
+  };
+
+  it('a Library rename reaches each built-in store and survives an edit or a delayed report', async () => {
+    for (const type of Object.keys(TITLE_FROM) as TypeName[]) {
+      const id = await make(type);
+      const answer = await libraryRename(id, 'Meeting');
+      assert.equal(answer.status, 200, type + ': ' + await answer.text());
+      assert.equal(await readArtifactTitle(rooms.rootOf(id), type), 'Meeting', type);
+      await rooms.typeApi.touch(id, { author: 'owner', paths: ['notes.txt'] });
+      await rooms.typeApi.touch(id, { author: 'owner', paths: [TITLE_FROM[type].split('#')[0]!], title: 'Original' });
+      assert.equal((await catalog.getArtifact(id))?.title, 'Meeting', type);
+    }
+  });
+
+  it('a locked doc refuses both a Library and a Link rename, including a retry', async () => {
+    const id = await make('docs', true);
+    const { accessToken } = await catalog.issueAgentToken({ userId: ada.id, label: 'Home', scopes: ['link'], accessTtlMs: 60000 });
+    const original = await readFile(join(rooms.rootOf(id), 'doc/doc.json'), 'utf8');
+    assert.equal((await libraryRename(id, 'Another')).status, 423);
+    assert.equal((await post('rename', accessToken, { id, title: 'Another' })).status, 423);
+    assert.equal((await catalog.getArtifact(id))?.title, 'Original');
+    assert.equal(await readFile(join(rooms.rootOf(id), 'doc/doc.json'), 'utf8'), original);
+  });
+
+  it('a Link rename updates a cold artifact and rejects a stale request', async () => {
+    const id = await make('whiteboard');
+    const { accessToken } = await catalog.issueAgentToken({ userId: ada.id, label: 'Home', scopes: ['link'], accessTtlMs: 60000 });
+    const rename = (title: string) => post('rename', accessToken, { id, title, expectedTitle: 'Original' });
+    const long = 'a'.repeat(199) + '\u{1f600}';
+    assert.equal((await libraryRename(id, long)).status, 400);
+    assert.equal((await rename(long)).status, 400);
+    const answer = await rename('Meeting');
+    assert.deepEqual(await answer.json(), { title: 'Meeting' });
+    assert.equal((await rename('Stale')).status, 409);
+    assert.equal((await catalog.getArtifact(id))?.title, 'Meeting');
+    assert.equal(await readArtifactTitle(rooms.rootOf(id), 'whiteboard'), 'Meeting');
+  });
+
+  it('a Page keeps its Library name through a body edit, until the page title itself changes', async () => {
+    const id = await make('page');
+    const { accessToken } = await catalog.issueAgentToken({ userId: ada.id, label: 'Home', scopes: ['link'], accessTtlMs: 60000 });
+    const push = (path: string, text: string) => post('files', accessToken, { id, writes: [{ path, content: Buffer.from(text).toString('base64') }] });
+    assert.equal((await libraryRename(id, 'Meeting')).status, 200);
+    assert.equal(await readFile(join(rooms.rootOf(id), 'index.html'), 'utf8'), '<title>Original</title>');
+    await rooms.typeApi.touch(id, { author: 'owner', paths: ['index.html'], title: 'Original' });
+    assert.equal((await catalog.getArtifact(id))?.title, 'Meeting');
+    assert.equal((await push('notes.txt', 'Note')).status, 200);
+    assert.equal((await catalog.getArtifact(id))?.title, 'Meeting');
+    assert.equal((await push('index.html', '<title>Original</title><p>Revised.</p>')).status, 200);
+    assert.equal((await catalog.getArtifact(id))?.title, 'Meeting');
+    assert.equal((await push('index.html', '<title>Next</title><p>Revised.</p>')).status, 200);
+    assert.equal((await catalog.getArtifact(id))?.title, 'Next');
+    // An editor proposing a title is distinct from automatic HTML title discovery.
+    await rooms.typeApi.touch(id, { author: 'owner', paths: [], title: 'Proposed' });
+    await rooms.typeApi.touch(id, { author: '', paths: [], title: 'Next' });
+    assert.equal((await catalog.getArtifact(id))?.title, 'Proposed');
   });
 });

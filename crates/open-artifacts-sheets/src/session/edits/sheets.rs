@@ -52,8 +52,14 @@ pub fn make(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, 
         Edit::RenameSheet { sheet_id, name } => rename_sheet(workbook, sheet_id, name, context),
         Edit::MoveSheet { sheet_id, after_sheet } => move_sheet(workbook, sheet_id, after_sheet, context),
         Edit::DeleteSheet { sheet_id } => {
-            workbook.sheet_index(&sheet_id).ok_or(Refused::Because("unknownSheet"))?;
-            let ops = vec![Op::DeleteSheet { sheet_id: sheet_id.clone() }];
+            let sheet = &workbook.sheets[workbook.sheet_index(&sheet_id).ok_or(Refused::Because("unknownSheet"))?];
+            // A sheet is removed for good (format 59, under the name it has), its undo making it again; a connected
+            // sheet, which only its table's operations can make, a protected one, or one with deleted lines whose
+            // contents were not loaded, is kept deleted, as before.
+            let not_loaded = context.sheets_with_lines_not_loaded.is_some_and(|s| s.contains(&sheet_id));
+            let removes = sheet.connected.table.is_none() && sheet.protections.is_empty() && !not_loaded;
+            let removed_as = removes.then(|| sheet.name.clone());
+            let ops = vec![Op::DeleteSheet { sheet_id: sheet_id.clone(), removed_as }];
             // No other sheet left with a row and a column: none left to show. No other sheet not hidden: none shown.
             // A protection of the sheet refuses before either. A connected sheet's rows are those it shows, its heading
             // and its records.

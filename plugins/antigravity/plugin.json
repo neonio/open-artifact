@@ -1,12 +1,12 @@
 {
   "name": "open-artifacts",
   "displayName": "Open Artifacts",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages you view, edit, comment on and export in one local page; comments come back to the agent.",
   "logo": "assets/icon.png",
   "author": {
-    "name": "Jim Liu 宝玉",
-    "url": "https://github.com/JimLiu"
+    "name": "openartifactsai",
+    "url": "https://github.com/openartifactsai"
   },
   "homepage": "https://github.com/openartifactsai/open-artifacts",
   "repository": "https://github.com/openartifactsai/open-artifacts-agy",

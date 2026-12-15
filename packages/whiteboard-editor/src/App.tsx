@@ -4,41 +4,59 @@
  *
  * ```
  * .wb-root
+ *   BoardStop                        the board's entry stop in the tab order
  *   BoardContextMenu                 right-click / long-press menus
  *     BoardSurface
  *       camera layer (board units)   ElementsLayer, UploadPlaceholders, CollabBoardLayer, NextItemOffer
  *       overlay (screen units)       SelectionOverlay, CollabOverlay
  *   TimerEndGlow, BoardPill, BoardFoot, SelectionBar, LinkCard, CollabChrome,
- *   FollowAgentBanner, FindBar, GestureNotice,
+ *   FollowAgentBanner, AimBar, AreaChoiceBar, SizeFields, FindBar, GestureNotice,
  *   VideoShrinkNotice                the toast while videos over the limit are shrunk
+ *   BoardNotices                     places the notices and toasts in the end corner
  *   VersionHistory                   the history panel and a past version's preview
  * .wb-veil                           over the board until its first view settles
  * ```
  */
 
+import { uiText } from './i18n/locale.ts';
 import { useEffect, useState } from 'react';
+import { ExportDeliveryDialog, ExportNotesDialog } from '@openartifactsai/editor-kit/react';
 import { VideoShrinkNotice } from '@openartifactsai/editor-kit/video-shrink/notice';
 import { EmptyState } from '@openartifactsai/ui';
 import { LoaderCircle, TriangleAlert } from 'lucide-react';
 import { BoardSurface } from './canvas/BoardSurface.tsx';
+import { BoardStop } from './canvas/BoardStop.tsx';
 import { CollabBoardLayer, CollabChrome, CollabOverlay, UploadPlaceholders } from './collab/index.ts';
+import { WetInk } from './elements/WetInk.tsx';
 import { JumpFlash } from './ui/JumpChrome.tsx';
 import { ZoomSheet } from './canvas/ZoomSheet.tsx';
 import { ElementsLayer } from './elements/ElementsLayer.tsx';
 import { FindBar } from './find/FindBar.tsx';
 import { NextItemOffer } from './selection/NextItemOffer.tsx';
 import { SelectionOverlay } from './selection/SelectionOverlay.tsx';
+import { focusBoardHome } from './elements/embed-control.ts';
+import { sayExportSaved } from './services/export.ts';
 import { useBoardRecovery, showBoardMedia } from './services/load-recovery.ts';
+import { maybeSession } from './services/session.ts';
 import { startBoard } from './services/boot.ts';
 import { waitForViewportReady } from './services/reveal.ts';
 import { setBoardRevealed, useBoard } from './state/board.ts';
 import { BoardPill } from './ui/BoardPill.tsx';
+import { PagesBar } from './ui/PagesBar.tsx';
+import { PageLinkTools } from './ui/PageMentions.tsx';
 import { FollowAgentBanner } from './ui/FollowAgentBanner.tsx';
+import { TurnDone } from './ui/TurnLayer.tsx';
+import { AimBar } from './ui/AimBar.tsx';
+import { AreaChoiceBar } from './ui/AreaChoiceBar.tsx';
+import { SizeFields } from './ui/SizeFields.tsx';
 import { GestureNotice } from './ui/GestureNotice.tsx';
+import { BoardNotices } from './ui/BoardNotices.tsx';
+import { ReplaceHint } from './ui/ReplaceHint.tsx';
 import { BoardContextMenu } from './ui/ContextMenu.tsx';
 import { LinkCard } from './ui/LinkCard.tsx';
 import { SelectionBar } from './ui/SelectionBar.tsx';
 import { TimerEndGlow } from './ui/Timer.tsx';
+import { ShortcutSheet } from './ui/ShortcutSheet.tsx';
 import { BoardFoot } from './ui/Toolbar.tsx';
 import { VersionHistory } from './ui/VersionHistory.tsx';
 import './tools/index.ts';
@@ -78,12 +96,22 @@ function releaseBoard(): void {
   }, 0);
 }
 
+/** A board still opening after this long says so (screen readers hear it too). */
+const SLOW_LOAD_MS = 20_000;
+
 /** The editor root. */
 export function App() {
   const paused = useBoardRecovery((state) => state.paused);
   const loaded = useBoard((state) => state.status !== 'loading');
   const revealed = useBoard((state) => state.revealed);
   const [phase, setPhase] = useState<Phase>({ kind: 'starting' });
+  const [slow, setSlow] = useState(false);
+
+  useEffect(() => {
+    if (revealed) return;
+    const timer = setTimeout(() => setSlow(true), SLOW_LOAD_MS);
+    return () => clearTimeout(timer);
+  }, [revealed]);
 
   useEffect(() => {
     let cancelled = false;
@@ -112,7 +140,7 @@ export function App() {
 
   if (phase.kind === 'failed') {
     return (
-      <EmptyState icon={<TriangleAlert className="size-6" />} title="This board could not open">
+      <EmptyState icon={<TriangleAlert className="size-6" />} title={uiText("This board could not open")}>
         {phase.message}
       </EmptyState>
     );
@@ -121,12 +149,16 @@ export function App() {
   const ready = phase.kind === 'ready';
   return (
     <div className="wb-root">
+      <BoardNotices />
       <div inert={!revealed} className="contents">
+        {/* Beside the surface, not in it: focus handed back to the surface must not land on the stop. */}
+        <BoardStop />
         <BoardContextMenu>
           <BoardSurface
             overlay={ready ? <><SelectionOverlay /><CollabOverlay /><JumpFlash /><ZoomSheet /></> : null}
             elements={<ElementsLayer />}
           >
+            {ready && <WetInk />}
             {ready && <UploadPlaceholders />}
             {ready && <CollabBoardLayer />}
             {ready && <NextItemOffer />}
@@ -135,27 +167,40 @@ export function App() {
         {ready && (
           <>
             {paused && <div role="status" className="wb-recovery">
-              Pictures and embeds are paused because the last load was interrupted.
-              <button type="button" onClick={() => void showBoardMedia()}>Show pictures and embeds</button>
+              {maybeSession()?.canEdit
+                ? uiText("This board didn\u2019t finish loading last time, so images and web embeds are off for now. They\u2019re still saved. If you know which one caused it, delete it first.")
+                : uiText("This board didn\u2019t finish loading last time, so images and web embeds are off for now. They\u2019re still saved.")}
+              <button type="button" onClick={() => void showBoardMedia()}>{uiText("Show pictures and embeds")}</button>
             </div>}
             <TimerEndGlow />
+            <PagesBar />
+            <PageLinkTools />
             <BoardPill />
             <BoardFoot />
             <SelectionBar />
             <LinkCard />
             <CollabChrome />
+            <TurnDone />
             <FollowAgentBanner />
+            <AimBar />
+            <AreaChoiceBar />
+            <SizeFields />
             <FindBar />
             <GestureNotice />
+            <ReplaceHint />
             <VideoShrinkNotice />
             <VersionHistory />
+            <ShortcutSheet />
+            <ExportDeliveryDialog downloads={maybeSession()?.downloads ?? null} onSaved={sayExportSaved} />
+            <ExportNotesDialog home={focusBoardHome} />
           </>
         )}
       </div>
       {!revealed && (
         <div className="wb-veil" data-wb-veil="" role="status">
           <LoaderCircle aria-hidden="true" className="size-4 animate-spin motion-reduce:animate-none" />
-          <span>Opening the board…</span>
+          <span>{uiText("Opening the board\u2026")}</span>
+          {slow ? <span className="sr-only">{uiText("Still loading.")}</span> : null}
         </div>
       )}
     </div>

@@ -15,3 +15,70 @@
 @source "./";
 /* The comment components draw in a shadow root with their own stylesheet (collab/cds/comments.css). */
 @source not "./collab/cds";
+
+/*
+ * Floating notices (NoticeCorner.tsx): `notice-corner.ts` writes where each
+ * goes; one not placed yet, or left out for want of room, is not shown. While
+ * the corner is on, the toasts go under the notices, as wide.
+ */
+@property --notice-safe-top {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --notice-safe-left {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --notice-safe-right {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+@property --notice-safe-bottom {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0px;
+}
+:root[data-notices-in-corner] {
+  --notice-safe-top: env(safe-area-inset-top, 0px);
+  --notice-safe-left: env(safe-area-inset-left, 0px);
+  --notice-safe-right: env(safe-area-inset-right, 0px);
+  --notice-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+[data-notice] {
+  position: fixed;
+  top: 0;
+  right: 0;
+  z-index: 40;
+  width: var(--notice-width);
+  translate: var(--notice-x, 0px) var(--notice-y, 0px);
+  pointer-events: auto;
+}
+[data-notice]:not([style*="--notice-y"]),
+[data-notice][data-no-room] {
+  opacity: 0;
+  pointer-events: none;
+}
+[data-notice][data-brief] {
+  pointer-events: none;
+}
+@media print {
+  [data-notice] {
+    display: none;
+  }
+}
+:root[data-notices-in-corner] [data-toast-viewport] {
+  top: var(--notice-y, 1rem);
+  bottom: auto;
+  inset-inline: auto var(--notice-end, 1rem);
+  width: var(--notice-width, 360px);
+  gap: 12px;
+}
+:root[data-notices-in-corner] [data-toast-viewport] > [data-toast] {
+  width: auto;
+}
+:root[data-notices-in-corner] [data-toast-viewport] > [data-toast][data-starting-style] {
+  translate: 0 -100%;
+}

@@ -1,16 +1,17 @@
 /**
  * Collaboration drawings in board units, inside the camera layer: the
  * agent's claim frames, other people's selections, the pen strokes and
- * arrows they are drawing (`PeerSketches`), outlines previewing an idea's
- * option, the area being picked to ask about, areas of comments, the
- * marks of requests in flight and the area the Ask panel is about.
+ * arrows they are drawing (`PeerSketches`), the area being picked to ask
+ * about, areas of comments, the marks of requests in flight and the area
+ * the Ask panel is about.
  *
  * One SVG that never takes pointer events; strokes keep their screen width
  * at any zoom (`vector-effect: non-scaling-stroke`).
  */
 
-import { useMemo } from 'react';
+import { TABLE_RADIUS } from '../export/look.ts';
 import { CLAIM_FADE_MS, elementBounds, elementLayoutBox, shownTurn, unionBounds, type BoardElement, type Box, type ElementMeasures } from '@openartifactsai/whiteboard-core';
+import { useTurn } from '../services/agent-turn.ts';
 import { useAsk } from '../state/ask.ts';
 import { useBoard } from '../state/board.ts';
 import { useMeasures } from '../state/measures.ts';
@@ -20,10 +21,9 @@ import { isAskPending } from './ask-status.ts';
 import { useAsks } from './asks.ts';
 import { anchorPlace, isCommentDraft, useCommentDrag, useComments } from './comments.ts';
 import { useClaimViews, useFading, useMyColor } from './hooks.ts';
-import { previewIdeaVersion } from './idea-edits.ts';
-import { useIdea } from './ideas.ts';
-import { useCollabPeers } from './peers.ts';
+import { peersOnPage, useCollabPeers } from './peers.ts';
 import { PeerSketches } from './PeerSketches.tsx';
+import { TurnMarks } from '../ui/TurnLayer.tsx';
 
 /** Most elements of one peer's selection drawn. */
 const MAX_PEER_RINGS = 60;
@@ -60,13 +60,19 @@ function boundsOf(ids: readonly string[], byId: ReadonlyMap<string, BoardElement
   return boxes;
 }
 
-/** Claim frames, fading out when the agent lets go. */
+/**
+ * Claim frames, fading out when the agent lets go. The frames of claims asked
+ * from this page stand still while the agent waits on the person, and fade as
+ * soon as its turn ends.
+ */
 function ClaimFrames() {
   const claims = useFading(useClaimViews(), CLAIM_FADE_MS);
+  const waits = useTurn((state) => state.turn.phase === 'waits');
+  const over = useTurn((state) => state.turn.justEnded);
   return (
     <>
       {claims.map((claim) => (
-        <g key={claim.key} className="wb-claim" data-leaving={claim.leaving ? '' : undefined}>
+        <g key={claim.key} className="wb-claim" data-leaving={claim.leaving || (claim.mine && over) ? '' : undefined} data-still={claim.mine && waits ? '' : undefined}>
           <Rect box={claim.frame} className="wb-claim-fill" color={claim.color} radius={12} />
           <Rect box={claim.frame} className="wb-claim-edge" color={claim.color} radius={12} />
         </g>
@@ -76,53 +82,27 @@ function ClaimFrames() {
 }
 
 /** A ring around each element of a peer's selection, turned the way the element is drawn. */
-function peerRings(ids: readonly string[], byId: ReadonlyMap<string, BoardElement>, measures: ElementMeasures): { id: string; box: Box; turn: number }[] {
+function peerRings(ids: readonly string[], byId: ReadonlyMap<string, BoardElement>, measures: ElementMeasures): { id: string; box: Box; turn: number; radius: number | undefined }[] {
   return ids.slice(0, MAX_PEER_RINGS).flatMap((id) => {
     const element = byId.get(id);
     const box = element === undefined ? undefined : elementLayoutBox(element, measures);
-    return box === undefined ? [] : [{ id, box, turn: shownTurn(element) }];
+    return box === undefined ? [] : [{ id, box, turn: shownTurn(element), radius: element?.type === 'table' ? TABLE_RADIUS + RING_GAP : undefined }];
   });
 }
 
 /** Other people's selections, in their colors (following what they drag, see `state/shown.ts`). */
 function PeerSelections() {
   const peers = useCollabPeers((state) => state.peers);
+  const page = useBoard((state) => state.page);
   const byId = useShownById();
   const measures = useMeasures((state) => state.measures);
   return (
     <>
-      {[...peers.values()].map((peer) =>
+      {peersOnPage(peers, page).map((peer) =>
         peerRings(peer.selection, byId, measures).map((ring) => (
-          <Rect key={`${peer.id}:${ring.id}`} box={ring.box} turn={ring.turn} className="wb-peer-ring" color={peer.color} pad={RING_GAP} radius={6} />
+          <Rect key={`${peer.id}:${ring.id}`} box={ring.box} turn={ring.turn} className="wb-peer-ring" color={peer.color} pad={RING_GAP} radius={ring.radius ?? 6} />
         )),
       )}
-    </>
-  );
-}
-
-/** Outlines of what the hovered idea option would add, change or remove. */
-function IdeaPreview() {
-  const idea = useIdea((state) => state.idea);
-  const hover = useIdea((state) => state.hover);
-  const applied = useIdea((state) => state.applied);
-  const elements = useBoard((state) => state.board.content.elements);
-  const measures = useMeasures((state) => state.measures);
-  const preview = useMemo(() => {
-    const version = hover === null ? undefined : idea?.options[hover]?.version;
-    if (!idea || !version || (hover !== null && applied.has(hover))) return undefined;
-    return previewIdeaVersion(elements, version, idea.read ?? []);
-  }, [idea, hover, applied, elements, measures]);
-  if (!preview) return null;
-  const draw = (list: readonly BoardElement[], kind: string) =>
-    list.flatMap((element) => {
-      const box = elementBounds(element, measures);
-      return box ? [<Rect key={`${kind}:${element.id}`} box={box} className={`wb-idea-outline wb-idea-${kind}`} pad={4} radius={6} />] : [];
-    });
-  return (
-    <>
-      {draw(preview.removed, 'removed')}
-      {draw(preview.changed, 'changed')}
-      {draw(preview.added, 'added')}
     </>
   );
 }
@@ -144,7 +124,8 @@ function AskAreas() {
   const marks: AskMark[] = [];
   const mark = (key: string, claimKey: string, color: string, rect: Box | undefined, ids: readonly string[] | undefined): void => {
     const box = rect ?? (ids && ids.length > 0 ? unionBounds(boundsOf(ids, byId, measures, MAX_MARKED_ITEMS)) : undefined);
-    if (box) marks.push({ key, claimKey, box, color });
+    const lone = rect === undefined && ids?.length === 1 ? byId.get(ids[0] ?? '') : undefined;
+    if (box) marks.push({ key, claimKey, box, color, ...(lone?.type === 'table' ? { radius: TABLE_RADIUS } : {}) });
   };
   for (const ask of asks.values()) {
     if (!isAskPending(ask.status)) continue;
@@ -158,7 +139,7 @@ function AskAreas() {
   return (
     <>
       {visibleAskMarks(marks, claims).map((area) => (
-        <Rect key={area.key} box={area.box} className="wb-ask-area" color={area.color} radius={8} />
+        <Rect key={area.key} box={area.box} className="wb-ask-area" color={area.color} radius={area.radius ?? 8} />
       ))}
       {scopeArea ? <Rect box={scopeArea} className="wb-ask-area wb-ask-scope" color={myColor} radius={8} /> : null}
     </>
@@ -176,7 +157,7 @@ function CommentAreas() {
   const measures = useMeasures((state) => state.measures);
   const thread = active ? threads.find((other) => other.id === active) : undefined;
   const activeRect = thread ? anchorPlace(thread.anchor, elements, measures)?.rect : undefined;
-  const draftRect = draft && isCommentDraft(draft) && 'w' in draft.at ? draft.at : undefined;
+  const draftRect = draft && isCommentDraft(draft) && !draft.inked && 'w' in draft.at ? draft.at : undefined;
   const rect = dragging ?? draftRect ?? activeRect;
   // Nothing outlined under the pointer while a card or the composer is open (a click there only closes it).
   const outline = !dragging && draft === null && !active ? hover : null;
@@ -195,8 +176,8 @@ export function CollabBoardLayer() {
       <PeerSelections />
       <PeerSketches />
       <ClaimFrames />
+      <TurnMarks />
       <AskAreas />
-      <IdeaPreview />
       <CommentAreas />
     </svg>
   );

@@ -1,7 +1,7 @@
 import { cellIdUnderPointer } from '../selection/pointer.ts';
 import { anchorCellOf, mergedAreaOrCellOf, isSameCell, selectedArea, activeAnchorCell } from '../selection/model.ts';
 import { layoutOfView, hiddenByBorderAtFoot } from '../grid/layout.ts';
-import { boxOfCellRange, rangeSpansOnScreen, layoutForNarrowTouch, cellsAreaWidth, cellsAreaHeight, clampBetween } from '../grid/geometry.ts';
+import { boxOfCellRange, rangeSpansOnScreen, layoutForNarrowTouch, cellsAreaWidth, cellsAreaHeight, clampBetween, gridAtRowBelowSideCard } from '../grid/geometry.ts';
 import { ROW_HEADER_WIDTH } from '../grid/cell-metrics-values.ts';
 import { COLUMN_HEADER_HEIGHT, compactOneLineRowHeight } from '../grid/cell-metrics.ts';
 import { editEndsOnAnotherCell } from '../editor/commit-moves.ts';
@@ -41,7 +41,7 @@ export function checkboxUnderPointer(state: PageState, reads: ReadsWithTextMeasu
   let [x, y] = [across.start + centre.x, down.start + centre.y];
   let narrowLayout = layoutForNarrowTouch(state);
   let slop =
-    pointer.isByFinger && isWithinShownSpan(x, across, cellsAreaWidth(narrowLayout)) && isWithinShownSpan(y, down, cellsAreaHeight(narrowLayout))
+    pointer.isByFinger && isWithinShownSpan(x, across, cellsAreaWidth(gridAtRowBelowSideCard(narrowLayout, y))) && isWithinShownSpan(y, down, cellsAreaHeight(narrowLayout))
       ? CHECKBOX_FINGER_HIT_SLOP / state.zoom
       : CHECKBOX_HIT_SLOP;
   return Math.abs(pointer.x - (ROW_HEADER_WIDTH + x)) <= slop && Math.abs(pointer.y - (COLUMN_HEADER_HEIGHT + y)) <= slop ? anchor : null;

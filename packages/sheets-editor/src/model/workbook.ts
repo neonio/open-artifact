@@ -8,6 +8,7 @@ import type {
   CellTable,
   CellTableContents,
   CellTableRead,
+  Color,
   ColumnId,
   ColumnReading,
   ConditionalFormatAsIf,
@@ -37,6 +38,8 @@ import type {
   PivotWrittenValue,
   PlacementContents,
   ReadRowsInSortedOrderRequest,
+  ReadKind,
+  ReadKinds,
   Refused,
   RowHeightContents,
   RowId,
@@ -55,12 +58,12 @@ import type {
   ProtectionContents,
   SharedCellFormat,
   SharedCodeDescription,
+  SharedLimits,
   SheetId,
   SheetLayoutContents,
   ShownValue,
   SizesOfGroupsName,
   SpilledCell,
-  TableIntoSheet,
   TableInIds,
   TablesOfSheetAnswer,
   TableWithColumns,
@@ -69,35 +72,18 @@ import type {
   ValuesOfFilteredColumnAnswer,
   View,
   ViewContents,
-  WhatATableChangesAnswer,
 } from '@openartifactsai/sheets-core';
 import type { CellArea, CellPosition } from '../selection/model.ts';
 import type { CellFormatLookup, FormatAtIndexes, SharedCellFormatWithDefaults, IndexRunsOfEntry, KindedNumberFormat, KindOfPattern, NumberFormatAtIndexes, WholeCellFormat } from './cell-format.ts';
 import type { LineIndex, LineSpan, OwnRowOrder } from './line-ids.ts';
 import type { LineSizes } from './line-sizes.ts';
-import {
-  DEFAULT_CELL_FORMAT,
-  createCellFormatLookup,
-  anyEntryHasBorderLine,
-  borderEntryRuns,
-  wrapEntryRuns,
-  numberFormatEntryRuns,
-  formatEntryRuns,
-  customHexColorsOfSheet,
-  sharedFormatOfArea,
-  rowLookKey,
-  borderEdgesNear,
-  numberFormatPatternsWithin,
-  clipsWithin,
-  lookEntriesOf,
-  someEntryHasDefaultValue,
-} from './cell-format.ts';
+import { DEFAULT_CELL_FORMAT, createCellFormatLookup, anyEntryHasBorderLine, borderEntryRuns, wrapEntryRuns, numberFormatEntryRuns, formatEntryRuns, customHexColorsOfSheet, sharedFormatOfArea, rowLookKey, borderEdgesNear, numberFormatPatternsWithin, clipsWithin, lookEntriesOf, someEntryHasDefaultValue, fillColorCoverage } from './cell-format.ts';
+import { tableReadAtCell } from '../tables/filtered-rows.ts';
 import { usersOfCell, listLinesOfCell, cellValueOf } from './cell-values.ts';
-import { reuseLineIndex, createCachedLineIndex, createLineIndex, coveringRowSpanIn } from './line-ids.ts';
+import { reuseLineIndex, createCachedLineIndex, createLineIndex, coveringRowSpanIn, lowerBoundIndex } from './line-ids.ts';
 import { createLineSizes } from './line-sizes.ts';
 import { spanOfIndexes } from './a1-references.ts';
-import { tableReadIn, cellTableIn, rowEndsAsSeen } from '../tables/own-row-order.ts';
-import type { RowEnds } from '../tables/own-row-order.ts';
+import { readsWithOwnRowOrder } from './reads-with-own-row-order.ts';
 import type { PackedRowCells } from '../engine/packed-cells.ts';
 
 /** A cell by its sheet, row and column ids. */
@@ -288,17 +274,11 @@ export interface LimitsOfConditionalFormats {
   longestTextOfAConditionInCharacters: number;
   largestCountInACondition: number;
 }
-export interface LimitsOfPlacements {
-  smallestSideOfAPlacementInPixels: number;
-  largestSideOfAPlacementInPixels: number;
-}
 export interface LimitsOfNamedViews {
   mostNamedViewsInASheet: number;
   longestNameOfANamedViewInCharacters: number;
 }
 export type LimitsOfNamedRanges = Pick<LimitsOfItsOwn, 'mostNamedRanges' | 'longestNameOfANamedRangeInCharacters'>;
-export type LimitsOfProtections = Pick<LimitsOfItsOwn, 'mostProtections' | 'mostOpenRangesInAProtection' | 'mostEditorsOfAProtection'>;
-export type LimitsOfDefaultValues = Pick<LimitsOfItsOwn, 'mostCellsWithADefaultValue' | 'longestDefaultValueInCharacters'>;
 /** The workbook as the page has read it. */
 export interface WorkbookRead {
   sheets: SheetRead[];
@@ -310,20 +290,8 @@ export interface WorkbookRead {
   signsOfNumbers: SignsOfNumbers;
   patternOfATimeOfDay: string;
   defaultColumnWidthInPixels: number;
-  mostBytesOfATableToImport: number;
-  mostOptionsInADropdown: number;
-  longestSheetNameInCharacters: number;
-  mostCells: number;
-  limitsOfNamedViews: LimitsOfNamedViews;
-  limitsOfNamedRanges: LimitsOfNamedRanges;
+  limits: WorkbookLimits;
   namedRanges: NamedRangeRead[];
-  limitsOfProtections: LimitsOfProtections;
-  limitsOfDefaultValues: LimitsOfDefaultValues;
-  deepestGroup: number;
-  mostCheckboxesOfOneInsert: number;
-  mostEditsInAStep: number;
-  limitsOfConditionalFormats: LimitsOfConditionalFormats;
-  limitsOfPlacements: LimitsOfPlacements;
   kindOfPattern: KindOfPattern;
 }
 /** A sheet's changes as read from the engine. */
@@ -367,6 +335,35 @@ export interface CauseOfErrorRead {
 }
 export type CellTablesRead = CellTableRead[] | 'tookTooLong' | null;
 export type RowsToSort = Omit<ReadRowsInSortedOrderRequest, 'kind'>;
+/** The most a workbook may hold of each thing, as the engine and the page describe it. */
+export interface WorkbookLimits extends LimitsOfPlacements {
+  deepestGroup: number;
+  largestCountInACondition: number;
+  longestDefaultValueInCharacters: number;
+  longestNameOfANamedRangeInCharacters: number;
+  longestNameOfANamedViewInCharacters: number;
+  longestSheetNameInCharacters: number;
+  longestTextOfAConditionInCharacters: number;
+  mostBytesOfATableToImport: number;
+  mostCells: number;
+  mostCellsWithADefaultValue: number;
+  mostCheckboxesOfOneInsert: number;
+  mostEditorsOfAProtection: number;
+  mostEditsInAStep: number;
+  mostNamedRanges: number;
+  mostNamedViewsInASheet: number;
+  mostOpenRangesInAProtection: number;
+  mostOptionsInACell: number;
+  mostOptionsInADropdown: number;
+  mostProtections: number;
+  mostRangesInAConditionalFormat: number;
+  mostTestsInAConditionalFormat: number;
+}
+export type LimitsOfPlacements = Pick<SharedLimits, 'smallestSideOfAPlacementInPixels' | 'largestSideOfAPlacementInPixels'>;
+/** The kinds of question the engine answers about a workbook's cells as it is, and the kind of answer each gets. */
+export type EngineQuestionKind = keyof typeof ENGINE_QUESTION_ANSWERS;
+export type EngineQuestion = ReadKinds[EngineQuestionKind]['request'];
+export type EngineAnswerOf<Question extends EngineQuestion> = ReadKinds[Question['kind']]['answer'] | Refused;
 /**
  * What a workbook's reads ask of the engine beyond what was read: locale facts, and answers about cells.
  * `null` where no answer can be had now.
@@ -385,33 +382,8 @@ export interface WorkbookServices {
   timeZoneNamed(name: string): string | null;
   locales(): string[] | null;
   cellsToCopy(oneCorner: CellId, otherCorner: CellId, rowsOutOfView: readonly IdRun[]): CellsToCopyAnswer | null;
-  dropdownOptionsToOffer(oneCorner: CellId, otherCorner: CellId): { label: string }[] | null;
-  cellsThatADropdownWouldClear(oneCorner: CellId, otherCorner: CellId, dropdown: DropdownToPointAt): CellsThatADropdownWouldClearAnswer | null;
-  cellsOfTheDropdownAt(cell: CellId): CellsOfDropdownAnswer | null;
-  defaultValueAndLimitsOf(cell: CellId): DefaultValueAndLimitsAnswer | null;
-  whatATableChanges(table: TableIntoSheet): WhatATableChangesAnswer | Refused | null;
-  formatsGivenAsIf(sheetId: SheetId, asIf: Iterable<ConditionalFormatAsIf>): FormatsGivenAnswer | null;
-  conditionalFormatSuggestions(oneCorner: CellId, otherCorner: CellId): ConditionalFormatSuggestionsAnswer | null;
-  /** `'nowhere'`: no table at the cell. */
-  tableAtCell(cell: CellId): TableWithColumns | 'nowhere' | null;
-  cellTableAt(cell: CellId): CellTableRead | null;
-  cellTables(sheetId: SheetId): CellTablesRead;
-  cellTableDeclaredAs(sheetId: SheetId, cellTable: CellTable): CellTableRead | 'tookTooLong' | 'nowhere' | null;
-  conditionalFormatsAsAgentIsTold(oneCorner: CellId, otherCorner: CellId): string | null;
-  conditionalFormatsInIds(sheetId: SheetId, written: unknown): RulesRead | null;
-  conditionalFormatsByAddress(sheetId: SheetId, rules: Iterable<RuleInIds>): (RuleByAddress | null)[] | null;
-  proposedFormulaValue(cell: CellId, text: string): { cell: CellContents | null } | null;
-  filteredRows(table: TableInIds, filter: Filter): FilteredRowsAnswer | Refused | null;
-  valuesOfFilteredColumn(table: TableInIds, filter: Filter | null, columnId: ColumnId): ValuesOfFilteredColumnAnswer | Refused | null;
-  rowsInSortedOrder(toSort: RowsToSort): RowsInSortedOrderAnswer | Refused | null;
-  tablesOfSheet(sheetId: SheetId): TablesOfSheetAnswer | Refused | null;
-  pivotTableAt(cell: CellId): PivotTableAtAnswer | Refused | null;
-  valuesToFilterPivotTableBy(
-    source: PivotTableSource,
-    columnId: ColumnId,
-    keeps: PivotKeeps,
-    listed: Iterable<PivotWrittenValue | null>,
-  ): ValuesOfFilteredColumnAnswer | Refused | null;
+  /** One question to the engine (`{kind: 'readTableAtCell', …}` and the like); `null` where no answer can be had now. */
+  ask<Question extends EngineQuestion>(question: Question): EngineAnswerOf<Question> | null;
   causeOfError(cell: CellId, cellNow: string): CauseOfErrorRead | null;
 }
 /** The locale readers of the services, bound to the workbook's locale. */
@@ -439,20 +411,8 @@ export interface WorkbookReads extends WorkbookServices, LocaleHelpers {
   cellsHeldByRow(sheetId: SheetId): RowsOfCells;
   cellsWithSpillIn(sheetId: SheetId): CellContents[];
   isSheetAsNew(sheetId: SheetId): boolean;
-  mostBytesOfATableToImport(): number;
-  mostOptionsInADropdown(): number;
-  longestSheetNameInCharacters(): number;
-  mostFilledCells(): number;
-  limitsOfNamedViews(): LimitsOfNamedViews;
-  limitsOfNamedRanges(): LimitsOfNamedRanges;
+  limits: WorkbookLimits;
   namedRanges(): NamedRangeRead[];
-  limitsOfProtections(): LimitsOfProtections;
-  limitsOfDefaultValues(): LimitsOfDefaultValues;
-  deepestGroup(): number;
-  mostCheckboxesOfOneInsert(): number;
-  mostEditsInAStep(): number;
-  limitsOfConditionalFormats(): LimitsOfConditionalFormats;
-  limitsOfPlacements(): LimitsOfPlacements;
   positionOfCell(cell: CellId): CellPosition | null;
   rowIndexOf(sheetId: SheetId, rowId: RowId): number | null;
   columnIndexOf(sheetId: SheetId, columnId: ColumnId): number | null;
@@ -481,6 +441,9 @@ export interface WorkbookReads extends WorkbookServices, LocaleHelpers {
   /** Whether a cell of the area clips its text. */
   isTextClippedIn(sheetId: SheetId, area: CellArea): boolean;
   numberFormatPatternsIn(sheetId: SheetId, area: CellArea): string[];
+  numberFormatsOf(sheetId: SheetId): NumberFormatAtIndexes[];
+  /** The fill colors the cells of an area show. */
+  fillsIn(sheetId: SheetId, area: CellArea): Color[];
   hexColorsOf(sheetId: SheetId): string[];
   dropdownOf(cell: CellId): DropdownContents | null;
   spillOver(cell: CellId): SpillOver | null;
@@ -620,8 +583,8 @@ export function rowSizingRuns(rows: LineIndex, rowHeights: readonly RowHeightCon
   });
   return sizing;
 }
-export function tableAtCellIfAny(services: Pick<WorkbookServices, 'tableAtCell'>, cell: CellId): TableWithColumns | null {
-  let read = services.tableAtCell(cell);
+export function tableAtCellIfAny(services: Pick<WorkbookServices, 'ask'>, cell: CellId): TableWithColumns | null {
+  let read = tableReadAtCell(services,cell);
   return read === 'nowhere' ? null : read;
 }
 /** A sheet's row map once the rows listed are read again: an entry for each row of the cells read. */
@@ -820,28 +783,42 @@ export function readSheetLayout(
 export function columnIndexesOnShow(sheet: SheetRead, rowIndex: number): number[] {
   let rowId = sheet.rows.idAt(rowIndex);
   if (rowId === null) return [];
-  let cells = sheet.cellsByRow.get(rowId);
-  let spilledCells = sheet.spilledCellsByRow.get(rowId);
-  if (cells === undefined && spilledCells === undefined) return [];
+  let cells = sheet.cellsByRow.get(rowId),
+    spilledCells = sheet.spilledCellsByRow.get(rowId);
+  if (cells === void 0 && spilledCells === void 0) return [];
   let cached = sheet.columnIndexesOnShowByRow.get(rowId);
-  if (cached !== undefined) return cached;
-  let columnIndexes = [...(cells?.keys() ?? []), ...(spilledCells?.keys() ?? [])]
-    .map((columnId) => sheet.columns.indexOf(columnId))
-    .filter((columnIndex) => columnIndex !== null);
-  columnIndexes.sort((columnIndex, otherColumnIndex) => columnIndex - otherColumnIndex);
-  sheet.columnIndexesOnShowByRow.set(rowId, columnIndexes);
-  return columnIndexes;
+  if (cached !== void 0) return cached;
+  let columnIndexes: number[] = [],
+    isInOrder = !0;
+  for (let cellsOfRow of [cells, spilledCells])
+    for (let columnId of cellsOfRow?.keys() ?? []) {
+      let columnIndex = sheet.columns.indexOf(columnId);
+      if (columnIndex === null) continue;
+      ((isInOrder &&= columnIndex >= (columnIndexes[columnIndexes.length - 1] ?? -1)), columnIndexes.push(columnIndex));
+    }
+  if (!isInOrder) columnIndexes.sort((columnIndex, otherColumnIndex) => columnIndex - otherColumnIndex);
+  return (sheet.columnIndexesOnShowByRow.set(rowId, columnIndexes), columnIndexes);
 }
 export function cellsInArea<Cells extends ReadonlyMap<ColumnId, unknown>>(
   sheet: SheetRead,
   cellsByRow: ReadonlyMap<RowId, Cells>,
   area: CellArea,
   /** Which columns of a row to list (every column with a cell by default). */
-  columnsOfRow: (cells: Cells) => Iterable<ColumnId> = (cells) => cells.keys(),
+  columnsOfRow: (cells: Cells) => Iterable<ColumnId> = keysOfRow,
 ): CellId[] {
   let { sheetId } = sheet.summary;
   let cellIds: CellId[] = [];
+  let onlyColumn = columnsOfRow === keysOfRow && area.columnCount === 1 ? sheet.columns.idAt(area.leftColumnIndex) : null;
   let addRow = (rowId: RowId, cellsOfRow: Cells) => {
+    if (onlyColumn !== null) {
+      if (cellsOfRow.has(onlyColumn))
+        cellIds.push({
+          sheetId,
+          rowId,
+          columnId: onlyColumn,
+        });
+      return;
+    }
     for (let columnId of columnsOfRow(cellsOfRow)) {
       let columnIndex = sheet.columns.indexOf(columnId);
       if (columnIndex !== null && isIndexWithin(columnIndex, area.leftColumnIndex, area.columnCount))
@@ -852,7 +829,7 @@ export function cellsInArea<Cells extends ReadonlyMap<ColumnId, unknown>>(
         });
     }
   };
-  if (area.rowCount < cellsByRow.size) {
+  if (area.rowCount <= cellsByRow.size) {
     for (let index = 0; index < area.rowCount; index += 1) {
       let rowId = sheet.rows.idAt(area.topRowIndex + index);
       let cellsOfRow = rowId === null ? undefined : cellsByRow.get(rowId);
@@ -869,15 +846,22 @@ export function cellsInArea<Cells extends ReadonlyMap<ColumnId, unknown>>(
 export function filledAreaWithin(sheet: SheetRead, area: CellArea): CellArea | null {
   let [top, bottom, left, right] = [1 / 0, -1 / 0, 1 / 0, -1 / 0];
   let visitRow = (rowIndex: number) => {
-    let matches = columnIndexesOnShow(sheet, rowIndex).filter((columnIndex) => isIndexWithin(columnIndex, area.leftColumnIndex, area.columnCount));
-    let [firstMatch, lastMatch] = [matches[0], matches.at(-1)];
-    if (firstMatch === undefined || lastMatch === undefined) return;
+    let matches = columnIndexesOnShow(sheet, rowIndex);
+    let firstAt = lowerBoundIndex(matches, area.leftColumnIndex);
+    let endAt = lowerBoundIndex(matches, area.leftColumnIndex + area.columnCount);
+    let [firstMatch, lastMatch] = [matches[firstAt], matches[endAt - 1]];
+    if (firstAt === endAt || firstMatch === undefined || lastMatch === undefined) return;
     [top, bottom] = [Math.min(top, rowIndex), Math.max(bottom, rowIndex)];
     [left, right] = [Math.min(left, firstMatch), Math.max(right, lastMatch)];
   };
-  if (area.rowCount < sheet.cellsByRow.size + sheet.spilledCellsByRow.size)
-    for (let index = 0; index < area.rowCount; index += 1) visitRow(area.topRowIndex + index);
-  else
+  if (area.rowCount <= 2 * (sheet.cellsByRow.size + sheet.spilledCellsByRow.size)) {
+    let endIndex = area.topRowIndex + area.rowCount;
+    let isEveryColumnFilled = () => left === area.leftColumnIndex && right === area.leftColumnIndex + area.columnCount - 1;
+    let rowIndex = area.topRowIndex;
+    for (; rowIndex < endIndex && !isEveryColumnFilled(); rowIndex += 1) visitRow(rowIndex);
+    for (let rowIndexFromEnd = endIndex - 1; rowIndexFromEnd >= rowIndex; rowIndexFromEnd -= 1)
+      if ((visitRow(rowIndexFromEnd), bottom === rowIndexFromEnd)) break;
+  } else
     for (let rowId of [...sheet.cellsByRow.keys(), ...sheet.spilledCellsByRow.keys()]) {
       let rowIndex = sheet.rows.indexOf(rowId);
       if (rowIndex !== null && isIndexWithin(rowIndex, area.topRowIndex, area.rowCount)) visitRow(rowIndex);
@@ -947,34 +931,7 @@ export function readWorkbook(
     patternOfATimeOfDay = DEFAULT_TIME_OF_DAY_PATTERN,
     views = [],
   }: WorkbookToRead & { calculationTookTooLong?: boolean },
-  {
-    defaultColumnWidthInPixels,
-    localeOfANewWorkbook,
-    limits: {
-      mostBytesOfATableToImport,
-      mostOptionsInADropdown,
-      longestSheetNameInCharacters,
-      mostCells,
-      mostNamedViewsInASheet,
-      longestNameOfANamedViewInCharacters,
-      mostNamedRanges,
-      longestNameOfANamedRangeInCharacters,
-      mostProtections,
-      mostOpenRangesInAProtection,
-      mostEditorsOfAProtection,
-      mostCellsWithADefaultValue,
-      longestDefaultValueInCharacters,
-      deepestGroup,
-      mostCheckboxesOfOneInsert,
-      mostEditsInAStep,
-      mostRangesInAConditionalFormat,
-      mostTestsInAConditionalFormat,
-      longestTextOfAConditionInCharacters,
-      largestCountInACondition,
-      smallestSideOfAPlacementInPixels,
-      largestSideOfAPlacementInPixels,
-    },
-  }: WorkbookDescription,
+  { defaultColumnWidthInPixels, localeOfANewWorkbook, limits }: WorkbookDescription,
   kindOfPattern: KindOfPattern,
   formatsGivenBySheet: readonly FormatsGivenOfSheet[] = [],
   viewInputs: readonly InputsOfViewRead[] = [],
@@ -984,13 +941,13 @@ export function readWorkbook(
   return {
     sheets: sheets.map((sheet) => ({
       ...readSheetLayout(sheet, defaultColumnWidthInPixels, kindOfPattern),
-      ...applyRowChanges(EMPTY_SHEET_CELLS, [], sheet.cells, sheet.spilledCells ?? [], false),
+      ...applyRowChanges(EMPTY_SHEET_CELLS, [], sheet.cells, sheet.spilledCells ?? [], !1),
       formatsGiven: formatsGivenBySheet.find(({ sheetId }) => sheetId === sheet.sheetId)?.formatsGiven ?? NO_FORMATS_GIVEN,
       cellsChangedFromDefaults:
         cellsChangedFromDefaultsBySheet.find(({ sheetId }) => sheetId === sheet.sheetId)?.cells ?? NO_CELLS_CHANGED_FROM_DEFAULTS,
     })),
     views: viewsWithInputs(new Map(), views, viewInputs),
-    calculationTookTooLong: calculationTookTooLong === true,
+    calculationTookTooLong: calculationTookTooLong === !0,
     timeZone: timeZone ?? null,
     locale: locale ?? localeOfANewWorkbook,
     decimalSign,
@@ -1001,41 +958,8 @@ export function readWorkbook(
     },
     patternOfATimeOfDay,
     defaultColumnWidthInPixels,
-    mostBytesOfATableToImport,
-    mostOptionsInADropdown,
-    longestSheetNameInCharacters,
-    mostCells,
-    limitsOfNamedViews: {
-      mostNamedViewsInASheet,
-      longestNameOfANamedViewInCharacters,
-    },
-    limitsOfNamedRanges: {
-      mostNamedRanges,
-      longestNameOfANamedRangeInCharacters,
-    },
+    limits,
     namedRanges,
-    limitsOfProtections: {
-      mostProtections,
-      mostOpenRangesInAProtection,
-      mostEditorsOfAProtection,
-    },
-    limitsOfDefaultValues: {
-      mostCellsWithADefaultValue,
-      longestDefaultValueInCharacters,
-    },
-    deepestGroup,
-    mostCheckboxesOfOneInsert,
-    mostEditsInAStep,
-    limitsOfConditionalFormats: {
-      mostRangesInAConditionalFormat,
-      mostTestsInAConditionalFormat,
-      longestTextOfAConditionInCharacters,
-      largestCountInACondition,
-    },
-    limitsOfPlacements: {
-      smallestSideOfAPlacementInPixels,
-      largestSideOfAPlacementInPixels,
-    },
     kindOfPattern,
   };
 }
@@ -1096,7 +1020,7 @@ export function createWorkbookAccessor(workbook: WorkbookRead, services: Workboo
                 ...sheet.asStored(),
               })),
             },
-            servicesAsStored(services, (sheetId) => sheetsById.get(sheetId)?.summary.ownRowOrder ?? null),
+            readsWithOwnRowOrder(services, (sheetId) => sheetsById.get(sheetId)?.summary.ownRowOrder ?? null),
           )),
     sheetAsItStands: (sheetId) => sheetsById.get(sheetId) ?? null,
     rowsAsTheyStand: (sheetId) => (sheetsById.get(sheetId) ?? EMPTY_SHEET_CELLS).rowsAsTheyStand,
@@ -1109,20 +1033,8 @@ export function createWorkbookAccessor(workbook: WorkbookRead, services: Workboo
       let entry = sheetsById.get(sheetId);
       return entry !== undefined && entry.isLaidOutAsNew && entry.cellsByRow.size === 0;
     },
-    mostBytesOfATableToImport: () => workbook.mostBytesOfATableToImport,
-    mostOptionsInADropdown: () => workbook.mostOptionsInADropdown,
-    longestSheetNameInCharacters: () => workbook.longestSheetNameInCharacters,
-    mostFilledCells: () => workbook.mostCells,
-    limitsOfNamedViews: () => workbook.limitsOfNamedViews,
-    limitsOfNamedRanges: () => workbook.limitsOfNamedRanges,
+    limits: workbook.limits,
     namedRanges: () => workbook.namedRanges,
-    limitsOfProtections: () => workbook.limitsOfProtections,
-    limitsOfDefaultValues: () => workbook.limitsOfDefaultValues,
-    deepestGroup: () => workbook.deepestGroup,
-    mostCheckboxesOfOneInsert: () => workbook.mostCheckboxesOfOneInsert,
-    mostEditsInAStep: () => workbook.mostEditsInAStep,
-    limitsOfConditionalFormats: () => workbook.limitsOfConditionalFormats,
-    limitsOfPlacements: () => workbook.limitsOfPlacements,
     positionOfCell({ sheetId, rowId, columnId }) {
       let entry = sheetsById.get(sheetId);
       let rowIndex = entry?.rows.indexOf(rowId) ?? null;
@@ -1188,6 +1100,8 @@ export function createWorkbookAccessor(workbook: WorkbookRead, services: Workboo
     bordersMayChangeBefore: (sheetId, area) => borderEdgesNear(sheetsById.get(sheetId)?.entriesWithBorders() ?? [], area),
     isTextClippedIn: (sheetId, area) => clipsWithin(sheetsById.get(sheetId)?.looks() ?? [], area),
     numberFormatPatternsIn: (sheetId, area) => numberFormatPatternsWithin(sheetsById.get(sheetId)?.numberFormats() ?? [], area),
+    numberFormatsOf: (sheetId) => sheetsById.get(sheetId)?.numberFormats() ?? [],
+    fillsIn: (sheetId, area) => fillColorCoverage(sheetsById.get(sheetId)?.formats() ?? [], area),
     hexColorsOf: (sheetId) => sheetsById.get(sheetId)?.hexColors() ?? [],
     dropdownOf({ sheetId, rowId, columnId }) {
       let entry = sheetsById.get(sheetId);
@@ -1285,30 +1199,6 @@ export function createWorkbookAccessor(workbook: WorkbookRead, services: Workboo
   };
   return accessor;
 }
-export function servicesAsStored(services: WorkbookServices, ownRowOrderOf: (sheetId: SheetId) => OwnRowOrder | null): WorkbookServices {
-  return {
-    ...services,
-    tableAtCell(cell) {
-      let [table, ownRowOrder] = [services.tableAtCell(cell), ownRowOrderOf(cell.sheetId)];
-      return ownRowOrder === null || table === 'nowhere' ? table : tableReadIn('stored', ownRowOrder, table);
-    },
-    cellTableAt(cell) {
-      let [cellTable, ownRowOrder] = [services.cellTableAt(cell), ownRowOrderOf(cell.sheetId)];
-      return ownRowOrder === null || cellTable === null ? cellTable : cellTableIn('stored', ownRowOrder, cellTable);
-    },
-    cellTables(sheetId) {
-      let [cellTables, ownRowOrder] = [services.cellTables(sheetId), ownRowOrderOf(sheetId)];
-      return ownRowOrder === null || cellTables === null || cellTables === 'tookTooLong'
-        ? cellTables
-        : cellTables.map((cellTable) => cellTableIn('stored', ownRowOrder, cellTable));
-    },
-    conditionalFormatsAsAgentIsTold(oneCell, otherCell) {
-      let [rowIds, ownRowOrder]: [RowEnds, OwnRowOrder | null] = [[oneCell.rowId, otherCell.rowId], ownRowOrderOf(oneCell.sheetId)];
-      let [oneRowId, otherRowId] = ownRowOrder === null ? rowIds : rowEndsAsSeen(ownRowOrder, rowIds);
-      return services.conditionalFormatsAsAgentIsTold({ ...oneCell, rowId: oneRowId }, { ...otherCell, rowId: otherRowId });
-    },
-  };
-}
 export function readsAsStored(reads: WorkbookReads): WorkbookReads {
   let asStored = reads.asStored();
   if (asStored === null) return reads;
@@ -1330,6 +1220,12 @@ export function fullShownTextOfCell(workbook: WorkbookReads, cellId: CellId): st
   return value?.kind === 'number' && GENERAL_OR_TEXT_PATTERN.test(pattern)
     ? (workbook.shownWithRoomForAll(value, pattern) ?? cell.shown.text)
     : cell.shown.text;
+}
+
+/** The engine's answer to a question, when it is of the kind the question gets. */
+export function checkedEngineAnswer<Question extends EngineQuestion>(question: Question, answer: { kind: string }): EngineAnswerOf<Question> {
+  if (isAnswerOfQuestion(question, answer)) return answer;
+  throw Error(`sheets-core answered ${question.kind} with ${answer.kind}`);
 }
 export const embedRefsOfView = (viewWithInputs: ViewWithInputs | null | undefined): string[] =>
   (viewWithInputs?.view.elements ?? []).map(({ embed }) => embed.ref);
@@ -1395,6 +1291,99 @@ export const placementsOnGrid = (placements: readonly PlacementContents[], rows:
       heightInPixels,
     };
   });
+
+export const ENGINE_QUESTION_ANSWERS = {
+  readDropdownOptionsToOffer: {
+    answer: 'dropdownOptionsToOffer',
+    isAskedInTurns: !1,
+  },
+  readCellsThatADropdownWouldClear: {
+    answer: 'cellsThatADropdownWouldClear',
+    isAskedInTurns: !1,
+  },
+  readCellsOfTheDropdownAt: {
+    answer: 'cellsOfDropdown',
+    isAskedInTurns: !1,
+  },
+  readDefaultValueAndLimits: {
+    answer: 'defaultValueAndLimits',
+    isAskedInTurns: !1,
+  },
+  readFormatsGiven: {
+    answer: 'formatsGiven',
+    isAskedInTurns: !1,
+  },
+  readConditionalFormatSuggestions: {
+    answer: 'conditionalFormatSuggestions',
+    isAskedInTurns: !1,
+  },
+  readConditionalFormatsAsAgentIsTold: {
+    answer: 'conditionalFormatsAsAgentIsTold',
+    isAskedInTurns: !1,
+  },
+  readConditionalFormatsInIds: {
+    answer: 'conditionalFormatsInIds',
+    isAskedInTurns: !1,
+  },
+  readConditionalFormatsByAddress: {
+    answer: 'conditionalFormatsByAddress',
+    isAskedInTurns: !1,
+  },
+  readProposedFormulaValue: {
+    answer: 'proposedFormulaValue',
+    isAskedInTurns: !1,
+  },
+  readPivotTableAt: {
+    answer: 'pivotTableAt',
+    isAskedInTurns: !1,
+  },
+  readTableAtCell: {
+    answer: 'table',
+    isAskedInTurns: !0,
+  },
+  readCellTableAt: {
+    answer: 'cellTableAt',
+    isAskedInTurns: !0,
+  },
+  readCellTables: {
+    answer: 'cellTables',
+    isAskedInTurns: !0,
+  },
+  readCellTableDeclaredAs: {
+    answer: 'cellTableAt',
+    isAskedInTurns: !0,
+  },
+  readFilteredRows: {
+    answer: 'filteredRows',
+    isAskedInTurns: !0,
+  },
+  readRowsInSortedOrder: {
+    answer: 'rowsInSortedOrder',
+    isAskedInTurns: !0,
+  },
+  readValuesOfFilteredColumn: {
+    answer: 'valuesOfFilteredColumn',
+    isAskedInTurns: !0,
+  },
+  readTablesOfSheet: {
+    answer: 'tablesOfSheet',
+    isAskedInTurns: !0,
+  },
+  readValuesToFilterPivotTableBy: {
+    answer: 'valuesOfFilteredColumn',
+    isAskedInTurns: !0,
+  },
+} satisfies { [Kind in ReadKind]?: { answer: ReadKinds[Kind]['answer']['kind']; isAskedInTurns: boolean } };
+
+export const isAnswerOfQuestion = <Question extends EngineQuestion>(question: Question, answer: { kind: string }): answer is EngineAnswerOf<Question> =>
+  answer.kind === 'refused' || answer.kind === ENGINE_QUESTION_ANSWERS[question.kind].answer;
+
+export const isQuestionAskedInTurns = ({ kind }: { kind: EngineQuestionKind }): boolean => ENGINE_QUESTION_ANSWERS[kind].isAskedInTurns;
+
+export const isNotRefused = <Answer extends { kind: string }>(answer: Answer): answer is Exclude<Answer, Refused> => answer.kind !== 'refused';
+
+export const answerUnlessRefused = <Answer extends { kind: string }>(answer: Answer | null): Exclude<Answer, Refused> | null =>
+  answer !== null && isNotRefused(answer) ? answer : null;
 export const cellRefOf = ({ rowId, columnId }: Pick<CellId, 'rowId' | 'columnId'>): CellAt => ({
   r: rowId,
   c: columnId,
@@ -1412,6 +1401,11 @@ export const DEFAULT_LOCALE_PATTERNS: LocalePatterns = {
   monthAndDay: 'mmm d',
   monthAndYear: 'mmm yyyy',
 };
+
+export const cellPlaceOf = (cell: CellId): { sheetId: SheetId; cell: CellAt } => ({
+  sheetId: cell.sheetId,
+  cell: cellRefOf(cell),
+});
 export const NO_PLACEMENTS: PlacementOnGrid[] = [];
 export const NO_CELL_TABLES: CellTableContents[] = [];
 export const NO_NAMED_VIEWS: NamedViewContents[] = [];
@@ -1445,6 +1439,8 @@ export const groupsOnGrid = (groups: readonly GroupContents[], lineIndex: LineIn
     };
   });
 export const isIndexWithin = (index: number, first: number, count: number): boolean => index >= first && index < first + count;
+
+export const keysOfRow = <Cells extends ReadonlyMap<ColumnId, unknown>>(cells: Cells): Iterable<ColumnId> => cells.keys();
 export const areasOverlap = (area: CellArea, otherArea: CellArea): boolean =>
   area.topRowIndex < otherArea.topRowIndex + otherArea.rowCount &&
   otherArea.topRowIndex < area.topRowIndex + area.rowCount &&

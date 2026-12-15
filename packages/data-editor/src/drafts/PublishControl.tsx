@@ -9,6 +9,8 @@ import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDown, Eye, History, RotateCcw, Trash2, Zap } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
 import { Button, ConfirmDialog, Dialog, Menu, MenuItem, MenuLabel, MenuSeparator, MenuSwitchItem, cn, toast } from '@openartifactsai/ui';
+import type { DashboardData } from '../app/data-view.ts';
+import { useShareNotice } from '../app/share-notice.ts';
 import { openPanel } from '../app/panels.ts';
 import { useStyleEditor } from '../design/style.ts';
 import { followVersions, revertToBefore, useVersionHistory } from '../history/store.ts';
@@ -18,7 +20,7 @@ import { useDocument } from '../state/document.ts';
 import { EditHistoryButtons } from './EditBar.tsx';
 import { discardFromEdit, savePageEdits, useEditFlow } from './edit-flow.ts';
 import { useEditKeys } from './keys.ts';
-import { usePersonName } from './people.ts';
+import { useEditorNames, usePersonName } from './people.ts';
 import {
   answerReplace,
   answerShared,
@@ -97,7 +99,7 @@ function seeHistory(): void {
 }
 
 /** The draft's Publish, its menu, and the version menu or See draft / See published. Null when none shows. */
-export function PublishControl(): ReactNode {
+export function PublishControl({ data }: { data: DashboardData }): ReactNode {
   const flow = useSharedDraft();
   const editing = useEditFlow((state) => state.joint && state.phase !== 'off');
   const pending = useEditFlow((state) => state.joint && state.pending);
@@ -140,16 +142,18 @@ export function PublishControl(): ReactNode {
   if (askAuto && (shows !== 'draft' || auto || !publishesNow)) setAskAuto(false);
   if (reverting?.open === true && !revertBusy && (shows !== 'none' || !canRevert)) setReverting({ ...reverting, open: false });
 
-  if (!view.drawn || (!on && !view.ready)) return null;
   const lastButton = (): HTMLElement | null => [...(seat.current?.querySelectorAll('button') ?? [])].at(-1) ?? null;
   const spaced = (since = pressed): boolean => performance.now() - since.current > PRESS_GAP_MS;
   const publish = (): void => {
-    if (!spaced()) return;
+    if (flow.publishing !== null || !spaced()) return;
     pressed.current = performance.now();
     if (editing) void savePageEdits();
     else publishShared();
   };
   const discard = (): void => (editing ? discardFromEdit() : discardShared());
+  useShareNotice(data, view.drawn && (on || view.ready) && shows === 'draft', publish);
+  if (!view.drawn || (!on && !view.ready)) return null;
+
   // Turning it on from the draft's menu asks first when the draft would go live at once (the menu closes then).
   const autoItem = (ask: boolean): ReactNode => {
     if (!on) return null;
@@ -316,9 +320,11 @@ export function SharedDraftDialogs(): ReactNode {
   const asking = useSharedDraft((state) => state.asking);
   const replacing = useSharedDraft((state) => state.replacing);
   const others = useSharedDraft((state) => state.view.others);
-  const first = usePersonName(others[0] ?? '');
-  const second = usePersonName(others[1] ?? '');
-  const names = others.length === 0 ? null : others.length > 2 || first === '' || (others.length === 2 && second === '') ? '' : others.length === 1 ? first : `${first} and ${second}`;
+  const names = useEditorNames(asking !== null, others);
+  const confirmed = useRef(false);
+  useEffect(() => {
+    if (asking !== null) confirmed.current = false;
+  }, [asking]);
   const last = useLast(asking === null ? null : { what: asking, names }, { what: 'discard' as const, names: null as string | null });
   const save = last.what === 'save';
   return (
@@ -328,6 +334,10 @@ export function SharedDraftDialogs(): ReactNode {
         onOpenChange={(open) => {
           if (!open) answerShared(false);
         }}
+        finalFocus={() => confirmed.current && document.hasFocus()
+          ? document.querySelector<HTMLElement>('[data-dash-panel-button][aria-pressed="true"]:enabled')
+            ?? document.querySelector<HTMLElement>('[data-dash-sources] button:enabled, [data-dash-content]')
+          : true}
         title={draftQuestionTitle(last.what, null)}
         description={sharedQuestionDescription(last.what, last.names)}
         footer={
@@ -335,7 +345,10 @@ export function SharedDraftDialogs(): ReactNode {
             <Button autoFocus onClick={() => answerShared(false)}>
               {KEEP_DRAFT_LABEL}
             </Button>
-            <Button variant={save ? 'primary' : 'danger'} onClick={() => answerShared(true)}>
+            <Button variant={save ? 'primary' : 'danger'} onClick={() => {
+              confirmed.current = true;
+              answerShared(true);
+            }}>
               {save ? PUBLISH_LABEL : DISCARD_LABEL}
             </Button>
           </>

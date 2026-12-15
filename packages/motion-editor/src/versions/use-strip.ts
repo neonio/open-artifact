@@ -1,7 +1,7 @@
 import { useMemo, useSyncExternalStore } from 'react';
 import { filmSource, storedFilmDocuments } from '../host/live-film.ts';
 import { videoFlags } from '../host/flags.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { laidOut, stripModel, type StripModel } from './model.ts';
 import { useVersions, versionLabel } from './store.ts';
 import * as words from './words.ts';
@@ -20,7 +20,7 @@ export function useStrip(): StripModel {
 }
 
 /** The viewer can change the film (and so ask for or add versions and ratios). */
-export const useCanChange = (): boolean => useWorking((s) => s.readOnlyReason === null);
+export const useCanChange = (): boolean => useWorking(editingShown);
 
 /** The film is laid out in other aspect ratios now. */
 export const filmLaidOut = (): boolean => laidOut(storedFilmDocuments(), videoFlags().ratios);

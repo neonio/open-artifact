@@ -120,6 +120,11 @@ export type Input =
   | { kind: 'formula'; formula: StoredFormula }
   /** An option of a dropdown: the cell reads as the option's label now, or as this one when the option is gone. */
   | { kind: 'dropdownOption'; optionId: string; label: string }
+  /**
+   * Several options of a dropdown that allows several (from format 58): two to 40, none twice. The cell reads as
+   * their labels now (as held, for one gone), in the order of the sheet's dropdowns, joined by `, `.
+   */
+  | { kind: 'dropdownOptions'; options: PickedOption[] }
   /** A person: the cell reads as their label. */
   | { kind: 'user'; userId: string; label: string }
   /** Two people or more: the cell reads as their labels, joined by `, `. */
@@ -318,10 +323,21 @@ export interface DropdownOption {
   color: Color;
 }
 
+/** One of the options a cell holds when its dropdown allows several: its id, and its label then (not empty). */
+export interface PickedOption {
+  optionId: string;
+  label: string;
+}
+
 export interface DropdownToSet {
   dropdownId: string;
   /** `null` takes the dropdown away. */
   options: DropdownOption[] | null;
+  /**
+   * A cell given the dropdown may hold several of its options (from format 58); then no label holds a comma. Written
+   * only when it may: `false` is not read, nor is it on a dropdown taken away.
+   */
+  allowsSeveral?: true;
 }
 
 /** The cell a conditional format's test reads: the cell formatted, or the one in its row in another column. */
@@ -720,7 +736,12 @@ export type Op =
   | { kind: 'deleteColumns'; sheetId: SheetId; columns: IdRun[] }
   | { kind: 'undeleteRows'; sheetId: SheetId; rows: IdRun[] | RunsOfABase[] }
   | { kind: 'undeleteColumns'; sheetId: SheetId; columns: IdRun[] }
-  | { kind: 'deleteSheet'; sheetId: SheetId }
+  /**
+   * With `removedAs` (from format 59: the sheet's name then), the sheet is removed for good: its id and its lines'
+   * ids are free again, the views only it showed go with it, and only operations that make it anew bring it back.
+   * Without, it is kept deleted. Never `null`.
+   */
+  | { kind: 'deleteSheet'; sheetId: SheetId; removedAs?: string }
   | { kind: 'undeleteSheet'; sheetId: SheetId }
   | { kind: 'setCellFormats'; sheetId: SheetId; formats: CellsToFormat[] }
   | { kind: 'setSheetNames'; names: SheetName[] }
@@ -768,7 +789,7 @@ export type OpOf<K extends OpKind> = Extract<Op, { kind: K }>;
 /** The oldest version of the operations' format the engine reads. */
 export const OLDEST_FORMAT_VERSION = 17;
 /** The newest version of the operations' format the engine writes. */
-export const NEWEST_FORMAT_VERSION = 57;
+export const NEWEST_FORMAT_VERSION = 59;
 
 /**
  * An edit as recorded for the server: the version of the format its operations

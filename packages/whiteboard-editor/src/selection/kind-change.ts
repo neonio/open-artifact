@@ -109,7 +109,8 @@ export function setKindForElements<T extends BoardContent>(content: T, elements:
 
 /**
  * Hollows shapes out (`none`, which needs an outline: shapes without one
- * get the plain ink) or fills them again (`fill`).
+ * get the plain ink; their own text color goes, so the text fits the
+ * paper) or fills them again (`fill`).
  */
 export function setShapeFillMode<T extends BoardContent>(content: T, shapes: readonly ShapeElement[], mode: 'fill' | 'none'): T {
   return shapes.reduce((next, shape) => {
@@ -119,6 +120,7 @@ export function setShapeFillMode<T extends BoardContent>(content: T, shapes: rea
       return putElement(next, filled);
     }
     if (shape.hollow === true) return next;
-    return putElement(next, normalizeElementOrKeep({ ...shape, hollow: true, stroke: shape.stroke ?? 'ink' }));
+    const { ink: _ink, ...rest } = shape;
+    return putElement(next, normalizeElementOrKeep({ ...rest, hollow: true, stroke: shape.stroke ?? 'ink' }));
   }, content);
 }

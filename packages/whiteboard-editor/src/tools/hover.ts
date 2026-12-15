@@ -24,6 +24,7 @@ import { effectiveTool, useTool } from '../state/tool.ts';
 import { useInteraction } from '../selection/store.ts';
 import { containerAtPoint, hitContext, pressTargetAt } from './hit.ts';
 import { HOVER_KEEP_SLOP_PX, SIDE_DOT_OFFSET_PX } from './place.ts';
+import { currentAim } from '../services/aim.ts';
 
 /** True when `x, y` is within `band` of the box's edge (inside or out). */
 export function isNearBoxEdge(box: Box, x: number, y: number, band: number): boolean {
@@ -46,7 +47,8 @@ export function installHover(surface: HTMLElement): () => void {
     frame = 0;
     const at = last;
     const selection = useSelection.getState();
-    if (!at || effectiveTool() !== 'select' || useTool.getState().commentMode || useInteraction.getState().transform !== null) {
+    const aim = currentAim();
+    if (!at || effectiveTool() !== 'select' || useTool.getState().commentMode || useInteraction.getState().transform !== null || (aim !== null && !aim.gather)) {
       selection.setHover(null);
       setSectionHover(null);
       return;

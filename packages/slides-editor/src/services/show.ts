@@ -5,6 +5,7 @@
  * (the Presenter watches it).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { SLIDE_HEIGHT, SLIDE_WIDTH } from '@openartifactsai/slides-core';
 import { toast } from '@openartifactsai/ui';
 import { playMode, showWindowSize, windowBlockedToast, type PresentMode } from '../lib/present-start.ts';
@@ -38,7 +39,7 @@ function openShowWindow(): Window | null {
   return openPopup({
     name: 'open-artifacts-slides-show',
     features: `popup,width=${size.width},height=${size.height}`,
-    title: useDeck.getState().title.trim() || 'Slide presentation',
+    title: useDeck.getState().title.trim() || uiText('Slide presentation'),
     bodyClass: 'm-0 overflow-hidden bg-black',
   });
 }

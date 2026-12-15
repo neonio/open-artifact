@@ -3,7 +3,9 @@ export function wrapTabFocusInBar(event: React.KeyboardEvent<HTMLElement>): void
   if (event.key !== 'Tab') return;
   let tabbables = tabbableControlsIn(event.currentTarget);
   let [leavingControl, wrapTarget] = event.shiftKey ? [tabbables.at(0), tabbables.at(-1)] : [tabbables.at(-1), tabbables.at(0)];
-  if (leavingControl !== event.currentTarget.ownerDocument.activeElement) return;
+  let { activeElement } = event.currentTarget.ownerDocument;
+  let isOnPopoverBody = activeElement?.hasAttribute('data-ui-popover-body') === true;
+  if (leavingControl !== activeElement && !(event.shiftKey && isOnPopoverBody)) return;
   event.preventDefault();
   wrapTarget?.focus({
     preventScroll: true,
@@ -26,5 +28,5 @@ export const isTouchOrPenPointer = ({ nativeEvent }: Pick<React.MouseEvent, 'nat
 export const opensMenuAtPointer = (event: React.MouseEvent): boolean => isContextMenuClick(event) || isTouchOrPenPointer(event);
 export const tabbableControlsIn = (container: ParentNode): HTMLElement[] =>
   [...container.querySelectorAll<HTMLElement>('button:enabled:not([tabindex="-1"]), input:enabled:not([tabindex="-1"]), [role="listbox"][tabindex="0"], [role="button"][tabindex="0"]:not([data-base-ui-focus-guard])')].filter(
-    (control) => control.getClientRects().length > 0,
+    (control) => control.getClientRects().length > 0 && control.closest('[inert]') === null,
   );

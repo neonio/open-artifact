@@ -4,6 +4,7 @@
  * Computed once per change of the files store.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import {
   indexedUploads,
   type AssetRecord,
@@ -22,6 +23,7 @@ import {
   type TileSize,
   type TokenNote,
 } from '@openartifactsai/design-system-core';
+import { missingPreviewFiles } from '../lib/preview-files.ts';
 import { fileMap, useFiles, type FilesState } from './files.ts';
 
 /** Everything the views read. */
@@ -38,6 +40,7 @@ export interface SystemModel {
   tokenNotes: TokenNote[];
   /** Components, without the cover. */
   components: ComponentInfo[];
+  missingPreviews: string[];
   hasCover: boolean;
   readme: DocSection | null;
   sections: DocSection[];
@@ -62,7 +65,7 @@ export function deriveModel(state: Pick<FilesState, 'texts' | 'listing' | 'title
     index = normalizeSystemIndex(JSON.parse(files.get('design-system.json') ?? '{}'));
   } catch (error) {
     index = normalizeSystemIndex({});
-    indexError = `design-system.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`;
+    indexError = uiFormat`design-system.json is not valid JSON: ${error instanceof Error ? error.message : String(error)}`;
   }
   if (!index.title) index = { ...index, title: state.title };
 
@@ -84,6 +87,7 @@ export function deriveModel(state: Pick<FilesState, 'texts' | 'listing' | 'title
     tokens,
     tokenNotes: notes,
     components,
+    missingPreviews: missingPreviewFiles(files, index),
     hasCover: all.length !== components.length,
     readme,
     sections,

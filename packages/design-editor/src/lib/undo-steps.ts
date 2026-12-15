@@ -29,6 +29,7 @@ export interface BoardHistory {
 /** Changes to the canvas and artboard files taken back together. */
 export interface FilesHistory {
   scope: 'files';
+  label?: string;
   canvas: { before: Canvas; after: Canvas } | null;
   changes: BoardHistory[];
   /** Steps with the same key that follow each other join (a held arrow, a drag). */

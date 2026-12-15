@@ -13,6 +13,7 @@
  * order they happened.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   TEXT_CUT_NOTICE,
   exceedsTableCellLimit,
@@ -27,23 +28,25 @@ import {
   type TableAxis,
   type TableEditor,
   type TableElement,
+  type TextAlign,
 } from '@openartifactsai/whiteboard-core';
 import { TABLE_TINT_MESSAGES, heatChangeMessage, heatColorFor } from '../lib/table-heat.ts';
+import { TABLE_LINE_WORDS, lineMoves, pickedLinesTint, tableMoveTarget, type PickedLines, type TableMoveCommand } from '../lib/table-lines.ts';
 import { useBoard } from '../state/board.ts';
 import { useSelection } from '../state/selection.ts';
 import { useTableHeat } from '../state/table-heat.ts';
 import { TABLE_MESSAGES, ensureEditable } from './actions.ts';
-import { LOCKED_MESSAGE, announce, notify, refuse } from './announce.ts';
+import { LOCKED_MESSAGE, announce, notify, refuse, textAlignedMessage } from './announce.ts';
 
 /** Names of the buttons that add a row or a column. */
-export const TABLE_ADD_LABELS = { row: 'Add a row', column: 'Add a column' } as const;
+export const TABLE_ADD_LABELS = { row: uiText('Add a row'), column: uiText('Add a column') } as const;
 
 /** Read to screen readers while a cell is being edited. */
-export const TABLE_EDITOR_HINT = 'Tab and Return move between cells. Shift+F10 opens row and column actions. Escape goes back to the table.';
+export const TABLE_EDITOR_HINT = uiText('Tab and Return move between cells. Shift+F10 opens row and column actions. Escape goes back to the table.');
 
 /** What the table edits say beyond the editor's own refusals. */
 export const TABLE_EDIT_MESSAGES = {
-  fullTyping: 'This table is full: what you type from here won’t be kept. Put it in another table.',
+  fullTyping: uiText('This table is full: what you type from here won\u2019t be kept. Put it in another table.'),
 } as const;
 
 /** The running table editor (set while the live board is up). */
@@ -94,6 +97,13 @@ export function flushTableCell(only?: CellAt): void {
   if (cell === undefined || (only !== undefined && !sameCell(cell, only))) return;
   pending = undefined;
   editor?.setCell(cell.id, cell.row, cell.col, cell.text, cell.from, cell.last, cell.told);
+}
+
+/** Sets a cell's text as a step of its own; returns whether the cell now holds it. */
+export function setTableCellText(id: ElementId, row: string, col: string, text: string): boolean {
+  if (editor === null) return false;
+  flushTableCell();
+  return editor.setCell(id, row, col, text);
 }
 
 /** Writes typed text into a cell (no step until the edit leaves the cell). */
@@ -162,7 +172,7 @@ export function setTableCellFill(id: ElementId, cells: readonly { row: string; c
     id,
     cells.map(({ row, col }) => [row, col, color] as const),
   );
-  if (changed) announce(color === '' ? TABLE_TINT_MESSAGES.fillRemoved : TABLE_TINT_MESSAGES.fill);
+  if (changed) announce(color === '' ? TABLE_TINT_MESSAGES.fillRemoved : TABLE_TINT_MESSAGES.fillUpdated(color));
   return changed;
 }
 
@@ -187,8 +197,97 @@ export function toggleTableLineHeat(id: ElementId, axis: TableAxis, line: string
   return setTableLineHeat(id, axis, line, on ? '' : heatColorFor(table, axis, line, useTableHeat.getState().lastPicked));
 }
 
+/**
+ * Colors the cells of lines picked with the handles (`""` clears them), or
+ * the heat map of a single picked line that has one (`""` takes it off),
+ * as one step, and says the fill color changed.
+ */
+export function tintPickedTableLines(id: ElementId, picked: PickedLines, color: FillColor | ''): boolean {
+  const target = tintableTable(id);
+  const tint = target === undefined ? undefined : pickedLinesTint(target.table, picked);
+  if (target === undefined || tint === undefined) return false;
+  const [line] = picked.keys;
+  const changed =
+    tint.heat !== undefined && line !== undefined
+      ? target.tables.setHeat(id, picked.axis, line, color)
+      : target.tables.setFills(
+          id,
+          tint.cells.map(({ row, col }) => [row, col, color] as const),
+        );
+  if (changed) {
+    announce(tint.heat !== undefined && line !== undefined
+      ? heatChangeMessage(target.table.heat, picked.axis, line, color)
+      : color === '' ? TABLE_TINT_MESSAGES.fillRemoved : TABLE_TINT_MESSAGES.fillUpdated(color));
+  }
+  return changed;
+}
+
 /** Sets a heat map's color, remembering it for the next heat map turned on. */
 export function pickTableHeatColor(id: ElementId, axis: TableAxis, line: string, color: FillColor): boolean {
   useTableHeat.getState().remember(color);
   return setTableLineHeat(id, axis, line, color);
+}
+
+/** The table `id` and the editor when the viewer may change its rows and columns (refusing, with the reason, otherwise). */
+function editableTable(id: ElementId): { table: TableElement; tables: TableEditor } | undefined {
+  if (!ensureEditable()) return undefined;
+  const table = useBoard.getState().byId.get(id);
+  if (table?.type !== 'table' || editor === null) return undefined;
+  if (isElementLocked(table)) return void refuse(LOCKED_MESSAGE);
+  flushTableCell();
+  return { table, tables: editor };
+}
+
+/** Turns the header row of table `id` on or off, and says which. */
+export function setTableHeadRow(id: ElementId, head: boolean): boolean {
+  const target = editableTable(id);
+  if (target === undefined) return false;
+  const changed = target.tables.setHead(id, head);
+  if (changed) announce(TABLE_LINE_WORDS.headerNow(head));
+  return changed;
+}
+
+/** Deletes rows or columns of table `id` as one step, and says so. */
+export function removeTableLines(id: ElementId, axis: TableAxis, keys: readonly string[]): boolean {
+  const target = editableTable(id);
+  if (target === undefined || keys.length === 0) return false;
+  const changed = keys.length === 1 ? (axis === 'rows' ? target.tables.removeRow(id, keys[0]!) : target.tables.removeCol(id, keys[0]!)) : target.tables.removeLines(id, axis, keys);
+  if (changed) announce(keys.length === 1 ? TABLE_MESSAGES.removed(axis === 'rows' ? 'row' : 'column') : TABLE_LINE_WORDS.removed(axis, keys.length));
+  return changed;
+}
+
+/** Moves rows or columns of table `id` (keys in table order) to the edge `edge` as one step, and says so. */
+export function moveTableLines(id: ElementId, axis: TableAxis, keys: readonly string[], edge: number): boolean {
+  const target = editableTable(id);
+  if (target === undefined) return false;
+  const order = axis === 'rows' ? tableRowIds(target.table) : tableColumnIds(target.table);
+  const moves = lineMoves(
+    keys.map((key) => order.indexOf(key)).filter((index) => index >= 0),
+    edge,
+  ).map(([from, to]) => [order[from]!, to] as const);
+  if (moves.length === 0) return false;
+  const changed = moves.length === 1 && keys.length === 1 ? target.tables.moveLine(id, axis, moves[0]![0], moves[0]![1]) : target.tables.moveLines(id, axis, moves);
+  if (changed) announce(TABLE_LINE_WORDS.moved(axis, keys.length));
+  return changed;
+}
+
+/** Moves a cell's row or column one place (a cell menu's Move rows), and says so. */
+export function moveTableCellLine(id: ElementId, cell: { row: string; col: string }, command: TableMoveCommand): boolean {
+  const target = editableTable(id);
+  if (target === undefined) return false;
+  const rows = tableRowIds(target.table);
+  const cols = tableColumnIds(target.table);
+  const move = tableMoveTarget(command, { row: rows.indexOf(cell.row), col: cols.indexOf(cell.col), rows: rows.length, cols: cols.length, head: target.table.head });
+  if (move === undefined) return false;
+  const changed = target.tables.moveLine(id, move.axis, move.axis === 'rows' ? cell.row : cell.col, move.to);
+  if (changed) announce(TABLE_LINE_WORDS.moved(move.axis, 1));
+  return changed;
+}
+
+/** Sets the alignment of columns of table `id` as one step. */
+export function setTableColumnAligns(id: ElementId, cols: readonly string[], align: TextAlign | undefined): boolean {
+  const target = editableTable(id);
+  const changed = target !== undefined && target.tables.setAligns(id, cols, align);
+  if (changed) announce(align === undefined ? uiText('Columns follow the table alignment') : textAlignedMessage(align));
+  return changed;
 }

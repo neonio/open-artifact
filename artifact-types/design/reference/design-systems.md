@@ -129,7 +129,16 @@ alone is then what you read and install.
    kebab-case: `icon-only`, `default-value`, `on-change`; `{{ }}` holes for
    booleans, numbers, arrays, objects and `renderVals()` handlers), element
    content is `children`, a nested `x-import` is a child component;
-   `style="…"` on it only places and sizes the slot. A system whose
+   of its `style="…"`, the box around the component honours `position`,
+   `top`/`right`/`bottom`/`left`/`inset`, `width`, `height`, `z-index` and
+   `transform` and nothing else: wrap it in a `<div>` for flex sizing,
+   margins, a grid cell or a min or max size. A component placed
+   straight inside another (the nearest element above it, past `sc-if`
+   and `sc-for`, is an `x-import`) has no box when its `style` holds
+   only `width` and `height`: it is drawn as its own root element at
+   that size, so the outer component lays it out as one of its own
+   children (a button in a toolbar's flex row, a card in a grid). Any
+   other style keeps the box. A system whose
    components need a provider gets the artboard's content wrapped in it —
    CDS: everything inside
    `<x-import component-from-global-scope="Cds.CdsRoot">…</x-import>` (tokens
@@ -153,6 +162,12 @@ alone is then what you read and install.
    `.dc.html` + `<dc-import>`), never components you define yourself
    (`window.X` in a script): people can't select or edit
    what those draw. An artboard whose controls work is `"is_interactive": true`.
+
+Colours are not the only tokens. In plain markup between components, take padding, gaps and corner radius from the
+installed system's spacing and radius tokens too, and give text one of its type-style classes rather than a
+`font: var(--…)` of your own; `project/api/tokens.md`, where the system has it, names them. A class does
+something only if a stylesheet linked on the page defines it. Fall back to a px value just for what the system has
+no token or type style for, or when no linked stylesheet carries the class.
 
 An artboard with CDS mounted. After its `support.js` line come the `<link>` and `<script>` of step 4 of Installing: `tokens.css` where the system's README puts it (first, here), then one for each other stylesheet and each script the README names (any system: its namespace, provider and names):
 

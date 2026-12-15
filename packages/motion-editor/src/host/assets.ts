@@ -3,6 +3,7 @@
  * a `data:` URI is decoded. Bytes are kept by ref, so a film that changes only its code fetches nothing again.
  */
 
+import { playableUrl, originalFile } from '../footage/files.ts';
 import { BLOB_REFERENCE_PATTERN } from '@openartifactsai/motion-core';
 
 const MAX_KEPT = 200;
@@ -10,6 +11,7 @@ const kept = new Map<string, Promise<ArrayBuffer | null>>();
 
 /** The URL a blob ref is served at, absolute so a sandboxed frame can stream it too. */
 export function assetUrl(ref: string): string | null {
+  if (ref.startsWith('local:')) return playableUrl(ref);
   if (ref.startsWith('data:')) return ref;
   if (!BLOB_REFERENCE_PATTERN.test(ref)) return null;
   return new URL(`/${ref}`, location.href).href;
@@ -29,6 +31,10 @@ async function load(ref: string): Promise<ArrayBuffer | null> {
 
 /** The bytes of an asset ref, or `null` when they cannot be had. The returned buffer is shared: copy before transferring. */
 export function assetBytes(ref: string): Promise<ArrayBuffer | null> {
+  if (ref.startsWith('local:')) {
+    const file = originalFile(ref);
+    return file ? file.arrayBuffer().catch(() => null) : load(ref);
+  }
   const known = kept.get(ref);
   if (known !== undefined) return known;
   const loading = load(ref);

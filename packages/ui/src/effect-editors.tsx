@@ -4,8 +4,9 @@
  * Each takes and produces CSS text; a value it cannot represent is shown
  * as text to edit by hand instead of being rewritten.
  */
+import { useControlLabels } from './control-language.ts';
 import { ArrowDown, ArrowUp, Minus, Plus } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { IconButton } from './button.tsx';
 import { cn } from './cn.ts';
 import { CHECKERBOARD, ColorPicker, type ColorSwatch } from './color-picker.tsx';
@@ -59,8 +60,9 @@ const stripIds = <T extends object>(items: readonly WithId<T>[]): T[] => items.m
 function useParsedValue<M>(value: string, parse: (css: string) => M | null): [M | null, (next: M, css: string) => void] {
   const [model, setModel] = useState<M | null>(() => parse(value));
   const emitted = useRef<string | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (value === emitted.current) return;
+    emitted.current = null;
     setModel(parse(value));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [value]);
@@ -367,13 +369,18 @@ export interface ShadowEditorProps extends EffectEditorProps {
  * up or down.
  */
 export function ShadowEditor({ value, onChange, onCommit, swatches, className, ...aria }: ShadowEditorProps) {
+  const { uiFormat, uiText } = useControlLabels();
   const [layers, setLayers] = useParsedValue(value, (css) => {
     const parsed = parseBoxShadow(css);
     return parsed ? withIds(parsed) : null;
   });
+  // A second command can arrive before the parent has rendered the first one.
+  const latest = useRef(layers);
+  useLayoutEffect(() => { latest.current = layers; }, [layers]);
   const label = aria['aria-label'] ?? 'Shadows';
   const emit = (next: LayerModel[], final = true) => {
     const css = formatBoxShadow(stripIds(next));
+    latest.current = next;
     setLayers(next, css);
     onChange(css);
     if (final) onCommit?.(css);
@@ -396,11 +403,16 @@ export function ShadowEditor({ value, onChange, onCommit, swatches, className, .
     );
   }
 
-  const patch = (id: number, change: Partial<ShadowLayer>, final = true) => emit(layers.map((layer) => (layer.id === id ? { ...layer, ...change } : layer)), final);
-  const move = (index: number, by: -1 | 1) => {
+  const current = () => latest.current ?? layers;
+  const patch = (id: number, change: Partial<ShadowLayer>, final = true) => {
+    const rows = current();
+    if (rows.some((item) => item.id === id)) emit(rows.map((item) => item.id === id ? { ...item, ...change } : item), final);
+  };
+  const move = (id: number, by: -1 | 1) => {
+    const next = [...current()];
+    const index = next.findIndex((item) => item.id === id);
     const target = index + by;
-    if (target < 0 || target >= layers.length) return;
-    const next = [...layers];
+    if (index < 0 || target < 0 || target >= next.length) return;
     [next[index], next[target]] = [next[target]!, next[index]!];
     emit(next);
   };
@@ -411,7 +423,7 @@ export function ShadowEditor({ value, onChange, onCommit, swatches, className, .
         <div
           key={layer.id}
           role="group"
-          aria-label={`Shadow ${index + 1}`}
+          aria-label={uiFormat`Shadow ${index + 1}`}
           className="flex flex-col gap-1.5 rounded-control border border-line p-1.5"
           onKeyDown={(event) => {
             if (!event.altKey || (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') || (event.target as HTMLElement).getAttribute('role') === 'spinbutton') return;
@@ -421,7 +433,7 @@ export function ShadowEditor({ value, onChange, onCommit, swatches, className, .
         >
           <div className="flex items-center gap-1.5">
             <ColorPicker
-              aria-label={`Shadow ${index + 1} color`}
+              aria-label={uiFormat`Shadow ${index + 1} color`}
               trigger="swatch"
               value={layer.color === 'currentcolor' ? null : layer.color}
               placeholder="Text color"
@@ -432,26 +444,26 @@ export function ShadowEditor({ value, onChange, onCommit, swatches, className, .
               onClear={() => patch(layer.id, { color: 'currentcolor' })}
             />
             <Segmented<'drop' | 'inset'>
-              aria-label="Shadow kind"
+              aria-label={uiText('Shadow kind')}
               value={layer.inset ? 'inset' : 'drop'}
               options={[
-                { value: 'drop', label: 'Drop' },
-                { value: 'inset', label: 'Inner' },
+                { value: 'drop', label: uiText('Drop') },
+                { value: 'inset', label: uiText('Inner') },
               ]}
               onChange={(kind) => patch(layer.id, { inset: kind === 'inset' })}
               className="flex-1 text-xs"
             />
-            <IconButton size="sm" label="Move up" icon={<ArrowUp className="size-3.5" />} disabled={index === 0} onClick={() => move(index, -1)} />
-            <IconButton size="sm" label="Move down" icon={<ArrowDown className="size-3.5" />} disabled={index === layers.length - 1} onClick={() => move(index, 1)} />
-            <IconButton size="sm" label="Remove shadow" icon={<Minus className="size-3.5" />} onClick={() => emit(layers.filter((item) => item.id !== layer.id))} />
+            <IconButton size="sm" label={uiText('Move up')} icon={<ArrowUp className="size-3.5" />} disabled={index === 0} onClick={() => move(layer.id, -1)} />
+            <IconButton size="sm" label={uiText('Move down')} icon={<ArrowDown className="size-3.5" />} disabled={index === layers.length - 1} onClick={() => move(layer.id, 1)} />
+            <IconButton size="sm" label={uiText('Remove shadow')} icon={<Minus className="size-3.5" />} onClick={() => emit(current().filter((item) => item.id !== layer.id))} />
           </div>
           <div className="grid grid-cols-4 gap-1">
             {(['x', 'y', 'blur', 'spread'] as const).map((key) => (
               <ScrubNumberField
                 key={key}
-                aria-label={`Shadow ${index + 1} ${key}`}
+                aria-label={uiFormat`Shadow ${index + 1} ${key === 'blur' ? uiText('blur') : key === 'spread' ? uiText('spread') : key}`}
                 label={key === 'x' ? 'X' : key === 'y' ? 'Y' : key === 'blur' ? 'B' : 'S'}
-                title={key === 'blur' ? 'Blur' : key === 'spread' ? 'Spread' : undefined}
+                title={key === 'blur' ? uiText('Blur') : key === 'spread' ? uiText('Spread') : undefined}
                 value={layer[key]}
                 min={key === 'blur' ? 0 : undefined}
                 units={['px']}
@@ -465,11 +477,11 @@ export function ShadowEditor({ value, onChange, onCommit, swatches, className, .
       ))}
       <button
         type="button"
-        onClick={() => emit([...layers, ...withIds([DEFAULT_SHADOW])])}
+        onClick={() => emit([...current(), ...withIds([DEFAULT_SHADOW])])}
         className="flex h-7 items-center justify-center gap-1.5 rounded-control border border-dashed border-line-strong text-xs text-fg-muted outline-none hover:bg-hover hover:text-fg focus-visible:outline-2 focus-visible:outline-accent"
       >
         <Plus className="size-3.5" />
-        Add shadow
+        {uiText('Add shadow')}
       </button>
     </div>
   );

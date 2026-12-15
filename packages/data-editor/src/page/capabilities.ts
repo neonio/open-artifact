@@ -16,7 +16,7 @@ import type {
   Viewer,
 } from '@openartifactsai/runtime';
 import { getSavedRowsShape, isInViewerFolder, resolveSavedRowsPath, savedRowsPathProblem, type SavedRowsShape } from '@openartifactsai/data-core';
-import { saveFile } from '@openartifactsai/editor-kit';
+import { assertMayExport, saveFile } from '@openartifactsai/editor-kit';
 import { INLINE_READ_ONLY_MESSAGE, isInlineView } from '../platform/inline-view.ts';
 import { maybeSession } from '../services/session.ts';
 
@@ -143,6 +143,7 @@ export function createPageCapabilities(host: PageCapabilityHost): PageCapabiliti
           const downloads = host.downloads();
           return {
             save: async (file: { name: string; data: Blob }) => {
+              await assertMayExport(downloads);
               const saved = await saveFile(downloads, file.name, file.data);
               return saved.to === 'host' && saved.savedTo !== undefined ? { savedTo: saved.savedTo } : {};
             },

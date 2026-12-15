@@ -6,6 +6,7 @@ import {
   anchorSpan,
   anchorWorldBox,
   boxAnchorAt,
+  closesOffMoment,
   pinWorldPoint,
   pointAnchorAt,
   revealTime,
@@ -25,6 +26,13 @@ test('a point anchor sits on the frame and shows near its moment', () => {
   assert.equal(anchorShowsAt(anchor, 12.0, null), true);
   assert.equal(anchorShowsAt(anchor, 13.0, null), false);
   assert.equal(revealTime(anchor, null), 12.4);
+});
+
+test("an open card closes off its comment's moment, but not one on a track or the whole film", () => {
+  assert.equal(closesOffMoment(pointAnchorAt({ x: 960, y: 270 }, film, filmSeconds(0))), true);
+  assert.equal(closesOffMoment({ kind: 'range', from: filmSeconds(2), to: filmSeconds(5) }), true);
+  assert.equal(closesOffMoment({ kind: 'range', from: filmSeconds(2), to: filmSeconds(5), on: 'captions' }), false);
+  assert.equal(closesOffMoment(FILM_ANCHOR), false);
 });
 
 test('a dragged box keeps its size; a tiny one is a point', () => {

@@ -48,7 +48,19 @@ The data, not you, decides how long each label and number is, and the page runs 
 
 ### States
 
-The type shows readers sign-in and load errors and how to fix them, so a connector's message stays off the page. For your CSS, it sets `data-dash-source-state="loading|refreshing|error|stale|empty"` on marks and `data-dash-state="loading|error"` on `#dash-root`. A source whose connector isn't set up, refused its credentials or waits on the reader's permission is stamped `error` but has status `"connect"`, so go by the status. While a source re-runs, its marks keep their last values, so fade the `refreshing` ones, or old numbers sit beside a new filter: `[data-dash-source-state=refreshing] { opacity: .5; }`. A source that failed with rows still up from an earlier load is `stale`: its marks keep those rows, so fade them too, and `#dash-root` says `error`. Anything that waits on data gets the class `dash-skeleton` while it loads, since a page full of `—` reads as broken. It draws a placeholder over the element and hides its contents. It fills a box with nothing in it, not even a space, and one that holds only text, a `—` too, gets a short bar. Only your script removes it, when data arrives or the load fails: once the status isn't `"loading"`, or it stays for good.
+The viewer handles sign-in prompts and connector diagnostics. Keep raw error messages off the page.
+The root exposes `data-dash-state` for `loading` and `error`. A source mark can carry
+`data-dash-source-state` with `loading`, `refreshing`, `stale`, `error` or `empty`. Use the result's own
+status for control flow. For instance, a source waiting for sign-in with no rows has `status: "connect"`
+and its mark can say `error`. During a refresh the viewer dims the previous values. If the refresh fails,
+they stay visible at reduced contrast as `stale`.
+
+Use `dash-skeleton` on a waiting mark. Leave an empty box for a chart and use text or a dash for a short
+placeholder. Remove the class as soon as loading ends, including on failure and empty results. After the
+initial loads, the viewer can clear a forgotten placeholder from a populated `data-source` mark with settled
+results. An empty child element counts as content but a lone dash does not. Other elements and marks with
+no usable result need explicit cleanup. Reserve height for a new chart. The viewer can reuse earlier
+measurements on a later visit to the same layout while it waits for the rows.
 
 A chart's box with no `min-height` is at most a line tall until its data arrives, so the page jumps as each one does. Where the status is `"error"`, say so where that chart or figure stands, with a quiet "Failed to load": the type's own notice tells the reader that sources failed, never which part of the page they feed. `"connect"` and `"declined"` are no failures: the dashboard offers the fix, or says the connector is off, by itself.
 
@@ -70,4 +82,7 @@ The PDF file is drawn from a static copy of the page: your scripts do not run in
 
 ### Links
 
-On a page with tabs or sections, `dash.setLink("usage")` as the reader moves to `#usage` keeps that place in the link they copy. The page's code goes there when it opens, by `location.hash`, once the element exists.
+For tab navigation, read `location.hash` once the tabs exist. Use `dash.setLink("usage")` when the reader
+switches to Usage. A fragment can identify a card inside a different panel. If no tab matches, render a
+valid first panel without changing the address so the viewer can reveal the linked card. See
+`reference/page.md` for the tab button and `data-embeddable` markup.

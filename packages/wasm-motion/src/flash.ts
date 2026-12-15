@@ -48,6 +48,11 @@ export interface FlashFrameAnalyzer {
   dispose(): void;
 }
 
+/** Whether a stretch whose quickest three flashes took `span` seconds flashes too fast as it is. */
+export function flashesTooFast(span: number): boolean {
+  return span < SAFE_SPAN_SECONDS;
+}
+
 /** The least share of its length a stretch whose quickest three flashes took `span` seconds can be shortened to. */
 export function flashSafeScale(span: number): number {
   return Math.min(1, SAFE_SPAN_SECONDS / span);

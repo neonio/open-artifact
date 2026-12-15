@@ -3,16 +3,13 @@
  * forever, each result a line in the section) and uploading a zip.
  */
 
-import { ARCHIVE_CONTENT_TYPE } from '@openartifactsai/protocol';
+import { ARCHIVE_CONTENT_TYPE, type ArtifactView } from '@openartifactsai/protocol';
 import { api, ApiError, errorText } from '../lib/api.ts';
 import { homeBoot } from './host.ts';
 import { latestLoads } from './model.ts';
 import { useHome } from './store.ts';
 import { purgeOutcome } from './trash.ts';
-import { failureOfAnswer, importedId, pickZip, tooLargeToSend, uploadBusy, uploadFailure } from './upload.ts';
-
-/** The Shell's address of an artifact. */
-export const shellHref = (id: string): string => `/a/${encodeURIComponent(id)}`;
+import { failureOfAnswer, pickZip, tooLargeToSend, uploadBusy, uploadedArtifact, uploadFailure } from './upload.ts';
 
 /** The trash's loads: only the one started last is shown (a list read before a move never replaces one read after it). */
 const trashLoads = latestLoads();
@@ -67,10 +64,9 @@ export async function purgeTrashed(item: { id: string; title: string }): Promise
 export const IMPORT_URL = '/api/open-artifacts.artifacts.import';
 
 /**
- * Sends a zip to the host with upload progress (XHR: a fetch cannot report how far a request body is), then opens the
- * new artifact. A file that is not a zip is refused here; the host's refusals are said in plain words.
+ * Sends a zip with progress, then lets the library file the artifact before opening it.
  */
-export function uploadFiles(files: readonly File[]): void {
+export function uploadFiles(files: readonly File[], finish: (artifact: Partial<ArtifactView>) => Promise<void>): void {
   const store = useHome.getState();
   if (uploadBusy(store.upload)) return;
   const picked = pickZip(files);
@@ -95,10 +91,10 @@ export function uploadFiles(files: readonly File[]): void {
   xhr.upload.onprogress = (event) => useHome.getState().uploadEvent({ type: 'progress', loaded: event.loaded, total: event.lengthComputable ? event.total : 0 });
   xhr.upload.onload = () => useHome.getState().uploadEvent({ type: 'sent' });
   xhr.onload = () => {
-    const id = xhr.status === 201 || xhr.status === 200 ? importedId(xhr.responseText) : null;
-    if (id) {
-      useHome.getState().uploadEvent({ type: 'done', id });
-      location.href = shellHref(id);
+    const artifact = xhr.status === 201 || xhr.status === 200 ? uploadedArtifact(xhr.responseText) : null;
+    if (artifact) {
+      store.uploadEvent({ type: 'done', id: artifact.id });
+      void finish(artifact).finally(() => store.uploadEvent({ type: 'dismiss' }));
       return;
     }
     useHome.getState().uploadEvent({ type: 'failed', said: uploadFailure(failureOfAnswer(xhr.status, xhr.responseText)) });

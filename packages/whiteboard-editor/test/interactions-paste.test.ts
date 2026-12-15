@@ -1,22 +1,21 @@
 /**
- * Pasting: how far repeated pastes step, the shape plain text becomes,
+ * Pasting: how far repeated pastes step, the text item plain text becomes,
  * what a paste carries, and the words people read when a copy, cut or
  * paste goes wrong.
  */
 
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BOARD_CLIPBOARD_KIND, MAX_ELEMENT_SIZE, artifactClipboardHtml } from '@openartifactsai/whiteboard-core';
+import { BOARD_CLIPBOARD_KIND, MAX_TEXT_CHARS, artifactClipboardHtml } from '@openartifactsai/whiteboard-core';
 import {
   INTERNAL_PASTE_ONLY_MESSAGE,
-  PASTED_TEXT_WIDTH,
   TABLE_PASTE_MESSAGES,
   classifyPaste,
   clipboardCommandFailedMessage,
   isWebAddress,
   leftOutMessage,
   pasteStep,
-  pastedTextShape,
+  pastedTextItem,
 } from '../src/services/clipboard.ts';
 
 describe('paste steps', () => {
@@ -29,25 +28,28 @@ describe('paste steps', () => {
 });
 
 describe('pasted text', () => {
-  it('becomes a white rounded shape centered on the point', () => {
-    const shape = pastedTextShape('Hello', { x: 500, y: 300 }, 'p1');
-    assert.equal(shape.type, 'shape');
-    assert.equal(shape.id, 'p1');
-    assert.equal(shape.kind, 'rounded');
-    assert.equal(shape.color, 'white');
-    assert.equal(shape.size, 'body');
-    assert.equal(shape.text, 'Hello');
-    assert.ok(shape.w >= PASTED_TEXT_WIDTH - 1, `width ${shape.w}`);
-    assert.equal(shape.x, 500 - PASTED_TEXT_WIDTH / 2);
-    assert.ok(shape.y < 300 && shape.y + shape.h > 300);
+  it('becomes a text item in the body size, centred on the point', () => {
+    const item = pastedTextItem('Hello', { x: 500, y: 300 }, [], 24, undefined, 'p1');
+    assert.equal(item.type, 'text');
+    assert.equal(item.id, 'p1');
+    assert.equal(item.size, 'body');
+    assert.equal(item.color, 'ink');
+    assert.equal(item.text, 'Hello');
+    assert.equal(item.wrap, undefined);
+    assert.ok(item.x < 500 && item.y < 300, `at ${item.x}, ${item.y}`);
   });
 
-  it('grows with the lines it holds, up to the largest element', () => {
-    const one = pastedTextShape('one line', { x: 0, y: 0 }, 'p1');
-    const many = pastedTextShape(Array.from({ length: 12 }, (_, index) => 'line ' + index).join('\n'), { x: 0, y: 0 }, 'p2');
-    assert.ok(many.h > one.h);
-    const huge = pastedTextShape(Array.from({ length: 4000 }, () => 'x').join('\n'), { x: 0, y: 0 }, 'p3');
-    assert.ok(huge.h <= MAX_ELEMENT_SIZE);
+  it('wraps long words at the narrowest wrap text gets, and steps clear of an item already there', () => {
+    const long = pastedTextItem('word '.repeat(80).trim(), { x: 0, y: 0 }, [], 24, undefined, 'p2');
+    assert.equal(long.wrap, 320);
+    const first = pastedTextItem('Hello', { x: 500, y: 300 }, [], 24, undefined, 'p3');
+    const second = pastedTextItem('Hello', { x: 500, y: 300 }, [first], 24, undefined, 'p4');
+    assert.deepEqual([second.x - first.x, second.y - first.y], [24, 24]);
+  });
+
+  it('caps the words like any item', () => {
+    const huge = pastedTextItem('x'.repeat(MAX_TEXT_CHARS + 10), { x: 0, y: 0 }, [], 24, undefined, 'p5');
+    assert.equal(huge.text.length, MAX_TEXT_CHARS);
   });
 });
 
@@ -77,6 +79,10 @@ describe('what a paste carries', () => {
   it('takes pictures when the text only names them', () => {
     assert.equal(classifyPaste({ html: '', text: 'photo.png', files: [picture] }), 'files');
     assert.equal(classifyPaste({ html: '', text: '', files: [picture] }), 'files');
+  });
+
+  it('takes a picture copied from a page, not the words a browser puts beside it', () => {
+    assert.equal(classifyPaste({ html: '<meta charset="utf-8"><img src="https://x.dev/cat.png" alt="Cat">', text: 'Cat on a mat', files: [picture] }), 'files');
   });
 
   it('takes the text when it says more than the file names', () => {

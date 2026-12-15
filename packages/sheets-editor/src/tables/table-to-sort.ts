@@ -7,7 +7,7 @@ import { findFormulaReferences, formulaMatchesOutsideReferences, resolveFormulaR
 import { areasOverlap, tableAtCellIfAny } from '../model/workbook.ts';
 import { namedRangeAreasInSheet } from '../model/reference-areas.ts';
 import { isAreaWithin, hasOtherRanges } from '../selection/several-ranges.ts';
-import { cachedSelectedArea } from '../presence/selections.ts';
+import { selectedAreaAsSeen } from '../presence/selections.ts';
 import { isSameArea, selectedArea } from '../selection/model.ts';
 import { ownFiltersOfSheet } from './own-filters.ts';
 import { areaOfFilteredTable, isPlainListTable } from './finding.ts';
@@ -15,6 +15,7 @@ import { pivotTableCellAt } from './pivot-tables.ts';
 import { headingRowCountByFreeze, sortHoldsOfColumn } from './sort.ts';
 import { withNoEffects, sortColumnOfMenu } from '../state/transitions.ts';
 import { openSortPane, sortTableWithKeys } from './sort-pane.ts';
+import { tableReadAtCell } from './filtered-rows.ts';
 import type { SheetId } from '@openartifactsai/sheets-core';
 import type { PageState, SortHoldsOfColumn, TableToSort, TableUnderLetters } from '../state/initial-state.ts';
 import type { CellId, SheetSummary, WorkbookReads } from '../model/workbook.ts';
@@ -420,7 +421,7 @@ export function sortMoveForTable(state: PageState, workbook: WorkbookReads, tabl
     };
   }
   let hasComment = (state.comments ?? []).some(({ cells }) => {
-    let commentArea = cells.activeCell.sheetId === sheetId ? cachedSelectedArea(cells, workbook) : null;
+    let commentArea = cells.activeCell.sheetId === sheetId ? selectedAreaAsSeen(cells, workbook) : null;
     return commentArea !== null && areasOverlap(commentArea, area);
   });
   return hasEmptyTableBeside || sameRowsTables.length > 0 || hasComment
@@ -748,7 +749,7 @@ export function tableUnderSelectedColumns(state: PageState, workbook: ReadsWithT
       if (seenTables.some((seenTable) => isAreaWithin(cellArea, seenTable))) continue;
       let cellId = workbook.cellIdAt(sheetId, rowIndex, columnIndex);
       if (cellId === null || checkedCount === MAX_CELLS_CHECKED_UNDER_COLUMNS) return null;
-      if (((checkedCount += 1), workbook.tableAtCell(cellId) === null)) return null;
+      if (((checkedCount += 1), tableReadAtCell(workbook, cellId) === null)) return null;
       if (hasNoRecordsToSort(workbook, cellId)) continue;
       let tableBounds = headedTableBoundsAtCell(workbook, cellId);
       let tableArea = tableBounds?.table ?? areaOfTableAtCell(workbook, cellId);

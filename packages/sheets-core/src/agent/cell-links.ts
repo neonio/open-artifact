@@ -27,9 +27,6 @@ const SHEET_ID = /^[A-Za-z0-9._-]+$/;
 const CELL = '[A-Za-z]{1,3}[1-9][0-9]{0,6}';
 const LINK_RANGE = new RegExp(`^(${CELL})(?:-(${CELL}))?$`);
 
-/** The fragment that names a tab in a cell link. */
-export const linkFragmentOf = (sheetId: string): string => `${LINK_PREFIX}${sheetId}`;
-
 /** A cell link read, or null when the text is none. A link that names a tab and no cells is read with no ranges. */
 export function parseCellLink(text: unknown): CellLink | null {
   if (typeof text !== 'string') return null;
@@ -79,4 +76,9 @@ export function checkWalkthrough(guide: unknown, sheets: SheetView[]): SheetWalk
       return { at, say };
     }),
   };
+}
+
+/** The fragment that names a tab in a cell link, `#` first. */
+export function linkFragmentOf(sheetId: string): string {
+  return ['#', LINK_PREFIX, sheetId].join('');
 }

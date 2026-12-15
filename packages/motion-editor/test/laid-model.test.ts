@@ -1,4 +1,4 @@
-import { describe, test } from 'node:test';
+import { describe, it, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { playSeconds, type ClipSoundUse, type LaidItem, type LaidPart, type LaidRecord } from '@openartifactsai/motion-core';
 import {
@@ -9,19 +9,22 @@ import {
   laidInkValue,
   laidRowPlace,
   laidTiles,
+  oneColour,
+  plainBar,
   clipSoundRow,
   detachedAndMoved,
   keyedItem,
-  keyedOrder,
   decodeWave,
   draggedItem,
   fitBox,
   latestEachFrame,
   moveBox,
-  nextName,
+  laidDisplayName,
   resizeFrom,
   rowTracks,
+  newShapeInk,
   shapeItem,
+  layInTurn,
   waveBarCount,
   waveBars,
   wavePath,
@@ -58,15 +61,39 @@ describe('laid boxes on the picture', () => {
     assert.ok(tall.w < 0.4);
   });
 
-  test('new shapes are numbered by kind, and lines lie flat', () => {
-    const record: LaidRecord = { items: [{ ...rect, name: 'Rectangle 1' }], mutes: [] };
-    assert.equal(nextName(record, 'Rectangle'), 'Rectangle 2');
-    assert.equal(nextName(record, 'Ellipse'), 'Ellipse 1');
-    const line = shapeItem('arrow', record, 'b2', 16 / 9);
-    assert.equal(line.name, 'Arrow 1');
+  test('names are worked out, not stored: kind and number, shapes by form counted from the topmost; lines lie flat', () => {
+    const one = { ...rect, id: 'r1', name: undefined, shape: 'rect' as const };
+    const two = { ...rect, id: 'r2', name: undefined, shape: 'rect' as const };
+    const oval = { ...rect, id: 'o1', name: undefined, shape: 'oval' as const };
+    const items = [one, two, oval];
+    assert.equal(laidDisplayName(items, two), 'Rectangle 1', 'the later one is drawn on top');
+    assert.equal(laidDisplayName(items, one), 'Rectangle 2');
+    assert.equal(laidDisplayName(items, oval), 'Ellipse 1');
+    assert.equal(laidDisplayName(items, { ...one, name: 'Logo' }), 'Logo');
+    const record: LaidRecord = { items, mutes: [] };
+    const line = shapeItem('arrow', record, 'b2', 16 / 9, 'accent');
+    assert.equal(line.name, undefined);
     assert.deepEqual(line.points, ['w', 'e']);
-    assert.equal(line.layer, 'front');
+    assert.equal(line.layer, undefined, 'a new shape goes behind the titles');
+    assert.equal(line.weight, undefined);
     assert.ok(line.box !== undefined && line.box.h < line.box.w);
+  });
+
+  test('a new rectangle is a third of the picture with soft corners, a circle a third of its short side', () => {
+    const empty: LaidRecord = { items: [], mutes: [] };
+    const box = shapeItem('rect', empty, 'r1', 16 / 9, 'accent');
+    assert.deepEqual(box.box, { x: 0.333, y: 0.333, w: 0.333, h: 0.333 });
+    assert.equal(box.round, 0.02);
+    const circle = shapeItem('oval', empty, 'o1', 16 / 9, 'accent');
+    assert.ok(circle.box !== undefined && Math.abs(circle.box.w * 16 - circle.box.h * 9) < 0.02);
+    assert.equal(circle.round, undefined);
+    const next = shapeItem('rect', empty, 'r2', 16 / 9, 'accent', 1);
+    assert.deepEqual(next.box, { x: 0.373, y: 0.373, w: 0.333, h: 0.333 });
+  });
+
+  test('a new shape takes the accent, else the second last ink', () => {
+    assert.equal(newShapeInk([{ name: 'ground', value: '#fff' }, { name: 'accent', value: '#f00' }, { name: '#ffffff', value: '#ffffff' }]), 'accent');
+    assert.equal(newShapeInk([{ name: '#f4f2ee', value: '#f4f2ee' }, { name: '#2b2118', value: '#2b2118' }, { name: '#ffffff', value: '#ffffff' }, { name: '#000000', value: '#000000' }]), '#ffffff');
   });
 });
 
@@ -88,9 +115,9 @@ describe('laid bars on the timeline', () => {
     assert.equal(earlier.from, 0);
   });
 
-  test('dragging the end stops at the scene end', () => {
+  test('dragging the end runs on past its scene', () => {
     assert.equal(draggedItem(rect, parts, 'end', 0.5).dur, 2.5);
-    assert.equal(draggedItem(rect, parts, 'end', 9).dur, 3);
+    assert.equal(draggedItem(rect, parts, 'end', 9).dur, 11);
   });
 });
 
@@ -204,13 +231,6 @@ describe('arrow keys on a bar', () => {
     assert.equal(head.at, 0.5);
     assert.equal(head.dur, 2.5);
   });
-
-  test('a run of Up presses stops at the top of the front layer', () => {
-    const shape = (id: string, layer?: 'front'): LaidItem => ({ id, kind: 'shape', shape: 'rect', scene: 'intro', at: 0, dur: 2, ...(layer ? { layer } : {}) });
-    const record: LaidRecord = { items: [shape('a', 'front'), shape('b'), shape('c')], mutes: [] };
-    assert.equal(keyedOrder(record, parts, record.items[2]!, -5), -3);
-    assert.equal(keyedOrder(record, parts, record.items[2]!, 5), 0);
-  });
 });
 
 describe('a clip sound dragged off its clip', () => {
@@ -259,4 +279,47 @@ describe('a laid item in the panel', () => {
     assert.equal(laidInkValue('#123456', inks), '#123456');
     assert.equal(laidInkValue('main', inks), '#ffffff');
   });
+});
+
+describe('resizing a laid box from a side or keeping its shape', () => {
+  const box = { x: 0.2, y: 0.2, w: 0.4, h: 0.2 };
+  test('moves a side along its own axis only', () => {
+    assert.deepEqual(resizeFrom(box, 'e', 0.1, 0.3), { x: 0.2, y: 0.2, w: 0.5, h: 0.2 });
+    assert.deepEqual(resizeFrom(box, 'n', 0.3, -0.1), { x: 0.2, y: 0.1, w: 0.4, h: 0.3 });
+  });
+  test('keeps the shape with Shift, and a picture keeps it from a side too', () => {
+    const corner = resizeFrom(box, 'se', 0.2, 0.02, true);
+    assert.ok(Math.abs(corner.w / corner.h - 2) < 1e-3);
+    const side = resizeFrom(box, 'e', 0.2, 0, 'picture');
+    assert.deepEqual([side.w, side.h, side.x], [0.6, 0.3, 0.2]);
+    assert.equal(side.y, 0.15, 'a side keeps the box centred across it');
+  });
+  test('lets a picture grow no bigger than twice the picture', () => {
+    const big = resizeFrom(box, 'se', 5, 5, 'picture');
+    assert.ok(big.w <= 2 + 1e-9 && big.h <= 2 + 1e-9);
+  });
+});
+
+describe('a laid video bar of one flat colour', () => {
+  it('reads an image as one colour within a small spread, alpha aside', () => {
+    assert.equal(oneColour([10, 20, 30, 255, 14, 24, 34, 0, 18, 28, 38, 128]), true);
+    assert.equal(oneColour([10, 20, 30, 255, 10, 20, 40, 255]), false);
+    assert.equal(oneColour([]), true);
+  });
+
+  it('is plain once a frame has drawn and every drawn frame is flat', () => {
+    assert.equal(plainBar([]), false);
+    assert.equal(plainBar([undefined, undefined]), false);
+    assert.equal(plainBar([true, undefined]), true);
+    assert.equal(plainBar([true, false]), false);
+  });
+});
+
+test('several files are laid one after another from the playhead; photos alone end with the film', () => {
+  assert.deepEqual(layInTurn([{ seconds: 3, photo: false }, { seconds: 2, photo: true }], 1, 20), { starts: [1, 4], seconds: [3, 2] });
+  assert.deepEqual(layInTurn([{ seconds: 4, photo: true }, { seconds: 4, photo: true }], 15, 20), { starts: [12, 16], seconds: [4, 4] });
+  assert.deepEqual(layInTurn([{ seconds: 30, photo: true }], 15, 20), { starts: [0], seconds: [20] });
+  assert.equal(layInTurn([{ seconds: 15, photo: true }, { seconds: 15, photo: true }], 5, 20), null);
+  assert.equal(layInTurn([{ seconds: 5, photo: false }, { seconds: 5, photo: true }], 15, 20), null);
+  assert.deepEqual(layInTurn([{ seconds: 8, photo: false }], 15, 20), { starts: [15], seconds: [8] });
 });

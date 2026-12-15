@@ -13,6 +13,8 @@ export interface HistoryState {
   redoLabel: string | undefined;
   /** Steps waiting to be redone: an undo that took effect adds one, a redo removes one. */
   redoDepth: number;
+  /** Counts changes to the history itself: a step made, undone or redone. */
+  changes: number;
 }
 
 export const useHistory = create<HistoryState>()(() => ({
@@ -21,4 +23,5 @@ export const useHistory = create<HistoryState>()(() => ({
   undoLabel: undefined,
   redoLabel: undefined,
   redoDepth: 0,
+  changes: 0,
 }));

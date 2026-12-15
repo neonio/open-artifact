@@ -103,7 +103,7 @@ export function sameGroupList(a: readonly string[] | undefined, b: readonly stri
 
 /** Messages shown when grouping or ungrouping is refused. */
 export const GROUPING_REFUSALS = {
-  few: 'Select two or more items to group.',
+  few: 'Select two or more objects to group.',
   already: 'These are already one group.',
   deep: 'Groups can be nested at most ' + String(MAX_ELEMENT_GROUPS) + ' deep. Ungroup one first.',
   nothing: 'Nothing to ungroup. Select a group.',

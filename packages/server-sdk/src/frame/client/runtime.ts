@@ -17,6 +17,7 @@
  * source with its types stripped, and esbuild builds it as one IIFE.
  */
 
+import type { CommentPlace } from '@openartifactsai/protocol';
 import type { FrameComments, FrameAnchorCallbacks, PageElementAnchor, PagePoint, PageThreadPin, PageCommentListener, PageCommentSend, PageCommentThread, PageAnchorController } from '../page-comments.ts';
 import type {
   FrameServices, PageArtifactInfo, PageFileWrite, PagePermissionState, PagePerson,
@@ -28,7 +29,7 @@ import type {
   FrameDocRef, FrameDocSnapshot, FrameLease, FrameQuery, FrameQuerySnapshot, FrameSnapshotListener, FrameWhereOp,
 } from '../page-db.ts';
 import type { FrameBoot, Peer } from '../wire.ts';
-import type { FramePageRuntime, PageCapabilities, PageNamespace } from '../page-api.ts';
+import type { FramePageRuntime, PageCapabilities, PageHot, PageHotHandoff, PageHotOrigin, PageHotRestart, PageHotUpdate, PageNamespace } from '../page-api.ts';
 import type { SampleFunction, SampleLimits } from '@openartifactsai/protocol/sample';
 import type { SampleHost, SampleModule } from './sample.ts';
 import type { McpPageHost, McpPageModule } from './mcp.ts';
@@ -276,6 +277,8 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
       return;
     }
     if (d.__frame_room_ev === true) return onRoomEvent(d);
+    if (d.__frame_hot_capture === true) return onHotCapture(d);
+    if (d.__frame_hot_update === true) return onHotUpdate(d);
     if (d.__open_artifacts_comments === true) onCommentsEvent(d);
   });
 
@@ -671,11 +674,13 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
   
   // shell, which asks before saving.
   const downloads: FrameServices['downloads'] = {
-    save: opts => {
+    save: async opts => {
       const o: Partial<typeof opts> = opts || {};
       const filename = String(o.filename || 'download').replace(/[\\/:*?"<>|\u0000-\u001f]+/g, '_').slice(0, 200) || 'download';
       const data = o.data;
       const blob: Blob = data instanceof Blob ? data : new Blob([typeof data === 'string' || data instanceof ArrayBuffer || ArrayBuffer.isView(data) ? (data as BlobPart) : JSON.stringify(data)]);
+      // The bytes stay in this browser. Confirm access just before making the download link.
+      if ((await call<boolean>('downloads', 'check', {})) !== true) throw frameError('unavailable', 'Could not confirm export permission. Try again.');
       try {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');
@@ -879,6 +884,136 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
       .trim();
     return text ? text.slice(0, 80) : el ? el.tagName.toLowerCase() : 'the page';
   }
+
+  // ---- where a comment is, for the agent -----------------------------------------------------------------------------
+  // With every comment the page says what it is on (`place`: the protocol's CommentPlace), in terms the agent finds in
+  // the page's file: the element's id, else a selector; what it is; its words; its box in page pixels (the document's
+  // CSS pixels from its top-left corner, the scroll included); and the page's layout width then. The shell keeps it in
+  // the thread's `location` as `target` and `space`. An older shell leaves the field alone.
+
+  /** An element's tag as a word a person uses. */
+  const KIND_OF: Record<string, string> = {
+    h1: 'heading', h2: 'heading', h3: 'heading', h4: 'heading', h5: 'heading', h6: 'heading',
+    p: 'paragraph', a: 'link', img: 'image', picture: 'image', svg: 'graphic', li: 'list item', ul: 'list', ol: 'list',
+    td: 'cell', th: 'cell', tr: 'row', input: 'field', textarea: 'field', select: 'field', blockquote: 'quote',
+    figcaption: 'caption', pre: 'code', hr: 'rule', body: 'page',
+  };
+  /** Elements whose words are what a person points at (their box is often the page's width). */
+  const WORDY = new Set(['h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'p', 'li', 'a', 'span', 'label', 'dt', 'dd', 'figcaption', 'blockquote', 'strong', 'em', 'small', 'code', 'b', 'i']);
+  const PLACE_ID_MAX = 256;
+  const PLACE_LABEL_MAX = 80;
+  const tenth = (v: number): number => Math.round(v * 10) / 10 || 0;
+  const cutText = (text: string, max: number): string => {
+    const chars = Array.from(text.replace(/\s+/g, ' ').trim());
+    return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : chars.join('');
+  };
+  /** A selector that finds the element in the page's file: `#id` from the nearest id, a tag, a position only where needed. */
+  function selectorFor(start: Element): string {
+    const parts: string[] = [];
+    let el: Element | null = start;
+    while (el && el.nodeType === 1 && el !== document.documentElement && parts.length < 12) {
+      if (el.id && /^[A-Za-z][\w-]*$/.test(el.id)) {
+        parts.unshift(`#${el.id}`);
+        break;
+      }
+      const tag = el.tagName.toLowerCase();
+      let i = 1;
+      let same = 0;
+      for (const sib of el.parentElement ? Array.from(el.parentElement.children) : []) {
+        if (sib.tagName !== el.tagName) continue;
+        same++;
+        if (sib.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING) i++;
+      }
+      parts.unshift(same > 1 ? `${tag}:nth-of-type(${i})` : tag);
+      el = el.parentElement;
+    }
+    let out = parts.join(' > ');
+    // Too long for the agent's line: the end of the path, which still finds it.
+    while (out.length > PLACE_ID_MAX && parts.length > 1) out = (parts.shift(), parts.join(' > '));
+    return out.slice(0, PLACE_ID_MAX);
+  }
+  /** The box an element shows, viewport pixels: for words, the words (within its box); else its box. */
+  function shownRect(el: Element): { left: number; top: number; width: number; height: number } {
+    const box = el.getBoundingClientRect();
+    if (!WORDY.has(el.tagName.toLowerCase()) || !el.textContent?.trim()) return box;
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const words = range.getBoundingClientRect();
+    const left = Math.max(box.left, words.left);
+    const top = Math.max(box.top, words.top);
+    const right = Math.min(box.right, words.right);
+    const bottom = Math.min(box.bottom, words.bottom);
+    return right > left && bottom > top ? { left, top, width: right - left, height: bottom - top } : box;
+  }
+  /** The file the page is, under `/_f/<ver>/` (`index.html` for the folder). */
+  function pageFile(): string | undefined {
+    const m = /^\/_f\/[^/]{1,128}\/(.*)$/.exec(location.pathname);
+    if (!m) return undefined;
+    let rest = m[1]!;
+    try {
+      rest = decodeURIComponent(rest);
+    } catch {
+      // as it is
+    }
+    return !rest || rest.endsWith('/') ? `${rest}index.html` : rest;
+  }
+  /** Where a comment on `el` is: the element and the page's space now. */
+  function placeOf(start: Element | null): CommentPlace | undefined {
+    try {
+      let el = start;
+      if (!el || el === document.documentElement) el = document.body;
+      if (!el || !el.getBoundingClientRect) return undefined;
+      const tag = el.tagName.toLowerCase();
+      const role = el.getAttribute('role');
+      const id = el.id && el.id.length <= PLACE_ID_MAX ? el.id : el === document.body ? 'body' : selectorFor(el);
+      const words =
+        el.getAttribute('aria-label') ||
+        el.getAttribute('alt') ||
+        (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.getAttribute('placeholder') || el.name : '') ||
+        (el === document.body ? '' : el.textContent) ||
+        el.getAttribute('title') ||
+        '';
+      const label = cutText(words, PLACE_LABEL_MAX);
+      const r = shownRect(el);
+      const sx = window.scrollX;
+      const sy = window.scrollY;
+      const at: Record<string, string> = {};
+      const file = pageFile();
+      if (file) at.file = file.slice(0, 200);
+      const view = location.hash.slice(1);
+      if (/^[A-Za-z0-9._~-]{1,128}$/.test(view) && !view.startsWith('comment-')) at.view = view;
+      return {
+        target: {
+          id,
+          kind: cutText(role || KIND_OF[tag] || tag, 32),
+          ...(label ? { label } : {}),
+          bounds: [tenth(r.left + sx), tenth(r.top + sy), tenth(r.width), tenth(r.height)],
+        },
+        space: { kind: 'page', unit: 'px', width: Math.round(document.documentElement.clientWidth || window.innerWidth), ...(Object.keys(at).length ? { at } : {}) },
+      };
+    } catch {
+      return undefined;
+    }
+  }
+  /** The element a fallback anchor (`{path}`) names now, else null. */
+  function anchorElement(anchor: unknown): Element | null {
+    if (!isRecord(anchor) || typeof anchor.path !== 'string') return null;
+    try {
+      return anchor.path ? document.querySelector(anchor.path) : document.body;
+    } catch {
+      return null;
+    }
+  }
+  /** The element at a viewport point, else null. */
+  const elementAt = (p: PagePoint | null): Element | null => (p && Number.isFinite(p.x) && Number.isFinite(p.y) ? document.elementFromPoint(p.x, p.y) : null);
+  /** Where a comment on an anchor the page made with `anchorFor` is (its element now); nothing for the page's own anchors. */
+  const placeOfAnchor = (anchor: unknown): CommentPlace | undefined => {
+    const el = anchorElement(anchor);
+    return el ? placeOf(el) : undefined;
+  };
+  /** `place` for a call's arguments: present only when known. */
+  const withPlace = (place: CommentPlace | undefined): { place?: CommentPlace } => (place ? { place } : {});
+
   /** A document point (or an element: its centre) as a viewport point. */
   function viewportPoint(at: Element | PagePoint | null | undefined): PagePoint | null {
     if (!at) return null;
@@ -1038,7 +1173,7 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
     const el = fallbackTarget(ev);
     fallbackLeave();
     const anchor = anchorFor(el, ev);
-    call<{ opened: boolean }>('comments', 'compose', { anchor, at: { x: ev.clientX, y: ev.clientY }, label: labelFor(el), click: true })
+    call<{ opened: boolean }>('comments', 'compose', { anchor, at: { x: ev.clientX, y: ev.clientY }, label: labelFor(el), click: true, ...withPlace(placeOf(el)) })
       .then((r) => {
         fallbackDraft = r && r.opened ? anchor : null;
         queuePlaced();
@@ -1132,6 +1267,7 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
         __open_artifacts_comments_moved: true,
         n: d.n,
         anchor: answer.anchor,
+        ...withPlace(placeOf(elementAt({ x: d.x, y: d.y }))),
         ...(typeof answer.label === 'string' ? { label: answer.label } : {}),
         ...(typeof answer.detail === 'string' ? { detail: answer.detail } : {}),
       });
@@ -1153,10 +1289,11 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
         anchor: el ? anchorFor(el) : { path: '', x: 0.5, y: 0.5 },
         at: r ? { x: r.left + r.width / 2, y: r.top + r.height / 2 } : null,
         label: el ? labelFor(el) : 'the page',
+        ...withPlace(placeOf(el)),
       });
     },
     anchorFor: (el: Element) => anchorFor(el),
-    create: (o) => call<{ threadId: string; commentId: string }>('comments', 'create', { anchor: clone(o && o.anchor), text: o && o.text, label: o && o.label }).then((r) => ({ threadId: r.threadId, commentId: r.commentId })),
+    create: (o) => call<{ threadId: string; commentId: string }>('comments', 'create', { anchor: clone(o && o.anchor), text: o && o.text, label: o && o.label, ...withPlace(placeOfAnchor(o && o.anchor)) }).then((r) => ({ threadId: r.threadId, commentId: r.commentId })),
     reply: (a: string | { threadId: string; text: string }, b?: string) => {
       const o = typeof a === 'object' && a ? a : { threadId: a, text: b };
       return call<{ threadId: string; commentId: string }>('comments', 'reply', { threadId: o.threadId, text: o.text }).then((r) => ({ threadId: r.threadId, commentId: r.commentId }));
@@ -1164,7 +1301,7 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
     resolve: (threadId: string, resolved?: boolean) => call('comments', 'resolve', { threadId, resolved: resolved !== false }).then(() => {}),
     delete: (threadId: string, commentId?: string) => call('comments', 'delete', { threadId, commentId }).then(() => {}),
     list: () => call<{ threads: PageCommentThread[] }>('comments', 'list', {}).then((r) => r.threads),
-    sendToAgent: (o) => call('comments', 'sendToAgent', clone(o || {})),
+    sendToAgent: (o) => call('comments', 'sendToAgent', { ...clone(o || {}), ...withPlace(o && !o.threadId ? placeOfAnchor(o.anchor) : undefined) }),
     canSendToAgent: () => call('comments', 'canSendToAgent', {}),
     onSendToAgent: (fn) => {
       sendListeners.add(fn);
@@ -1179,7 +1316,9 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
         // While registered, compose is the viewer's click (the shell turns comment mode on, or closes what is open).
         compose: (anchor, at, opts) => {
           const o = opts || {};
-          return call<{ opened: boolean }>('comments', 'compose', { anchor: clone(anchor), at: viewportPoint(at), label: o.label, detail: o.detail, area: !!o.area, click: true });
+          const point = viewportPoint(at);
+          const el = typeof Element !== 'undefined' && at instanceof Element ? at : elementAt(point);
+          return call<{ opened: boolean }>('comments', 'compose', { anchor: clone(anchor), at: point, label: o.label, detail: o.detail, area: !!o.area, click: true, ...withPlace(el ? placeOf(el) : undefined) });
         },
         open: (id, at) => call('comments', 'open', { id, at: viewportPoint(at) }),
         // Kept in document points: reported now, and again on every scroll and resize.
@@ -1472,8 +1611,6 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
     );
   }
 
-  // Here: no hot updates; `openArtifacts.hot` is the inert shape a page can feature-test.
-  const hot = Object.freeze({ data: undefined, from: null, gen: 0, signal: undefined, snapshot() {}, ready() {}, accept() {}, restart() {} });
   const namespaces = { db, artifact: self, assets, downloads, user, permissions, room, comments, network } satisfies Omit<PageCapabilities, 'self' | 'hot' | 'sample'>;
   const mounted: Record<string, object> = Object.create(null);
   
@@ -1494,6 +1631,289 @@ import type { McpPageHost, McpPageModule } from './mcp.ts';
 
   /** The `/_f/<ver>/` segment of this page: the `ver` of a `__frame_cap_want`. */
   let pageVer = ((/^\/_f\/([^/]{1,128})\//.exec(location.pathname) || [])[1] as string | undefined) || '0';
+
+  // ---- hot: what the page keeps across a reload after its files change ------------------------------------------------
+
+  /**
+   * Before the inner shell loads the page again for a change of its files, it asks for a capture (`__frame_hot_capture`):
+   * the page's `snapshot` runs and its JSON goes into this tab's session storage, which the next view of the same page
+   * reads at its start as `hot.data`. A page that registered `accept` is offered the change first (`__frame_hot_update`)
+   * and answers with a verdict: applied in place, deferred, or reload.
+   */
+  const HOT_MAX_BYTES = 262_144;
+  const HOT_FRESH_MS = 10_000;
+  const HOT_NOTE = /^[a-z0-9._:-]{1,64}$/;
+  const HOT_HANDOFFS: readonly PageHotHandoff[] = ['ok', 'empty', 'snapshot_error', 'snapshot_timeout', 'unclonable', 'oversize', 'unavailable'];
+  const VERSIONED_PATH = /^\/_f\/([^/]{1,128})\//;
+  interface HotRecord {
+    at: number;
+    path: string;
+    gen: number;
+    ver: string;
+    handoff: PageHotHandoff;
+    note?: string;
+    data?: string;
+  }
+  /** Inside another page of the artifact (a frame of the same origin), not straight in the shell's frame. */
+  const nestedFrame = ((): boolean => {
+    try {
+      return window.frameElement !== null;
+    } catch {
+      return true;
+    }
+  })();
+  const hotStore: Storage | null = (() => {
+    try {
+      return window.sessionStorage;
+    } catch {
+      return null;
+    }
+  })();
+  /** Each tab of the shell names this frame's window `{"tab": "<id>"}` and keeps its own handover. */
+  const hotKey = ((): string => {
+    try {
+      const tab: unknown = JSON.parse(window.name)?.tab;
+      if (typeof tab === 'string' && /^[0-9a-z]{1,32}$/.test(tab)) return `open-artifacts:hot:${tab}`;
+    } catch {
+      // not a name the shell gave
+    }
+    return 'open-artifacts:hot';
+  })();
+  /** This page within the artifact: its path under `/_f/<ver>/`, `index.html` left off. */
+  const hotPath = (/^\/_f\/[^/]{1,128}\/(.*)$/.exec(location.pathname)?.[1] ?? location.pathname).replace(/(^|\/)index\.html$/, '$1');
+  const hotNote = (value: unknown): string | undefined => (typeof value === 'string' && HOT_NOTE.test(value) ? value : undefined);
+
+  function isHotRecord(value: unknown): value is HotRecord {
+    return (
+      isRecord(value) && typeof value.at === 'number' && typeof value.path === 'string' && typeof value.gen === 'number' &&
+      typeof value.ver === 'string' && HOT_HANDOFFS.includes(value.handoff as PageHotHandoff) &&
+      (value.data === undefined || typeof value.data === 'string')
+    );
+  }
+
+  /** The handover this view starts from: taken once, and only when it is fresh and for this page. */
+  function takeHandover(): HotRecord | null {
+    if (!framed || nestedFrame || !hotStore) return null;
+    let raw: string | null = null;
+    try {
+      raw = hotStore.getItem(hotKey);
+      hotStore.removeItem(hotKey);
+    } catch {
+      return null;
+    }
+    if (raw === null) return null;
+    try {
+      const value: unknown = JSON.parse(raw);
+      return isHotRecord(value) && value.path === hotPath && Date.now() - value.at <= HOT_FRESH_MS ? value : null;
+    } catch {
+      return null;
+    }
+  }
+
+  const handover = takeHandover();
+  let hotData: unknown = {};
+  let hotFrom: PageHotOrigin | null = null;
+  if (handover) {
+    let handoff = handover.handoff;
+    if (handoff === 'ok' && handover.data !== undefined) {
+      try {
+        hotData = JSON.parse(handover.data);
+      } catch {
+        handoff = 'unclonable';
+      }
+    }
+    hotFrom = Object.freeze({ ver: handover.ver, handoff, ...(handover.note ? { note: handover.note } : {}) });
+  }
+  const hotGen = handover ? handover.gen : 0;
+  /** Made on first use of `hot.signal`; one made after the capture starts aborted. */
+  let hotAbort: AbortController | null = null;
+  let hotLeaving = false;
+  function hotSignal(): AbortSignal {
+    if (!hotAbort) {
+      hotAbort = new AbortController();
+      if (hotLeaving) hotAbort.abort();
+    }
+    return hotAbort.signal;
+  }
+  let snapshotTaker: ((options: { readonly timeoutMs: number }) => unknown) | null = null;
+  let updateHandler: ((update: PageHotUpdate) => unknown) | null = null;
+  let startHandler: ((data: unknown) => unknown) | null = null;
+  /** The note the page gave its own reload, kept for the next view's `from`. */
+  let leavingNote: string | undefined;
+
+  function hotDemand(): void {
+    post({ __frame_hot_demand: true, snapshot: snapshotTaker !== null, accept: updateHandler !== null });
+  }
+
+  function storeHandover(gen: number, handoff: PageHotHandoff, data?: string): PageHotHandoff {
+    if (!hotStore) return 'unavailable';
+    const record: HotRecord = { at: Date.now(), path: hotPath, gen, ver: pageVer, handoff, ...(leavingNote ? { note: leavingNote } : {}), ...(data !== undefined ? { data } : {}) };
+    try {
+      hotStore.setItem(hotKey, JSON.stringify(record));
+      return handoff;
+    } catch {
+      return 'unavailable';
+    }
+  }
+
+  /** The shell is about to load the page again: hand over what `snapshot` returns, then say how it went. */
+  function onHotCapture(d: Record<string, unknown>): void {
+    if (nestedFrame) return;
+    const capture = typeof d.gen === 'number' ? d.gen : 0;
+    const timeoutMs = typeof d.timeoutMs === 'number' && d.timeoutMs >= 0 ? Math.min(d.timeoutMs, 60_000) : 1000;
+    try {
+      hotLeaving = true;
+      hotAbort?.abort();
+    } catch {
+      // an abort listener threw
+    }
+    let done = false;
+    const finish = (handoff: PageHotHandoff, data?: string): void => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      post({ __frame_hot_snapshot: true, gen: capture, handoff: storeHandover(hotGen + 1, handoff, data) });
+    };
+    const take = snapshotTaker;
+    const timer = setTimeout(() => finish('snapshot_timeout'), timeoutMs);
+    if (!take) return finish('empty');
+    Promise.resolve()
+      .then(() => take(Object.freeze({ timeoutMs })))
+      .then(
+        (value) => {
+          let text: string | undefined;
+          try {
+            text = JSON.stringify(value);
+          } catch {
+            return finish('unclonable');
+          }
+          if (typeof text !== 'string') return finish('unclonable');
+          if (new TextEncoder().encode(text).length > HOT_MAX_BYTES) return finish('oversize');
+          finish('ok', text);
+        },
+        () => finish('snapshot_error'),
+      );
+  }
+
+  /** Moves this view's address to `ver`, so its relative URLs load that version's files. */
+  function adoptVersion(ver: string): void {
+    const m = VERSIONED_PATH.exec(location.pathname);
+    if (!m) return;
+    try {
+      history.replaceState(history.state, '', `/_f/${encodeURIComponent(ver)}/${location.pathname.slice(m[0].length)}${location.search}${location.hash}`);
+    } catch {
+      // the address stays; the page still has the change
+    }
+    pageVer = ver;
+  }
+
+  /** The files changed and the page said it decides (`accept`): offer the change and answer with what it chose. */
+  function onHotUpdate(d: Record<string, unknown>): void {
+    const id = d.id;
+    if (typeof id !== 'number') return;
+    const fromVer = isRecord(d.from) && typeof d.from.ver === 'string' ? d.from.ver : pageVer;
+    const toVer = isRecord(d.to) && typeof d.to.ver === 'string' ? d.to.ver : '';
+    const changed = Array.isArray(d.changed) ? Object.freeze(d.changed.filter((p: unknown): p is string => typeof p === 'string')) : null;
+    const timeoutMs = typeof d.timeoutMs === 'number' && d.timeoutMs >= 0 ? Math.min(d.timeoutMs, 60_000) : 1500;
+    const handle = updateHandler;
+    if (!handle || !toVer) return post({ __frame_hot_verdict: true, id, verdict: 'restart' });
+    let verdict: 'applied' | 'deferred' | 'restart' | null = null;
+    let note: string | undefined;
+    let hard = false;
+    let answered = false;
+    const decide = (choice: 'applied' | 'deferred' | 'restart'): boolean => {
+      if (answered || verdict !== null) return false;
+      verdict = choice;
+      return true;
+    };
+    const update: PageHotUpdate = Object.freeze({
+      from: Object.freeze({ ver: fromVer }),
+      to: Object.freeze({ ver: toVer }),
+      changed,
+      adopt(): void {
+        if (decide('applied')) adoptVersion(toVer);
+      },
+      defer(): void {
+        decide('deferred');
+      },
+      restart(options?: PageHotRestart): void {
+        if (!decide('restart')) return;
+        note = hotNote(options?.note);
+        hard = options?.required === 'hard-reload';
+      },
+    });
+    const answer = (): void => {
+      if (answered) return;
+      answered = true;
+      clearTimeout(timer);
+      const chosen = verdict ?? 'restart';
+      if (chosen === 'restart' && note) leavingNote = note;
+      post({ __frame_hot_verdict: true, id, verdict: chosen, ...(chosen === 'restart' && hard ? { required: 'hard-reload' } : {}) });
+    };
+    const timer = setTimeout(answer, timeoutMs);
+    Promise.resolve()
+      .then(() => handle(update))
+      .then(answer, (error: unknown) => {
+        // A handler that threw has not taken the change, whatever it called first.
+        if (verdict === 'applied') adoptVersion(fromVer);
+        verdict = 'restart';
+        note ??= 'accept_error';
+        answer();
+        setTimeout(() => {
+          throw error;
+        });
+      });
+  }
+
+  const hot: PageHot = Object.freeze({
+    get data(): unknown {
+      return hotData;
+    },
+    get from(): PageHotOrigin | null {
+      return hotFrom;
+    },
+    get gen(): number {
+      return hotGen;
+    },
+    get signal(): AbortSignal {
+      return hotSignal();
+    },
+    snapshot(take: (options: { readonly timeoutMs: number }) => unknown): void {
+      if (typeof take !== 'function') return;
+      const first = snapshotTaker === null;
+      snapshotTaker = take;
+      if (first) hotDemand();
+    },
+    ready(start: (data: unknown) => unknown): void {
+      if (typeof start !== 'function' || startHandler !== null) return;
+      startHandler = start;
+      queueMicrotask(() => {
+        const result = start(hotData);
+        if (!result || typeof (result as { then?: unknown }).then !== 'function') return;
+        // Restoring takes a while: the view stays covered until it is done (or a few seconds pass).
+        post({ __frame_reveal_hold: true });
+        let released = false;
+        const release = (): void => {
+          if (released) return;
+          released = true;
+          post({ __frame_reveal_ready: true });
+        };
+        setTimeout(release, 5000);
+        Promise.resolve(result).then(release, release);
+      });
+    },
+    accept(handle: (update: PageHotUpdate) => unknown): void {
+      if (typeof handle !== 'function') return;
+      const first = updateHandler === null;
+      updateHandler = handle;
+      if (first) hotDemand();
+    },
+    restart(options?: PageHotRestart): void {
+      const note = hotNote(options?.note);
+      if (note) leavingNote = note;
+      post({ __frame_hot_restart: true, ...(options?.required === 'hard-reload' ? { required: 'hard-reload' } : {}) });
+    },
+  });
 
   function want(cap: string): Promise<object | null> {
     return new Promise((resolve) => {

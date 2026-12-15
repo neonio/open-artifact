@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { parseDcDocument, parseTemplate } from '@openartifactsai/dc';
 import { applyOp, type BoardOp } from '../src/lib/ops.ts';
-import { acceptsChildren, isHiddenLayer, renameOp, reorderOp, visibilityOps } from '../src/lib/outline.ts';
+import { acceptsChildren, buildOutline, detailOf, isHiddenLayer, renameOp, reorderOp, visibilityOps } from '../src/lib/outline.ts';
 
 const board = (template: string) => `<!doctype html>
 <html lang="en">
@@ -124,8 +124,45 @@ describe('layers: rows follow their element', async () => {
   });
 });
 
+describe('layers: names and previews', () => {
+  it('previews words from unnamed containers in reading order, omitting hidden markup and raw tags', () => {
+    const model = parseTemplate('<div><style>h1 {color: blue}</style><div>Open  Artifacts</div><h1>Desktop App Icon</h1><div></div></div>');
+    const [root] = buildOutline(model, (tid) => tid === 0 ? { display: 'flex', direction: 'column' } : undefined);
+    assert.equal(root!.name, 'Column');
+    assert.equal(root!.glyph, 'column');
+    assert.equal(root!.detail, '“Open Artifacts Desktop App…”');
+    const [, heading, empty] = root!.children;
+    assert.equal(heading!.name, 'Heading');
+    assert.equal(heading!.glyph, 'text');
+    assert.equal(heading!.detail, '“Desktop App Icon”');
+    assert.equal(empty!.detail, '');
+  });
+
+  it('uses explicit labels and container selectors before descendant text', () => {
+    const rows = buildOutline(parseTemplate(
+      '<div data-label="Cover" aria-label="Page"><h1>Title</h1></div>' +
+      '<div data-screen-label="Home"><p>Body</p></div>' +
+      '<div aria-label="Cards"><div>Card 1</div></div>' +
+      '<div id="grid" style="display:grid"><span>A</span><span>B</span></div>' +
+      '<div class="list large"><p>Body</p></div>',
+    ));
+    assert.deepEqual(rows.map((row) => row.detail), ['Cover', 'Home', 'Cards', '#grid', '.list']);
+  });
+
+  it('keeps rich text and split letters legible, and truncates without splitting an emoji', () => {
+    const rows = buildOutline(parseTemplate(
+      '<div class="label">Hello <b>world</b>!</div>' +
+      '<div><p><span data-tool-word><span>H</span><span>i</span></span></p></div>' +
+      '<p>1234567890123456789012345🎨picker</p>',
+    ));
+    assert.equal(rows[0]!.glyph, 'text');
+    assert.deepEqual(rows.map((row) => row.detail), ['“Hello world!”', '“Hi”', '“1234567890123456789012345…”']);
+    assert.deepEqual(rows[1]!.children[0]!.children, []);
+  });
+});
+
 describe('layers: a graphic of one shape', async () => {
-  const { buildOutline, loneLabelOp, rowTidOf } = await import('../src/lib/outline.ts');
+  const { loneLabelOp, rowTidOf } = await import('../src/lib/outline.ts');
   const source = board('<div><svg viewBox="0 0 10 10" data-label="Pointer"><path d="M0 0L10 10" stroke="#000" data-label="old"/></svg></div>');
   const model = modelOf(source);
 
@@ -157,5 +194,18 @@ describe('layers: rows follow their element through a move', async () => {
     const map = carryTids(before, after);
     assert.equal(map.get(svg(before)), svg(after));
     assert.equal(map.get(p(before)), p(after));
+  });
+});
+
+describe('layers: pictures without alt text', () => {
+  const detail = (img: string) => detailOf(parseTemplate(img).elements[0]!);
+  it('say whether the description is missing or the picture is decorative', () => {
+    assert.equal(detail('<img src="a.png">'), 'no alt text');
+    assert.equal(detail('<img src="a.png" alt="">'), 'decorative');
+    assert.equal(detail('<img src="a.png" aria-hidden="true">'), 'decorative');
+    assert.equal(detail('<img src="a.png" role="presentation">'), 'decorative');
+    assert.equal(detail('<img src="a.png" title="Map of the venue">'), '');
+    assert.equal(detail('<img src="a.png" alt="" aria-labelledby="cap">'), '');
+    assert.equal(detail('<img src="a.png" alt="Team at the offsite">'), 'Team at the offsite');
   });
 });

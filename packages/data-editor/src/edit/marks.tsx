@@ -27,9 +27,8 @@ export function addTrustedWindowListener<K extends keyof WindowEventMap>(type: K
   return () => window.removeEventListener(type, onEvent, true);
 }
 
-/** A menu, popover or dialog is open over the page. */
 /** A dialog or menu is open (a link's card, which goes with the next press, isn't one). */
-export const hasOpenOverlay = (): boolean => document.querySelector('[role="dialog"]:not([data-link-card]), [role="alertdialog"], [role="menu"]') !== null;
+export const hasOpenOverlay = (): boolean => document.querySelector('[role="dialog"]:not([data-link-card], [data-toast]), [role="alertdialog"], [role="menu"]') !== null;
 
 export function collectFocusableDescendants(element: Element): HTMLElement[] {
   return [
@@ -101,17 +100,38 @@ export interface CardGripProps {
   /** The grip of the picked card (drawn full). */
   full: boolean;
   room: Box;
+  open: boolean;
   onPress(event: PointerEvent): void;
+  onMenu(x: number, y: number): void;
 }
 
-export function CardGrip({ card, full, room, onPress }: CardGripProps): ReactNode {
+export function CardGrip({ card, full, room, open, onPress, onMenu }: CardGripProps): ReactNode {
+  const rect = rectOf(card.getBoundingClientRect());
+  const neighbours = [...(card.parentElement?.children ?? [])].filter((element) => element !== card).map((el) => rectOf(el.getBoundingClientRect()));
+  const heading = card.querySelector('h1, h2, h3, h4, h5, h6')?.getClientRects()[0];
+  const position = cardGripAt(rect, room, neighbours, heading ? rectOf(heading) : undefined);
   return (
     <Tip label={DRAG_TO_MOVE} side="left">
-      <div
+      <button
+        type="button"
+        tabIndex={full ? 0 : -1}
         className={CARD_GRIP_CLASS}
-        data-full={full ? '' : undefined}
-        style={cardGripAt(rectOf(card.getBoundingClientRect()), room)}
-        onPointerDown={(event: ReactPointerEvent<HTMLDivElement>) => onPress(event.nativeEvent)}
+        aria-label={DRAG_TO_MOVE}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        data-full={full || open ? '' : undefined}
+        style={position}
+        onPointerDown={(event: ReactPointerEvent<HTMLButtonElement>) => onPress(event.nativeEvent)}
+        onClick={(event) => {
+          if (event.detail !== 0) return;
+          const box = event.currentTarget.getBoundingClientRect();
+          onMenu(box.left, box.bottom);
+        }}
+        onContextMenu={(event) => {
+          if (event.shiftKey) return;
+          event.preventDefault();
+          onMenu(event.clientX, event.clientY);
+        }}
       />
     </Tip>
   );

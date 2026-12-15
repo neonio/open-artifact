@@ -4,9 +4,11 @@
  * changes ("Bring back").
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Bot, Eye, History, Loader2, RotateCcw, Undo2, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Button, ConfirmDialog, HistoryPanel, IconButton, Tooltip, cn } from '@openartifactsai/ui';
+import { sectionName } from '../i18n/items.ts';
 import { initials } from '../lib/peers.ts';
 import { bringBack, dismissNotice, historyCapability, previewVersion, restoreVersion, toggleHistory, useHistory } from '../services/history.ts';
 import { usePresence } from '../services/presence.ts';
@@ -19,10 +21,10 @@ export function PeerAvatars(): ReactNode {
   if (!peers.length) return null;
   const shown = peers.slice(0, 4);
   return (
-    <div className="flex items-center -space-x-1.5" aria-label={`${peers.length} others here`}>
+    <div className="flex items-center -space-x-1.5" aria-label={uiFormat`${peers.length} others here`}>
       {shown.map((peer) => {
         const focus = peer.where?.focus;
-        const where = peer.where?.section ? ` · ${focus ?? peer.where.section}` : '';
+        const where = peer.where?.section ? ` \u00b7 ${focus ?? sectionName(peer.where.section)}` : '';
         return (
           <Tooltip key={peer.id} label={`${peer.name}${where}`}>
             <span
@@ -42,13 +44,13 @@ export function PeerAvatars(): ReactNode {
   );
 }
 
-/** The history panel, on the right. */
+/** Keep the document visible while browsing the history. */
 export function HistoryAside(): ReactNode {
   const previewing = useHistory((s) => s.previewing);
   const history = historyCapability();
   if (!history) return null;
   return (
-    <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-surface" aria-label="Version history">
+    <aside className="flex w-84 min-h-0 min-w-0 shrink-0 flex-col border-l border-line bg-surface" aria-label={uiText('Version history')}>
       <HistoryPanel
         className="min-h-0 flex-1"
         history={history}
@@ -71,23 +73,23 @@ export function PreviewBar(): ReactNode {
   const [confirm, setConfirm] = useState(false);
   if (previewing === null && !loading) return null;
   return (
-    <div className="flex shrink-0 items-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-1.5 text-[12px] text-fg">
+    <div className="ds-preview-bar flex shrink-0 flex-wrap items-center gap-2 border-b border-accent/30 bg-accent-soft px-4 py-1.5 text-[12px] text-fg">
       {loading ? <Loader2 className="size-3.5 animate-spin" /> : <Eye className="size-3.5 text-accent" />}
-      <span className="min-w-0 flex-1 truncate">{loading ? 'Opening the version…' : `${label}. Read-only preview.`}</span>
+      <span className="min-w-0 flex-1 basis-40 truncate">{loading ? uiText('Opening the version\u2026') : uiFormat`${label}. Read-only preview.`}</span>
       {previewing !== null && canRestore ? (
         <Button size="sm" icon={<RotateCcw className="size-3.5" />} onClick={() => setConfirm(true)}>
-          Restore this version
+          {uiText('Restore this version')}
         </Button>
       ) : null}
       <Button size="sm" variant="primary" icon={<Undo2 className="size-3.5" />} onClick={() => void previewVersion(null)}>
-        Back to current
+        {uiText('Back to current')}
       </Button>
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
-        title={`Restore version ${previewing ?? ''}?`}
-        description="Every file goes back to how this version left it. The current files stay in the history, so this can be undone by restoring again."
-        confirmLabel="Restore"
+        title={uiFormat`Restore version ${previewing ?? ''}?`}
+        description={uiText('Every file goes back to how this version left it. The current files stay in the history, so this can be undone by restoring again.')}
+        confirmLabel={uiText('Restore')}
         onConfirm={() => {
           if (previewing !== null) void restoreVersion(previewing);
         }}
@@ -105,23 +107,23 @@ export function NoticesBar(): ReactNode {
     <div className="flex shrink-0 flex-col gap-1 border-b border-line bg-surface-2 px-4 py-1.5 text-[12px] text-fg">
       {notices.slice(0, 3).map((notice) => {
         const path = notice.path.replace(/^project\//, '');
-        const who = notice.author.kind === 'agent' ? notice.author.name || 'The agent' : notice.author.name || 'Someone';
+        const who = notice.author.kind === 'agent' ? notice.author.name || uiText('The agent') : notice.author.name || uiText('Someone');
         return (
           <div key={notice.id} className="flex items-center gap-2">
             <History className="size-3.5 shrink-0 text-warning" />
             <span className="min-w-0 flex-1 truncate">
-              {who} {notice.lost.deleted ? 'brought back a file you deleted:' : 'overwrote your change to'} <span className="font-mono">{path}</span>.
+              {notice.lost.deleted ? uiFormat`${who} brought back a file you deleted: ${path}.` : uiFormat`${who} overwrote your change to ${path}.`}
             </span>
             {!readOnly ? (
               <Button size="sm" onClick={() => void bringBack(notice)}>
-                Bring back
+                {uiText('Bring back')}
               </Button>
             ) : null}
-            <IconButton size="sm" label="Dismiss" icon={<X className="size-3.5" />} onClick={() => void dismissNotice(notice.id)} />
+            <IconButton size="sm" label={uiText('Dismiss')} icon={<X className="size-3.5" />} onClick={() => void dismissNotice(notice.id)} />
           </div>
         );
       })}
-      {notices.length > 3 ? <span className="pl-5 text-fg-subtle">and {notices.length - 3} more in the history.</span> : null}
+      {notices.length > 3 ? <span className="pl-5 text-fg-subtle">{uiFormat`and ${notices.length - 3} more in the history.`}</span> : null}
     </div>
   );
 }
@@ -131,5 +133,5 @@ export function HistoryButton({ className }: { className?: string }): ReactNode 
   const available = useHistory((s) => s.available);
   const open = useHistory((s) => s.open);
   if (!available) return null;
-  return <IconButton className={cn(className)} label="Version history" icon={<History className="size-4" />} active={open} onClick={() => toggleHistory(!open)} />;
+  return <IconButton className={cn(className)} label={uiText('Version history')} icon={<History className="size-4" />} active={open} onClick={() => toggleHistory(!open)} />;
 }

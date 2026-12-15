@@ -37,7 +37,7 @@ import { libraryRoutes } from './library.ts';
 import { folderPageRoutes } from './folder-page.ts';
 import { pageRoutes } from './pages.ts';
 import { signedIn } from './views.ts';
-import { guardAppOrigin, withAppHeaders } from './security.ts';
+import { EVENTS_WORKER_CSP, guardAppOrigin, isEventsWorkerPath, withAppHeaders } from './security.ts';
 import { IMPORT_MAX_BYTES, type AppCtx } from './services.ts';
 import { linkRoutes, shareRoutes } from './share.ts';
 import { eventRoutes } from './stream.ts';
@@ -128,13 +128,23 @@ export function appRouter(options: { providers?: ProviderDeps } = {}): Router<Ap
   linkRoutes(router);
   eventRoutes(router);
   adminPluginRoutes(router);
-  router.get('/_open-artifacts/*', async (request, ctx) => {
-    const pathname = new URL(request.url).pathname;
-    const file = await ctx.uiFile(pathname, request);
-    if (!file) throw httpError('not_found', `No file ${pathname}.`, { status: 404 });
-    return file;
-  });
+  router.get('/_open-artifacts/*', uiFileAnswer);
   return router;
+}
+
+/**
+ * A file of the Shell or the home page (`/_open-artifacts/*`), 404 when there is none. The events worker's script gets
+ * its own CSP ({@link EVENTS_WORKER_CSP}): a worker takes its CSP from its own answer.
+ */
+export async function uiFileAnswer(request: Request, ctx: Pick<AppCtx, 'uiFile'>): Promise<Response> {
+  const pathname = new URL(request.url).pathname;
+  const file = await ctx.uiFile(pathname, request);
+  if (!file) throw httpError('not_found', `No file ${pathname}.`, { status: 404 });
+  if (!isEventsWorkerPath(pathname)) return file;
+  // A static asset's headers may not be changeable (Cloudflare's): a copy with the worker's own CSP.
+  const headers = new Headers(file.headers);
+  headers.set('content-security-policy', EVENTS_WORKER_CSP);
+  return new Response(file.body, { status: file.status, statusText: file.statusText, headers });
 }
 
 /**

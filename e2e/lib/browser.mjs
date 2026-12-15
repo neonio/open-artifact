@@ -14,7 +14,7 @@
 // …`); a call on a tab that is gone fails with what became of it (closed by the test, crashed, let go of, Chrome gone).
 // Input goes through the DevTools protocol as real events: `page.click`, `page.clickTimes` (2 = a word, 3 = a
 // paragraph), `page.rightClick` (a context menu), `page.hover` (the mouse over a point, nothing pressed),
-// `page.dragMouse` (pressed, moved, let go), `page.dragDrop` (a drag of something `draggable`, dropped), `page.type` (keys, to whatever has focus), `page.press` (a named key or a
+// `page.dragMouse` (pressed, moved, let go; `alt` holds Option or Alt), `page.dragDrop` (a drag of something `draggable`, dropped), `page.type` (keys, to whatever has focus), `page.press` (a named key or a
 // shortcut) and `page.typeIme` (composed text, as pinyin sends it). Over a frame of another origin the mouse waits
 // for the tab to draw what its document holds first (`drawn` below): Chrome sends a press to an out-of-process frame by
 // the last frame it drew, so a press sent right after a dialog or menu was added over a frame, or right after the tab
@@ -198,9 +198,10 @@ export async function crashes() {
 
 /**
  * `args`: more Chrome switches, such as `--host-resolver-rules=MAP *.lan 127.0.0.1` for made-up LAN names.
+ * `initialStorage`: local storage entries for the main document, set before the app starts.
  * `callTimeout`: ms a DevTools call may wait for its answer (0: for ever).
  */
-export async function launch({ chrome = findChrome(), width = 1440, height = 900, args = [], callTimeout = CALL_TIMEOUT_MS } = {}) {
+export async function launch({ chrome = findChrome(), width = 1440, height = 900, args = [], initialStorage, callTimeout = CALL_TIMEOUT_MS } = {}) {
   if (!chrome) throw new Error('no Chrome found (set E2E_CHROME)');
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'open-artifacts-e2e-chrome-'));
   // 2026-11-02: stderr goes to a file, not a pipe. Chrome's crash handler and Google's updater inherit it and can outlive
@@ -696,16 +697,17 @@ export async function launch({ chrome = findChrome(), width = 1440, height = 900
      * Drag with the real mouse from `[x, y]` to `[toX, toY]`: press, move there in `steps` moves, release. A page that
      * waits for the pointer to move some way before it starts a drag sees it start. `button` is 'left', 'right' or 'middle'.
      */
-    async function dragMouse([x, y], [toX, toY], { steps = 10, button = 'left' } = {}) {
+    async function dragMouse([x, y], [toX, toY], { steps = 10, button = 'left', alt = false } = {}) {
       const buttons = { left: 1, right: 2, middle: 4 }[button];
+      const modifiers = alt ? 1 : 0;
       [x, y] = await drawn(x, y);
-      await onTop('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
-      await onTop('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: 1 });
+      await onTop('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y, modifiers });
+      await onTop('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button, buttons, clickCount: 1, modifiers });
       for (let n = 1; n <= steps; n++) {
-        await onTop('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + ((toX - x) * n) / steps, y: y + ((toY - y) * n) / steps, button, buttons });
+        await onTop('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + ((toX - x) * n) / steps, y: y + ((toY - y) * n) / steps, button, buttons, modifiers });
         await sleep(16);
       }
-      await onTop('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button, buttons: 0, clickCount: 1 });
+      await onTop('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button, buttons: 0, clickCount: 1, modifiers });
     }
     /** The params of the next `method` event on the tab's own session, within `ms`. */
     const nextEvent = (method, ms) => new Promise((resolve, reject) => {
@@ -773,12 +775,12 @@ export async function launch({ chrome = findChrome(), width = 1440, height = 900
      * (`{ctrl: true}`, `{meta: true}`, either with `shift`: a shortcut, such as Command-Z on a Mac): a key down and up, to
      * whatever has focus. `commands` names the editing commands the key runs (`['copy']`, `['paste']`): on a Mac the
      * menu, not the key, copies and pastes, so Command-C needs them to reach the page as a copy. A letter with Shift or
-     * Option (`alt`) alone, or none, and the keys `[` `]` `\` go as shortcuts too (no text is typed).
+     * Option (`alt`) alone, or none, and the keys `[` `]` `\` `.` `,` `/` `=` `-` `0` and space go as shortcuts too (no text is typed).
      */
     async function press(key, { ctrl = false, meta = false, shift = false, alt = false, commands } = {}) {
       const letter = /^[a-z]$/.test(key);
-      const brackets = { '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220] }[key];
-      const keyCode = letter ? key.toUpperCase().charCodeAt(0) : brackets ? brackets[1] : { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, F2: 113, F6: 117 }[key];
+      const brackets = { '[': ['BracketLeft', 219], ']': ['BracketRight', 221], '\\': ['Backslash', 220], '.': ['Period', 190], ',': ['Comma', 188], '/': ['Slash', 191], '=': ['Equal', 187], '-': ['Minus', 189], '0': ['Digit0', 48], ' ': ['Space', 32] }[key];
+      const keyCode = letter ? key.toUpperCase().charCodeAt(0) : brackets ? brackets[1] : { Backspace: 8, Tab: 9, Enter: 13, Escape: 27, End: 35, Home: 36, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, F2: 113, F3: 114, F6: 117, F10: 121, ContextMenu: 93 }[key];
       if (!keyCode) throw new Error(`press: no key code for ${key}`);
       const code = letter ? `Key${key.toUpperCase()}` : brackets ? brackets[0] : key;
       const modifiers = (alt ? 1 : 0) | (ctrl ? 2 : 0) | (meta ? 4 : 0) | (shift ? 8 : 0);
@@ -800,6 +802,11 @@ export async function launch({ chrome = findChrome(), width = 1440, height = 900
     }
     /** A raw DevTools call on the page's own session (benchmarks: Input, Performance, Memory). */
     const cdp = (method, params = {}, options) => call(method, params, top, undefined, options);
+    /**
+     * The same call on the page and on each frame in a process of its own: an Emulation setting made on the page alone
+     * does not reach a frame of another origin.
+     */
+    const cdpFrames = (method, params = {}) => Promise.all([...sessions].filter(askable).map(session => call(method, params, session, method)));
     /** Save what the tab shows now (its viewport, frames included) as a PNG at `file`; its folder is made. */
     async function screenshot(file) {
       const { data } = await onTop('Page.captureScreenshot', { format: 'png' });
@@ -809,7 +816,7 @@ export async function launch({ chrome = findChrome(), width = 1440, height = 900
     }
     /** The `prefers-color-scheme` the tab's pages see ('light' or 'dark'; '' for the system's). */
     const colorScheme = scheme => onTop('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
-    const page = { problems, crashedFrames, urls, evaluate, evaluateAll, evaluateFrames, crashed, waitFor, click, clickTimes, rightClick, hover, dragMouse, dragDrop, type, typeIme, press, close, cdp, screenshot, colorScheme };
+    const page = { problems, crashedFrames, urls, evaluate, evaluateAll, evaluateFrames, crashed, waitFor, click, clickTimes, rightClick, hover, dragMouse, dragDrop, type, typeIme, press, close, cdp, cdpFrames, screenshot, colorScheme };
     async function close() {
       closedAt ??= Date.now();
       pagesOpen.delete(page);
@@ -826,6 +833,13 @@ export async function launch({ chrome = findChrome(), width = 1440, height = 900
       if (userAgent) await send('Emulation.setUserAgentOverride', { userAgent }, top);
       pagesOpen.add(page);
       pages.add(page);
+      if (initialStorage && /^https?:/.test(url)) {
+        await send('Page.addScriptToEvaluateOnNewDocument', {
+          source: `if (window === window.top && location.origin === ${JSON.stringify(new URL(url).origin)}) {
+            for (const [key, value] of Object.entries(${JSON.stringify(initialStorage)})) localStorage.setItem(key, value);
+          }`,
+        }, top);
+      }
       await send('Page.navigate', { url }, top);
       const until = Date.now() + timeout;
       while (!loaded && Date.now() < until) await sleep(100);

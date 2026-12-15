@@ -13,6 +13,7 @@ import { readsWithUnansweredEntries, markEditByPage } from '../editor/unanswered
 import { cellValueOf } from '../model/cell-values.ts';
 import { placedTablesOfSheet } from '../tables/finding.ts';
 import { canOutlineTable } from '../tables/tables-in-view.ts';
+import { optionLabelsOfText } from '../format/conditional/descriptions.ts';
 import { isOptionText } from '../chips/dropdown-options.ts';
 import { parseBooleanText, addTextPrefixQuote } from '../model/cell-text.ts';
 import { selectionOfArea, isSameCell } from '../selection/model.ts';
@@ -154,17 +155,8 @@ export function formatsToComeOfEntry(
     };
   let cellAbove = reads.cellIdAt(sheetId, position.rowIndex - 1, position.columnIndex);
   let dropdownAbove = cellAbove === null ? null : reads.dropdownOf(cellAbove);
-  let optionChosen = dropdownAbove?.options.find(
-    (option: DropdownOption) =>
-      isOptionText(
-        {
-          ...dropdownAbove,
-          options: [option],
-        },
-        text,
-      ),
-  );
-  let fitsControlAbove = dropdownAbove === null ? parseBooleanText(text) !== null : optionChosen !== undefined;
+  let optionChosen = dropdownAbove === null ? null : optionLabelsOfText(text, dropdownAbove);
+  let fitsControlAbove = dropdownAbove === null ? parseBooleanText(text) !== null : optionChosen !== null;
   let followedAt = (column: number): PartsFollowed => {
     let cellAt = (up: number) => reads.cellIdAt(sheetId, position.rowIndex - up, column);
     let [own, above, twoAbove] = [cellAt(0), cellAt(1), cellAt(2)];
@@ -175,7 +167,6 @@ export function formatsToComeOfEntry(
         ...rest,
         cellControl,
       };
-    // Marks typed in the entry itself win over the bold, italic, underline and strikethrough above.
     if (looksKind !== 'marks' || column !== position.columnIndex || rest.font === undefined) return rest;
     let { bold: _bold, italic: _italic, underline: _underline, strikethrough: _strikethrough, ...fontLeft } = rest.font;
     return {
@@ -197,8 +188,9 @@ export function formatsToComeOfEntry(
         ];
   };
   let followedAtEntry = followedAt(position.columnIndex);
-  let isOptionOfDropdown = followedAtEntry.cellControl?.kind === 'dropdown' && optionChosen !== undefined;
-  let { numberFormat: numberFormatAbove, cellControl: controlAbove } = cellAbove === null ? DEFAULT_CELL_FORMAT : reads.formatOf(cellAbove);
+  let isOptionOfDropdown = followedAtEntry.cellControl?.kind === 'dropdown' && optionChosen !== null;
+  let { numberFormat: numberFormatAbove, cellControl: controlAbove } =
+    cellAbove === null ? DEFAULT_CELL_FORMAT : reads.formatOf(cellAbove);
   let isKeptAsText =
     !isOptionOfDropdown &&
     followedAtEntry.numberFormat !== undefined &&
@@ -208,22 +200,25 @@ export function formatsToComeOfEntry(
   let takesNumberFormat =
     isOptionOfDropdown ||
     isKeptAsText ||
-    (parsePlainNumber(text, reads.decimalSign) !== null && NUMBER_KINDS_OF_FORMAT.has(numberFormatAbove.kind) && controlAbove.kind === 'none');
+    (parsePlainNumber(text, reads.decimalSign) !== null &&
+      NUMBER_KINDS_OF_FORMAT.has(numberFormatAbove.kind) &&
+      controlAbove.kind === 'none');
   let { numberFormat, ...withoutNumberFormat } = followedAtEntry;
   let formatOfColumn = (column: number): PartsFollowed => {
     if (column === position.columnIndex) return takesNumberFormat ? followedAtEntry : withoutNumberFormat;
     let { cellControl, ...rest } = followedAt(column);
     let cell = reads.cellIdAt(sheetId, position.rowIndex, column);
     if (cellControl === undefined || cell === null) return rest;
-    return reads.cellOnShowIn(cell) === null || (cellControl.kind === 'checkbox' && reads.cellOf(cell)?.input.kind === 'formula')
+    return reads.cellOnShowIn(cell) === null ||
+      (cellControl.kind === 'checkbox' && reads.cellOf(cell)?.input.kind === 'formula')
       ? {
           ...rest,
           cellControl,
         }
       : rest;
   };
-  let formats = formatRunsOfRow(columns, position.rowIndex, formatOfColumn).flatMap(
-    ({ area, format }: FormatRun) => formatEditsOf(area, format),
+  let formats = formatRunsOfRow(columns, position.rowIndex, formatOfColumn).flatMap(({ area, format }: FormatRun) =>
+    formatEditsOf(area, format),
   );
   let toCome: FormatToCome[] = [];
   for (let column = columns.first; column <= columns.last; column += 1) {
@@ -231,12 +226,7 @@ export function formatsToComeOfEntry(
     let above = reads.cellIdAt(sheetId, position.rowIndex - 1, column);
     let format = formatOfColumn(column);
     if (Object.keys(format).length === 0 || cell === null || above === null) continue;
-    let {
-      numberFormat: numberFormatOfCellAbove,
-      alignment,
-      fillColor,
-      cellControl,
-    } = reads.formatOf(above);
+    let { numberFormat: numberFormatOfCellAbove, alignment, fillColor, cellControl } = reads.formatOf(above);
     let look: LookToCome = {
       ...(format.numberFormat !== undefined && {
         numberFormat: numberFormatOfCellAbove,
@@ -270,7 +260,7 @@ export function formatsToComeOfEntry(
     });
   }
   let isTypedAsText = !isKeptAsText || looksKind !== 'none' || text.startsWith(addTextPrefixQuote(''));
-  let entered = isOptionOfDropdown ? textKeptAsText(optionChosen!.label) : isTypedAsText ? null : textKeptAsText(text);
+  let entered = isOptionOfDropdown ? textKeptAsText(optionChosen!) : isTypedAsText ? null : textKeptAsText(text);
   return {
     formats,
     entered,

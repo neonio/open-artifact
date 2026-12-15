@@ -202,6 +202,27 @@ describe("the daemon's home page: the library page and its settings", { skip: sk
     }
   });
 
+  it('shows Settings → Access and the Shell’s Share button in Brazilian Portuguese', T, async t => {
+    if (!fs.existsSync(path.join(repoRoot, 'dist', 'daemon', 'shell', 'index.html'))) return t.skip('the Shell is not built (npm run build)');
+    const pt = await launch({ args: ['--lang=pt-BR', '--accept-lang=pt-BR'] });
+    try {
+      const home = await pt.load(`${ctx.daemon.origin}/#settings/access`, { ready: SECTION('access'), ignore: IGNORE });
+      assert.deepEqual(home.problems, []);
+      assert.equal(await home.evaluate('document.documentElement.lang'), 'pt-BR');
+      assert.deepEqual(await home.evaluate(TABS), [['Artefatos', null], ['Configurações', 'page']]);
+      assert.equal(await home.evaluate("document.querySelector('.oa-set-nav-item[data-section=access]').textContent.trim()"), 'Acesso e limites');
+      await home.close();
+
+      const shell = await pt.load(`${ctx.daemon.origin}/a/${ctx.mine.id}`, { ready: "!!document.querySelector('iframe[name]')", ignore: IGNORE });
+      assert.deepEqual(shell.problems, []);
+      assert.equal(await shell.evaluate('document.documentElement.lang'), 'pt-BR');
+      assert.equal(await shell.evaluate("document.querySelector('header button[aria-label=Compartilhar]')?.textContent.trim()"), 'Compartilhar');
+      await shell.close();
+    } finally {
+      await pt.close();
+    }
+  });
+
   it('Settings → Access saves the limits into models.json', T, async () => {
     const page = await ctx.browser.load(`${ctx.daemon.origin}/#settings/access`, { ready: "!!document.querySelector('[data-limit=perArtifactPerHour]')", ignore: IGNORE });
     try {

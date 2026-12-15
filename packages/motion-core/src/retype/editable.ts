@@ -22,6 +22,14 @@ export interface ShownText {
   id?: string;
   /** On the picture now. */
   seen: boolean;
+  /** It is in a duplicate made by hand: the duplicate's entry id and, when the node is in one of its lines, that line's key and words. */
+  copy?: CopiedText;
+}
+
+export interface CopiedText {
+  id: string;
+  key?: string;
+  text?: string;
 }
 
 /**

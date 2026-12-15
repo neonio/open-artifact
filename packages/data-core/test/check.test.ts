@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { checkDataProject, dataHistoryIgnores, DASH_META_PATH, scaffoldDataProject } from '../src/index.ts';
+import { checkDataProject, dashboardCheckSummary, dataHistoryIgnores, DASH_META_PATH, scaffoldDataProject } from '../src/index.ts';
 import type { CheckFinding, DataCheckContext } from '../src/index.ts';
 
 const BLOB = '0123456789abcdef0123456789abcdef';
@@ -194,6 +194,35 @@ describe('check', () => {
     assert.ok(lines.some((line) => line.startsWith('warning edit is the page’s {by, byAt}')));
   });
 
+  it('warns when a file’s updated.at has no clock time or zone', () => {
+    const warnings = (at: string): string[] =>
+      checkDataProject(project({ ...GOOD, 'datasets/costs': { ...GOOD['datasets/costs'], updated: { at, by: 'agent' } } }), CONTEXT)
+        .filter((finding) => finding.file === 'db/datasets/costs.json' && finding.level === 'warning')
+        .map((finding) => finding.message);
+    const dateOnly = warnings('2026-01-01');
+    assert.equal(dateOnly.length, 1);
+    assert.match(dateOnly[0] as string, /^updated\.at "2026-01-01": write the time now from a clock/);
+    assert.equal(warnings('2026-01-01T09:30').length, 1);
+    assert.deepEqual(warnings('2026-01-01T09:30:00+02:00'), []);
+    assert.deepEqual(warnings('2026-01-01T09:30:00.000Z'), []);
+  });
+
+  it('checks each calc against the inputs its own declaration lists', () => {
+    const body = Array.from({ length: 60 }, (_, i) => `const v${i} = ${i};`).join(' ');
+    const page = `<b data-source="sales" data-field="n"></b><div data-source="costs"></div><img src="/_blob/${BLOB}"><script>
+      dash.calc('constant', {fn: () => 42});
+      const chart = {inputs: ['display-only']};
+      dash.calc('derived', {fn: (constant, missing) => { ${body} return constant; }, inputs: ['constant', 'missing']});
+    </script>`;
+    const found = errors(checkDataProject(project({ ...GOOD, 'files/index.html': { text: page } }), CONTEXT));
+    assert.deepEqual(found, [['db/files/index.html.json', 'dash.calc("derived") reads input "missing", which is no dataset or calc.']]);
+  });
+
+  it('reads a semicolon CSV as rows', () => {
+    const findings = checkDataProject(project(GOOD), { ...CONTEXT, readBlob: (id) => (id === BLOB ? 'region;amount\nEU;1,5\n' : null) });
+    assert.deepEqual(errors(findings), []);
+  });
+
   it('accepts the page\'s own edit stamp and only notes one the agent wrote', () => {
     const stamped = (edit: unknown): string[] =>
       checkDataProject(project({ ...GOOD, 'datasets/costs': { ...GOOD['datasets/costs'], edit } }), CONTEXT)
@@ -279,5 +308,34 @@ describe('saved rows', () => {
   it('lists the store among the kinds a source can have', () => {
     const findings = checkDataProject(project({ ...GOOD, 'datasets/odd': { title: 'Odd', source: { kind: 'sheet' } } }), CONTEXT);
     assert.ok(errors(findings).some(([, message]) => message === 'source.kind "sheet" isn’t one the page loads; use "call", "file" or "store".'));
+  });
+});
+
+describe('browser check summary', () => {
+  const path = 'data/users/owner/check';
+  const files = { 'files/index.html': { text: '<p>February</p>' } };
+
+  it('does not treat a missing report as success or pick up another reader\u2019s status', () => {
+    assert.equal(dashboardCheckSummary(project({})), undefined);
+    const docs = project({ ...files, 'data/users/guest/check': { status: 'passed' } });
+    const summary = dashboardCheckSummary(docs);
+    assert.equal(summary?.status, null);
+    assert.match(summary?.note ?? '', /data\/users\/owner\/runs/);
+    assert.equal(dashboardCheckSummary(docs, { ownerId: 'guest' })?.status, 'passed');
+    for (const value of ['{', null, [], { status: 'constructor' }, { status: 'none' }]) {
+      assert.equal(dashboardCheckSummary(project({ ...files, [path]: value }))?.status, null);
+    }
+  });
+
+  it('identifies progress, failure and reports older than the page', () => {
+    for (const status of ['passed', 'checking', 'not_shown', 'still_loading', 'failed']) {
+      const docs = project({ ...files, [path]: { status, at: 9, page: [{ message: 'omitted' }] } });
+      const check = dashboardCheckSummary(docs, { modifiedAt: (name) => name === path ? 10 : 11 });
+      assert.equal(check?.status, status);
+      assert.equal(check?.at, 9);
+      assert.equal(check?.stale, true);
+      assert.ok(!JSON.stringify(check).includes('omitted'));
+      assert.equal(dashboardCheckSummary(docs, { modifiedAt: () => 10 })?.stale, undefined);
+    }
   });
 });

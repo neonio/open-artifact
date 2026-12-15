@@ -1,0 +1,11 @@
+{
+  "v": 3, "createdOnFiles": {"v": 1, "at": "2026-12-12T18:00:00Z"}, "title": "Saturday Press",
+  "launch": {"view": "canvas"}, "pages": [{"id":"shop","name":"Shop"},{"id":"parts","name":"Components"}],
+  "boards": {
+    "Main.dc.html": {"x":0,"y":0,"w":390,"h":844,"page":"shop","title":"Play shop","is_interactive":true},
+    "List.dc.html": {"x":480,"y":0,"w":390,"h":844,"page":"shop"},
+    "Detail.dc.html": {"x":960,"y":0,"w":390,"h":844,"page":"shop"},
+    "Card.dc.html": {"x":0,"y":0,"w":342,"h":112,"page":"parts"}
+  },
+  "order": ["Main.dc.html","List.dc.html","Detail.dc.html","Card.dc.html"], "notes": {}, "designSystems": []
+}

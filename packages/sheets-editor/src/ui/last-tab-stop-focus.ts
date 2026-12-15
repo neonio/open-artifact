@@ -32,7 +32,15 @@ export function focusLastTabStopOfPage(page: HTMLElement | null): HTMLElement | 
 }
 export const FOCUSABLE_ELEMENTS_SELECTOR = `a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [${ENTRY_EDITOR_ATTRIBUTE}], [tabindex]`;
 export const isReachableTabStop = (element: HTMLElement): boolean =>
-  element.tabIndex >= 0 && element.closest('[inert], [hidden]') === null && element.getClientRects().length > 0;
+  element.tabIndex >= 0 && isTabStopReachable(element);
 export const SKIPPED_TAB_STOP_SELECTOR = `[data-base-ui-focus-guard], [${ERRORS_NOTICE_TAB_STOP_ATTRIBUTE}]`;
+
+/** The elements in a container the Tab key can reach, in the order of the page. */
+export const tabStopsIn = (container: ParentNode): HTMLElement[] =>
+  [...container.querySelectorAll<HTMLElement>(FOCUSABLE_ELEMENTS_SELECTOR)].filter(isReachableTabStop);
 export const isShownTabStop = (element: HTMLElement): boolean =>
   isReachableTabStop(element) && element.closest(SKIPPED_TAB_STOP_SELECTOR) === null;
+
+/** Whether an element is drawn and outside anything inert or hidden. */
+export const isTabStopReachable = (element: Element): boolean =>
+  element.closest('[inert], [hidden]') === null && element.getClientRects().length > 0;

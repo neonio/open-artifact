@@ -1,5 +1,5 @@
-/** The top bar's Export menu: Word, PDF (Letter or A4), Markdown or HTML; a doc of several tabs then asks which. */
-import { ChromeButton, ChromeMenu, ChromeMenuItem, ChromeSubmenu } from '@openartifactsai/editor-kit/react';
+/** The top bar's Export menu: Word, PDF (Letter or A4), Markdown, HTML or plain text; a doc of several tabs then asks which. */
+import { useExportAllowed, ChromeButton, ChromeMenu, ChromeMenuItem, ChromeSubmenu } from '@openartifactsai/editor-kit/react';
 import type { DocExportFormat, DocPaper } from '@openartifactsai/runtime/doc-api';
 import { Download } from 'lucide-react';
 import { type ReactNode } from 'react';
@@ -12,11 +12,12 @@ import { useTopBar } from './store.ts';
 const DESCRIBED: Record<DocExportFormat, string> = {
   docx: 'as a Word document',
   pdf: 'as a PDF to read or print',
-  markdown: 'as plain text',
+  markdown: 'as a plain-text Markdown file',
   html: 'as a web page',
+  text: 'as a plain .txt file',
 };
 
-const FILE_LABEL: Record<DocExportFormat, string> = { docx: 'Word (.docx)', pdf: 'PDF (.pdf)', markdown: 'Markdown (.md)', html: 'HTML (.html)' };
+const FILE_LABEL: Record<DocExportFormat, string> = { docx: 'Word (.docx)', pdf: 'PDF (.pdf)', markdown: 'Markdown (.md)', html: 'HTML (.html)', text: 'Text (.txt)' };
 
 function Item({ format, paper, label, description }: { format: DocExportFormat; paper?: DocPaper; label: string; description?: string }): ReactNode {
   const exporting = useTopBar(state => state.exporting);
@@ -30,7 +31,7 @@ function Item({ format, paper, label, description }: { format: DocExportFormat; 
 
 export function ExportMenu(): ReactNode {
   const ready = useDocs(state => state.phase.kind === 'ready');
-  if (!ready || !maybeSession() || !mayExportDoc()) return null;
+  if (!useExportAllowed(maybeSession()?.downloads) || !ready || !maybeSession() || !mayExportDoc()) return null;
   const paper = defaultPaper();
   return (
     <ChromeMenu
@@ -49,6 +50,7 @@ export function ExportMenu(): ReactNode {
       </ChromeSubmenu>
       <Item format="markdown" label={FILE_LABEL.markdown} description={`The document ${DESCRIBED.markdown}`} />
       <Item format="html" label={FILE_LABEL.html} description={`The document ${DESCRIBED.html}`} />
+      <Item format="text" label={FILE_LABEL.text} description={`The document ${DESCRIBED.text}`} />
     </ChromeMenu>
   );
 }

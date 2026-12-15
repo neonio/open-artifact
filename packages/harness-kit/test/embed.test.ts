@@ -117,6 +117,31 @@ describe('embedArtifact in a frame', () => {
     assert.equal(win.listeners.size, 0);
   });
 
+  it('tells the host\'s sidebar in its hello, again when it opens or closes, and hears the page\'s ask', () => {
+    const win = new FakeWindow();
+    const frame = fakeFrame(`${SHELL}/a/art_aaaaaaaaaa`);
+    const asked: boolean[] = [];
+    const view = embedArtifact(frame, { window: win, sidebar: true, onSidebar: (show) => asked.push(show) });
+    win.dispatch(shellHello, SHELL, frame.contentWindow);
+    assert.equal(frame.sent[0]!.message.sidebar, true);
+    view.setSidebar(true);
+    assert.equal(frame.sent.length, 1, 'no change: nothing sent');
+    view.setSidebar(false);
+    assert.equal(frame.sent.length, 2);
+    assert.equal(frame.sent[1]!.message.sidebar, false);
+    win.dispatch({ openArtifacts: 'sidebar', show: true }, SHELL, frame.contentWindow);
+    win.dispatch({ openArtifacts: 'sidebar', show: 'yes' }, SHELL, frame.contentWindow);
+    assert.deepEqual(asked, [true]);
+
+    const plain = fakeFrame(`${SHELL}/a/art_aaaaaaaaaa`);
+    const quiet: boolean[] = [];
+    embedArtifact(plain, { window: win, onSidebar: (show) => quiet.push(show) });
+    win.dispatch(shellHello, SHELL, plain.contentWindow);
+    assert.equal('sidebar' in plain.sent[0]!.message, false, 'a host without a sidebar says nothing of one');
+    win.dispatch({ openArtifacts: 'sidebar', show: false }, SHELL, plain.contentWindow);
+    assert.deepEqual(quiet, []);
+  });
+
   it('turns links, saved files, comments and close into callbacks; opens links itself without onOpenExternal', () => {
     const win = new FakeWindow();
     const frame = fakeFrame(`https://oa.example.com/a/art_aaaaaaaaaa`);
@@ -163,6 +188,20 @@ describe('embedArtifact in a frame', () => {
     win.dispatch({ openArtifacts: 'some_future_message', x: 1 }, SHELL, plainFrame.contentWindow);
     assert.equal(plainFrame.sent.length, 1, 'nothing answered');
     assert.deepEqual(errors, []);
+  });
+
+  it('home sets caps home; onOpenBrowser sets caps browser and hears open_browser', () => {
+    const win = new FakeWindow();
+    const frame = fakeFrame(`${SHELL}/a/art_aaaaaaaaaa`);
+    const seen: string[] = [];
+    embedArtifact(frame, { window: win, home: true, onClose: () => seen.push('close'), onOpenBrowser: (url) => seen.push(`browser:${url}`) });
+    win.dispatch(shellHello, SHELL, frame.contentWindow);
+    assert.deepEqual(frame.sent[0]!.message.caps, { home: true, browser: true });
+    win.dispatch({ openArtifacts: 'open_browser', url: `${SHELL}/a/art_aaaaaaaaaa#page=Sheet2` }, SHELL, frame.contentWindow);
+    win.dispatch({ openArtifacts: 'open_browser', url: 'javascript:alert(1)' }, SHELL, frame.contentWindow);
+    win.dispatch({ openArtifacts: 'close' }, SHELL, frame.contentWindow);
+    assert.deepEqual(seen, [`browser:${SHELL}/a/art_aaaaaaaaaa#page=Sheet2`, 'close'], 'only an http(s) address');
+    assert.deepEqual(win.opened, [], 'the kit opens nothing itself');
   });
 
   it('model use with the bar hidden: onModelUse and onModelNotice hear the Shell; a bad scope is dropped', () => {

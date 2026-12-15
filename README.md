@@ -53,14 +53,14 @@ adapters. Apps not written in JavaScript use the stdio bridge (`open-artifacts h
 
 | Type | What you get | Folder marker | Exports | Guides |
 |---|---|---|---|---|
-| **Slides** | A 1920×1080 (or 4:3) deck: slide rail, overview, speaker notes, builds, transitions, presenter mode, polygon picture frames | `project/deck.json` | PDF, PPTX, HTML, PNG | [Guide](docs/types/slides.md) · [SKILL](artifact-types/slides/SKILL.md) |
+| **Slides** | A 1920×1080 (or 4:3) deck: slide rail, overview, speaker notes, builds, transitions, presenter mode, editable diagrams, layout checks, polygon picture frames | `project/deck.json` | PDF, PPTX, HTML, PNG | [Guide](docs/types/slides.md) · [SKILL](artifact-types/slides/SKILL.md) |
 | **Design** | An infinite canvas of live `.dc.html` artboards: screens, components, click-through prototypes, notes, pages | `project/canvas.json` | PNG, JPEG, PDF, HTML | [Guide](docs/types/design.md) · [SKILL](artifact-types/design/SKILL.md) |
-| **Design System** | A brand book: tokens, colors with contrast checks, type specimens, live component previews, assets. Designs, decks, dashboards, and films can install it | `project/design-system.json` | — | [Guide](docs/types/design-system.md) · [SKILL](artifact-types/design-system/SKILL.md) |
+| **Design System** | Searchable brand book with theme tokens, contrast checks, typography, component previews and assets. Install a copy in Design, Slides, Data or Motion | `project/design-system.json` | Whole folder (.zip) | [Guide](docs/types/design-system.md) · [SKILL](artifact-types/design-system/SKILL.md) |
 | **Whiteboard** | A shared infinite board: stickies, shapes, arrows, ink, images, tables, embeds, live cursors, timer | `db/board/meta.json` | PNG, GIF, MP4 | [Guide](docs/types/whiteboard.md) · [SKILL](artifact-types/whiteboard/SKILL.md) |
 | **Sheets** | A shared spreadsheet: several sheets of cells, a full formula engine, number formats, borders, merged cells, tables with filters, dropdowns, checkboxes, conditional formats, frozen and grouped rows, charts from cells, CSV import, cell history, formulas, rules and charts from words with your own model | `sheet/sheet.json` | XLSX, CSV | [Guide](docs/types/sheets.md) · [SKILL](artifact-types/sheets/SKILL.md) |
-| **Data** | A live dashboard or report: datasets from CSV/JSON/text uploads, live MCP connector queries or calculations, drawn by a plain HTML/CSS/d3 page; Sources shows where each number comes from; filters, hand edits, remix drafts | `db/dash/meta.json` | PDF, HTML, JSON | [Guide](docs/types/data.md) · [SKILL](artifact-types/data/SKILL.md) |
-| **Docs** | A living document in tabs: headings, lists, tables, pictures, dates, mentions and dropdowns; suggested edits to accept or reject, comments, a version history per tab; imports Markdown, Word and PDF | `doc/doc.json` | Markdown, Word, PDF, HTML | [Guide](docs/types/docs.md) · [SKILL](artifact-types/docs/SKILL.md) |
-| **Motion** | A short animated film: scenes in HTML/CSS/JS drawn from time, a generated score, rough cut then final, captions and voiceover; retype, recolor, refont, recut and restyle by hand; comments pinned to a moment or a spot in the frame | `db/film/meta.json` | MP4, GIF, HTML, ZIP | [Guide](docs/types/motion.md) · [SKILL](artifact-types/motion/SKILL.md) |
+| **Data** | Live dashboards and reports from uploads, MCP queries and calculations. Trace a number, search the page, link to a chart, follow a teammate or edit a draft. | `db/dash/meta.json` | PDF, HTML, JSON | [Guide](docs/types/data.md) · [SKILL](artifact-types/data/SKILL.md) |
+| **Docs** | A living document in tabs: headings, lists, tables, charts, diagrams, pictures, dates, mentions and dropdowns; suggested edits to accept or reject, comments, a version history per tab; imports Markdown, Word and PDF | `doc/doc.json` | Markdown, plain text, Word, PDF, HTML | [Guide](docs/types/docs.md) · [SKILL](artifact-types/docs/SKILL.md) |
+| **Motion** | Animated films with sound, captions, scene timing and frame comments. Recording and alternate cuts are optional. | `db/film/meta.json` | MP4 and GIF, optionally MOV, HTML and ZIP | [Guide](docs/types/motion.md) · [SKILL](artifact-types/motion/SKILL.md) |
 | **Page** | A free HTML page the agent writes whole: a widget, tool, mini game or explainer page, with the runtime capabilities it declares (a shared database, uploads, comments, live messages, a model you pick, your connectors' tools); publishes to a self-hosted Node or Cloudflare site | `index.html` | — | [Guide](docs/types/page.md) · [SKILL](artifact-types/page/SKILL.md) |
 
 Each type folder is a self-contained skill: `SKILL.md` tells the agent how to write it, `reference/` documents the
@@ -80,8 +80,8 @@ If you already have Open Artifacts, let it do this instead, from the plugin it c
 works offline). With Open Artifacts Desktop (**Agent plugins** in the sidebar) or the command line
 (`npm install -g @openartifactsai/cli`), it finds your agent apps, shows the plugin version in each, and installs,
 updates or removes the plugin for Claude Code, Codex, GitHub Copilot CLI, Grok Build, Cursor, Antigravity, Hermes,
-Devin, Pi, OMP, MiniMax Code and DeepSeek Harness (its app on macOS, or npm's `dsh` on PATH), and on macOS Orca and
-WorkBuddy:
+Devin, Pi, OMP, OpenCode, MiniMax Code and DeepSeek Harness (its app on macOS, or npm's `dsh` on PATH), and on macOS
+Orca and WorkBuddy:
 
 ```bash
 open-artifacts agents list
@@ -101,7 +101,7 @@ own repository with the app's own commands. Keep to one way per computer;
 | Agent app | Install |
 |---|---|
 | [Claude Code](plugins/claude-code/README.md) (CLI, desktop, IDE) | Run `claude plugin marketplace add openartifactsai/open-artifacts-claude-code`, then `claude plugin install open-artifacts@open-artifacts`. |
-| [Codex](plugins/codex/README.md) (CLI, app) and ChatGPT desktop | Run `codex plugin marketplace add openartifactsai/open-artifacts-codex`, then install **Open Artifacts** in Plugins. |
+| [Codex](plugins/codex/README.md) (CLI, app) and ChatGPT desktop | Run `codex plugin marketplace add openartifactsai/open-artifacts-codex`, then install **Open Artifacts** in Plugins. Restart Codex and approve the hooks in `/hooks` after installation and each update. |
 | [Cursor](plugins/cursor/README.md) | Run `git clone --depth 1 https://github.com/openartifactsai/open-artifacts-cursor ~/.cursor/plugins/local/open-artifacts`, then run **Developer: Reload Window**. |
 | [GitHub Copilot](plugins/copilot/README.md) CLI | Run `copilot plugin marketplace add openartifactsai/open-artifacts-copilot`, then `copilot plugin install open-artifacts@open-artifacts`. |
 | [GitHub Copilot](plugins/copilot/README.md) in VS Code | Clone `https://github.com/openartifactsai/open-artifacts-copilot`, run **Chat: Install Plugin from Source** and select the cloned folder. |
@@ -118,7 +118,8 @@ own repository with the app's own commands. Keep to one way per computer;
 | [DeepSeek Harness](https://www.npmjs.com/package/dsh-open-artifacts) | In Plugins, choose **Add plugin** and enter `dsh-open-artifacts` as the npm package. In the CLI, run `dsh plugin --profile web add dsh-open-artifacts` for the web profile (without dsh installed, `npx -p @deepseek-ai/dsh dsh plugin --profile web add dsh-open-artifacts`; pnpm is needed). |
 | [Pi](plugins/pi/README.md) | Run `pi install npm:pi-open-artifacts`, then start a new Pi session. |
 | [OMP](plugins/omp/README.md) | Run `omp plugin install npm:omp-open-artifacts`, then start a new OMP session. |
-| [Hermes Agent](plugins/hermes/README.md) | Clone `https://github.com/openartifactsai/open-artifacts-hermes` as `~/.hermes/plugins/open-artifacts`, run `hermes plugins enable open-artifacts`, and allow it to start turns with `hermes config set plugins.entries.open-artifacts.allow_gateway_injection true`. |
+| [OpenCode](plugins/opencode/README.md) (OpenCode 2) | Run `opencode plugin add opencode-open-artifacts`, then start a new session. |
+| [Hermes Agent](plugins/hermes/README.md) | Clone `https://github.com/openartifactsai/open-artifacts-hermes` as `~/.hermes/plugins/open-artifacts`, run `hermes plugins enable open-artifacts`, and allow it to start turns with `hermes config set plugins.entries.open-artifacts.allow_gateway_injection true`. For a shared gateway, [link each profile to its own account](plugins/hermes/README.md#multiple-profiles-in-one-gateway). |
 
 To upgrade, run your app's update command from the linked guide (`claude plugin update`, `codex plugin marketplace
 upgrade`, `copilot plugin update`, `devin plugins update`, `git pull` in a cloned folder): each release updates these
@@ -135,8 +136,9 @@ working, and its runtime keeps updating, until you switch. To switch, run `open-
 uninstall it and install `open-artifacts` as above; [Switching from the `open-artifact` plugin](plugins/README.md#switching-from-the-open-artifact-plugin) has the
 details, and each app's guide the commands.
 
-In DeepSeek Harness, use **Update** on the Open Artifacts page when a new version is offered. If you previously
+In DeepSeek Harness, use **Update** on the Open Artifacts page to update the plugin. If you previously
 linked a local checkout, remove the linked plugin in Plugins and add `dsh-open-artifacts` from npm.
+You can leave the plugin enabled when installing a DeepSeek Harness desktop update.
 
 In a new session, try one of these prompts.
 
@@ -230,8 +232,9 @@ node scripts/build-plugins.mjs
 For local plugin development, use `dist/plugins/` wherever the installation guides use the extracted folder.
 
 To run Desktop from the latest local sources with hot updates, use `npm run desktop` at the repository root. It
-installs missing dependencies, builds the runtime and app, and watches changes. React/CSS update in place; main-process,
-preload and runtime changes rebuild and restart. The development profile is `.desktop-dev/`, the daemon port is 4890;
+installs missing dependencies, builds the runtime and app, and watches changes. React/CSS update in place; runtime changes
+rebuild and restart only the daemon (the open tabs reload); main-process and preload changes wait until you type `r`
+in its terminal, so the app never jumps to the front by itself. The development profile is `.desktop-dev/`, the daemon port is 4890;
 override them with `npm run desktop -- --home /tmp/oa-desktop --port 4891`. Your agents use another daemon, so to
 build artifacts with them from Desktop, run `npm run desktop -- --shared-home`. See the [Desktop development guide](apps/desktop/DEVELOPMENT.md).
 
@@ -252,7 +255,7 @@ node scripts/build-wasm.mjs   # needs cargo + wasm32-unknown-unknown, wasm-bindg
 
 `node scripts/build-npm.mjs` stages the npm packages in `dist/npm/`: the `@openartifactsai/*` libraries (compiled to
 JavaScript with type declarations), `@openartifactsai/cli` (the `open-artifacts` command with the daemon vendored),
-`dsh-open-artifacts`, `pi-open-artifacts` and `omp-open-artifacts`. To release:
+`dsh-open-artifacts`, `pi-open-artifacts`, `omp-open-artifacts` and `opencode-open-artifacts`. To release:
 
 1. Raise the versions (every package and plugin manifest shares one version).
 2. Run `node scripts/changelog.mjs` for the commits since the last tag, and add a `## [x.y.z] - date` entry at the top
@@ -307,7 +310,7 @@ See [desktop release setup](apps/desktop/RELEASING.md).
 | `packages/sheets-core`, `sheets-editor` | Sheets model (workbook, cells, styles, tables, charts) and editor. |
 | `packages/data-core`, `data-editor` | Data model (datasets, queries, rules, the dashboard page) and editor. |
 | `packages/docs-core`, `docs-editor` | Docs model (blocks and characters with ids, ops, suggestions, markdown) and editor. |
-| `packages/motion-core`, `motion-stage`, `motion-audio`, `motion-export`, `motion-editor` | Motion model (film store, scenes, by-hand records), the sandboxed stage and its `kit`, score synthesis, MP4/GIF/HTML/ZIP export, and the player. |
+| `packages/motion-core`, `motion-stage`, `motion-audio`, `motion-export`, `motion-editor` | Film documents, keyframes, the sandboxed stage and its `kit`, audio synthesis and mixing, the timeline editor and exports. |
 | **Shared** | |
 | `packages/live-store` | Live document sync shared by Whiteboard, Data and Motion. |
 | `packages/ui`, `editor-kit`, `export-kit` | UI kit (Base UI + Tailwind), what editors share (comments, history, presence…), browser-side exports. |

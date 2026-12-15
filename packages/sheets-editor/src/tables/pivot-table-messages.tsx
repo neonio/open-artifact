@@ -263,9 +263,12 @@ export const pivotTableMessages = {
     }),
   cellNotFound: (): string =>
     translateMessage({
-      defaultMessage: 'Enter one cell, or select a cell and press Use selection.',
-      id: '1Gatrf70lf',
-    }),
+      defaultMessage: 'Enter one cell, or select a cell and press {button}.',
+      id: 'myQ5wdEt+Q',
+    },
+      {
+        button: pivotTableMessages.takeSelection(),
+      },),
   oneValueWithColumns: (): string =>
     translateMessage({
       defaultMessage: 'With a field in Columns, a pivot table shows only one value.',
@@ -357,6 +360,6 @@ export const pivotOutOfDateWords = (isTableClear: boolean): string =>
   isTableClear ? pivotTableMessages.outOfDate() : pivotTableMessages.mayBeOutOfDate();
 export const PivotTableOutOfDateBar = React.memo(function ({ isTableClear, onPress, onKeyDown, className, style, ref }: PivotTableOutOfDateBarProps) {
   let labelId = React.useId();
-  return <fieldset ref={ref} aria-labelledby={labelId} className={`sheet-own-filter-bar sheet-pivot-table-bar ${className}`} style={style}><ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onKeyDown}><div className="sheet-own-filter-parts" data-stays-in-one-row><span className="sheet-own-filter-glyph"><Icon name="Table" customSize={14} /></span><span id={labelId} className="min-w-0 self-center">{pivotOutOfDateWords(isTableClear)}</span>{onPress !== null &&
+  return <fieldset ref={ref} aria-labelledby={labelId} className={`sheet-own-filter-bar sheet-pivot-table-bar ${className}`} style={style}><ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onKeyDown}><div className="sheet-own-filter-parts" data-stays-in-one-row><span className="sheet-own-filter-glyph"><Icon name="Table" size="sm" /></span><span id={labelId} className="min-w-0 self-center">{pivotOutOfDateWords(isTableClear)}</span>{onPress !== null &&
             <Button variant="secondary" size="xs" className="shrink-0" onClick={onPress}>{isTableClear ? pivotTableMessages.update() : pivotTableMessages.howToFix()}</Button>}</div></ContentsBox></fieldset>;
 });

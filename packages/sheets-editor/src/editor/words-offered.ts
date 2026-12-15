@@ -11,7 +11,7 @@ import { addTextPrefixQuote } from '../model/cell-text.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { PageState, WordsOffered } from '../state/initial-state.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
-import type { CellEntryTyped, KeyPress, WordsOfferedPressed, WordsOfferedShown } from '../state/event-reducer.ts';
+import type { CellEntryTyped, KeyPress, PageEvent, WordsOfferedPressed, WordsOfferedShown } from '../state/event-reducer.ts';
 import type { PlacedTableOnSheet } from '../grid/sticky-headers.ts';
 export function isCellPlainForWordsOffer(state: PageState, reads: ReadsWithTextMeasurer, cellRef: CellId): boolean {
   let position = reads.positionOfCell(cellRef);
@@ -144,23 +144,34 @@ export function keepWordsOffered(
   before: Pick<PageState, 'scrollTop' | 'scrollLeft' | 'workbookChangeCount'>,
   state: PageState,
   reads: ReadsWithTextMeasurer,
-  isTypingOn: boolean,
+  event: PageEvent,
 ): PageState {
   let { wordsOffered, mode } = state;
   if (wordsOffered === null) return state;
-  let isStillAtCell =
-    mode.kind === 'editing' &&
-    mode.typingIn === 'cell' &&
-    (mode.text === wordsOffered.typed || (isTypingOn && !wordsOffered.isGone)) &&
-    isSameCell(wordsOffered.cellId, activeAnchorCell(state, reads)) &&
-    state.menu === null &&
-    state.peopleList === null &&
-    state.dropdown === null;
-  let isViewStill =
-    state.scrollTop === before.scrollTop && state.scrollLeft === before.scrollLeft && state.workbookChangeCount === before.workbookChangeCount;
+  let isTypingInCell = event.kind === 'editTextChanged' && event.typingIn === 'cell',
+    { isEntryBeingSaved, ...offeredNotSaving } = wordsOffered,
+    isOwnSaveDone = isEntryBeingSaved === !0 && event.kind === 'workbookChanged' && !event.isUnasked,
+    isStillAtCell =
+      mode.kind === 'editing' &&
+      mode.typingIn === 'cell' &&
+      (mode.text === wordsOffered.typed || (isTypingInCell && !wordsOffered.isGone)) &&
+      isSameCell(wordsOffered.cellId, activeAnchorCell(state, reads)) &&
+      state.menu === null &&
+      state.peopleList === null &&
+      state.dropdown === null,
+    isViewStill =
+      state.scrollTop === before.scrollTop &&
+      state.scrollLeft === before.scrollLeft &&
+      (state.workbookChangeCount === before.workbookChangeCount || isOwnSaveDone);
   if (!isStillAtCell) return withoutWordsOffered(state);
   let isStillOffered = wordsOffered.isGone || isCellPlainForWordsOffer(state, reads, wordsOffered.cellId);
-  return isViewStill && isStillOffered ? state : hideWordsOffered(state);
+  if (!isViewStill || !isStillOffered) return hideWordsOffered(state);
+  return event.kind === 'editAnswered' && event.ifQueued.isSaveOfOpenEntry === !0
+    ? {
+        ...state,
+        wordsOffered: offeredNotSaving,
+      }
+    : state;
 }
 export const MAX_ROWS_SEARCHED_FOR_WORDS = 1000;
 export const MAX_OFFERED_WORDS_LENGTH = 50;
@@ -188,3 +199,14 @@ export const hideWordsOffered = (state: PageState): PageState =>
         },
       }
     : withoutWordsOffered(state);
+
+export const markEntryBeingSaved = (state: PageState): PageState =>
+  state.wordsOffered === null
+    ? state
+    : {
+        ...state,
+        wordsOffered: {
+          ...state.wordsOffered,
+          isEntryBeingSaved: true,
+        },
+      };

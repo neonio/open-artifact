@@ -2,7 +2,7 @@
 
 Each scene's picture lives on one canvas placed beneath its text: the scene's backdrop, made with `FX.backdrop`. Its `paint` steps redraw the ground, the sky and the set on every frame, in film pixels, while its `thing` rows draw the plan's things, each with a row of its own in Layers. Both work with ordinary 2D canvas calls plus the `FX` helpers tabled at the end of this page. Anything a person might retype or restyle is HTML layered above the canvas — the words, screenshots and product screens, logo and icons, photos and clips — and paint never covers any of it.
 
-**Two exceptions.** An overlay (transparent ground, motion.md §6) has no backdrop to paint. When the film is on brand (motion.md §2) or the look is flat, follow motion.md ahead of this page: shapes stay flat, and grain, vignettes, glows and gradients appear only where the brand itself uses them.
+**Exceptions.** An overlay (transparent ground, motion.md §6) has no backdrop to paint. On brand (motion.md §2), grain, vignettes, glows and gradients appear only where the brand itself uses them. A flat look is painted as flat.md says: read that page first.
 
 ## A scene
 
@@ -29,7 +29,8 @@ kit.scene('field', {
 ```
 
 - **Each scene has one backdrop, inside its `.ground`.** Write the markup first, then call `FX.backdrop(kit, { into: ground, flat, label })`: `label` names the backdrop in Layers, and `flat` is a CSS color that stands in wherever the picture can't be drawn.
-- **`bg.paint((c, d, f) => …)` hands back a function.** Every `render` calls it, and anything the picture depends on goes in as plain values. Inside, `c` is the 2D context, scaled to film pixels (x runs 0 to `f.W`, y runs 0 to `f.H`); `d` is the value you handed in; `f` holds `{W, H, pw, ph, px, T}` — the size in real pixels (`pw`, `ph`), the number of real pixels per film pixel (`px`), and the whole film's clock (`T`). A step made with `bg.paint(fn, { still: true })` is redrawn only when `d` changes, and such a step must not read `f.T`.
+- **`bg.paint((c, d, f) => …)` hands back a function.** Every `render` calls it, and anything the picture depends on goes in as plain values. Inside, `c` is the 2D context, scaled to film pixels (x runs 0 to `f.W`, y runs 0 to `f.H`); `d` is the value you handed in; `f` holds `{W, H, pw, ph, px, T}` — the size in real pixels (`pw`, `ph`), the number of real pixels per film pixel (`px`), and the whole film's clock (`T`). When you paste a scene, `f.T` follows its original timeline. Use `bg.paint(fn, { still: true })` for work independent of time. Pass every varying input in `d`. A keyed `kit.control` or a `kit.controlSum` read inside the callback makes even a still layer follow the timeline. Size, color and effect changes can also trigger a redraw.
+- **Color the painted surface.** Call `bg.grade({ warmth: 0.2, exposure: -0.3 })` inside `render` for a warmer, darker frame. Omit it on the next frame to clear the effect. The last call in a frame applies to the whole backdrop, leaving text and other scene layers alone. Values default to zero. `exposure` ranges from -2 to 2 stops. `warmth`, `tint`, `saturation` and `contrast` take -1 to 1. `fade`, `vignette` and `grain` take 0 to 1. Grain changes 24 times per second. On a device without WebGL, the original painting remains visible.
 - **Call order is drawing order.** Whatever `render` calls first ends up furthest back: first a paint for the background, then the things, then a paint for the foreground that also carries the finish.
 - **A frame depends on its time and nothing else.** Frames can be asked for in any order, so nothing passes from one frame to the next but the pictures painted once (below). Keep `Date`, `Math.random`, timers and the network out; for randomness, seed `FX.rng(seed)` inside the draw.
 - **One throw and the scene is its flat color for good.** A paint or thing that throws once is never drawn again. So no radius below 0, no value that isn't finite, gradient stops passed through `FX.hex`, and a `restore` for every `save`, early returns included.
@@ -39,10 +40,10 @@ kit.scene('field', {
 
 ## The plan and its runner
 
-`shared.js` holds `window.W ||= {};`, any `W.beat`, then `W.plan`, then the runner below pasted whole, and nothing else.
+`shared.js` holds `window.W ||= {};`, any `W.beat`, then `W.plan`, and nothing else. The runner below comes with the player: never paste it into the film.
 
 ```js
-// shared.js: the film's plan, then the runner every painted scene draws it with (times count from each scene's start)
+// shared.js: the film's plan (times count from each scene's start)
 window.W ||= {};
 W.plan = { v: 1,
   palette: ['ground', 'main', 'second', 'accent', 'grass', 'cloth', 'cloud', 'flame'],
@@ -50,7 +51,7 @@ W.plan = { v: 1,
     { id: 'field', set: 'valley', note: 'The balloon leaves the field and the camera tilts up after it',
       cam: { y: [[0, 30, 'inOutQuad'], [6, -70]], zoom: [[0, 1.02, 'inOutQuad'], [6, 1.1]] },
       things: [
-        { id: 'mill', label: 'Windmill', kind: 'figure', at: [1460, 640, 170, 250], color: 'second', depth: 0.9 },
+        { id: 'mill', label: 'Windmill', kind: 'figure', on: 'field', at: [1460, 640, 170, 250], color: 'second', depth: 0.9 },
         { id: 'balloon', label: 'Balloon', kind: 'figure', at: [760, 640, 300, 450], y: [[0, 700, 'inOutCubic'], [6, 430]],
           turn: [[0, 0, 'inOutSine'], [3, 3, 'inOutSine'], [6, -2]], color: 'cloth', depth: 0.15 } ] },
     { id: 'clouds', set: 'sky', note: 'Drifting over a sea of cloud', cam: { x: [[0, -50, 'inOutSine'], [5, 40]] },
@@ -58,7 +59,7 @@ W.plan = { v: 1,
         { id: 'balloon', label: 'Balloon', kind: 'figure', at: [1160, 470, 340, 510], x: [[0, 1080, 'inOutSine'], [5, 1240]],
           y: [[0, 480, 'inOutSine'], [2.5, 455, 'inOutSine'], [5, 475]], color: 'cloth', depth: 0.3 } ] } ] };
 
-// ---- the runner: eases, keyed values, the camera, the things, cached layers ----
+// ---- the runner, as the player has it: eases, keyed values, the camera, the things, cached layers ----
 {
   const powers = { Quad: 2, Cubic: 3, Quart: 4, Quint: 5 };
   const rising = {                                   // each curve as it starts slowly ("in"); out and inOut are built from it
@@ -111,24 +112,17 @@ W.plan = { v: 1,
     return now;
   };
 
-  W.place = (id, thing, t, cam = W.cam(id, t)) => {   // where a thing is drawn: its keys, moved by the camera at its depth
-    const th = typeof thing === 'string' ? sceneOf(id).things.find((x) => x.id === thing) : thing;
-    const follow = 1 / (1 + (th.depth ?? 0));         // 1 travels with the camera, less lags behind it
-    const zoom = 1 + (cam.zoom - 1) * follow;
-    const dx = W.key(th.x ?? th.at[0], t) - cam.x * follow - kit.W / 2;
-    const dy = W.key(th.y ?? th.at[1], t) - cam.y * follow - kit.H / 2;
-    return { x: kit.W / 2 + dx * zoom, y: kit.H / 2 + dy * zoom, zoom: zoom * W.key(th.size ?? 1, t) };
-  };
-
   W.run = (kit, id, bg, draw) => {                  // in init: a Layers row per thing; the function it returns goes in render
-    const rows = (sceneOf(id).things ?? []).map((th) => [th, bg.thing(`${id}-${th.id}`, { label: th.label }, draw[th.id] ?? (() => {}))]);
+    const rows = (sceneOf(id).things ?? []).map((th) => [th, bg.thing(`${id}-${th.id}`, { label: th.label, on: th.on }, draw[th.id] ?? (() => {}))]);
     return (t) => {
       const cam = W.cam(id, t);
       for (const [th, row] of rows) {
         if (t < (th.in ?? -Infinity) || t > (th.out ?? Infinity)) continue;
-        const p = W.place(id, th, t, cam), since = t - (th.in ?? 0), fill = W.key(th.color ?? 'main', t);
-        row({ x: p.x, y: p.y, w: th.at[2] * p.zoom, h: th.at[3] * p.zoom,
-          color: W.col(fill), show: W.key(th.show ?? 1, t), turn: W.key(th.turn ?? 0, t), t: since });
+        const follow = 1 / (1 + (th.depth ?? 0)), zoom = 1 + (cam.zoom - 1) * follow, size = W.key(th.size ?? 1, t) * zoom;
+        const x = kit.W / 2 + (W.key(th.x ?? th.at[0], t) - kit.W / 2 - cam.x * follow) * zoom;
+        const y = kit.H / 2 + (W.key(th.y ?? th.at[1], t) - kit.H / 2 - cam.y * follow) * zoom;
+        row({ x, y, w: th.at[2] * size, h: th.at[3] * size, color: W.col(W.key(th.color ?? 'main', t)),
+          show: W.key(th.show ?? 1, t), turn: W.key(th.turn ?? 0, t), t: t - (th.in ?? 0) });
       }
     };
   };
@@ -151,14 +145,15 @@ W.plan = { v: 1,
 
 - **`set`** names the place, and every scene in that place, wide or close, gives the same name. When two scenes in a row share a `set`, the runner smooths away a small jump of the camera between them, so a new shot of the same place should change more than a little.
 - **A thing** is a layer with an `id` (lowercase letters and digits) and a `label` (what a person would call it, shown in Layers). `kind` gives its rough shape (one of box, circle, tri, hill, dots, figure); `at` is its box in film pixels (centre x, centre y, width, height); `color` is a palette name or a hex; then `depth`, and `in` and `out` in seconds. The list order is the drawing order, back to front. A `show` of 0 means it isn't drawn.
+- **Gravity** applies to a real place filmed side-on; a flat-lay, a view from above, a diagram or an abstract shot can float. In such a place, a thing that stands gives what it stands on as `on` (`'counter'`), and the foot of its box sits safely within that surface whatever its size or the camera does. Everything else is hung from something drawn, held, held from outside the frame, or falling. People and animals have no `on`.
 - **A move** is a plain number, or a list of keys `[[second, value, ease], …]` where each ease shapes the way toward the following key. Keys can drive the camera's `x`, `y` and `zoom`, and on a thing its `x`, `y`, `size`, `turn` (in degrees), `color` and `show` (0 to 1).
 - **Eases:** `linear`, `hold`, or a prefix `in`, `out` or `inOut` joined to one of Quad, Cubic, Quart, Quint, Sine, Expo, Circ, Back — `outExpo`, say.
 - **The camera carries the things along, not the ground.** For the ground, each paint receives `W.cam(id, t)` and offsets its own layers by it. The camera's `x` and `y` count from the centre of the frame: on 1920×1080, `x` 440 and `y` −240 bring the point 1400, 300 to the middle. Parallax comes from `depth`: a thing at 0 keeps pace with the camera, 1 is distant, 4 barely shifts, −0.3 is near (keep it above −1). Grounds and skies are painted wider than the frame, so no move ever reaches their edge. For a 1080×1920 film, the plan uses that tall frame's coordinates.
 - **Put the main motion in the plan's keys,** never buried in the drawing code. Group the detail so each scene ends up with between three and twelve layers, and make the subject large, roughly a third of the frame.
 
-`W.place(id, thing, t)` gives the point and scale the runner draws a thing at, camera and depth applied; a shader that sits on a thing reads it (shaders.md).
+The runner owns six names on `W` (ease, col, key, cam, run, layer). A film that assigns one swaps out the player's version, so the film's own helpers take other names. A shader that sits on a thing works out where the runner draws it with a small helper of the film's own (shaders.md).
 
-**A thing's draw** has the form `(c, o, f) => …` and draws around 0, 0 in film pixels, filling a box `o.w` wide and `o.h` tall. Position, turn, camera, depth and any Scale a person set by hand are all in place before it is called. Its `o` argument carries `{w, h, color, show, turn, t}`. Fill with `o.color`: it holds the Fill a person picked, when they picked one. `o.t` is seconds since the thing entered. `show` means whatever you make it mean — fade with `c.globalAlpha *= o.show`, or wipe, grow or count by it. Every thing has a draw.
+**A thing's draw** has the form `(c, o, f) => …` and draws around 0, 0 in film pixels, filling a box `o.w` wide and `o.h` tall. Position, turn, camera, depth and any Scale a person set by hand are all in place before it is called. Its `o` argument carries the place (`o.x`, `o.y`), the size (`o.w`, `o.h`), and `color`, `show`, `turn` and `t`. Fill with `o.color`: it holds the Fill a person picked, when they picked one. `o.t` is seconds since the thing entered. `show` means whatever you make it mean — fade with `c.globalAlpha *= o.show`, or wipe, grow or count by it. A thing with `on` has its base and its contact shadow at `o.h / 2`, and every part of it rests on, or is fixed to, another part. Every thing has a draw.
 
 ## The kit
 
@@ -167,7 +162,7 @@ Build a small library of your own, so the whole film reads as one hand's work an
 - **Shape:** `FX.curve` threads outlines through points, with a seeded wobble. Trace a creature or an object as one contour observed from life, at least thirty points, never a stack of ovals and boxes. `FX.curve` can draw straight into a context (call `beginPath` first) or build a `Path2D`. In the kit below, `W.form` makes a `Path2D` from the points and records its bounds — the shape `W.paint` expects.
 - **Paint:** one function lays the base color into a path and then, clipped to it, adds a shadow side, bounce light, a rim, and texture (grain, fibres, strokes that follow the form). Shift hue as well as value: cool shadows under warm light, and every shadow a color in its own right. A creature is one path, so its joints never show.
 - **Edge:** a line that thickens and breaks off, a dry or ragged edge, or no line; let some edges melt into shadow.
-- **Light:** give every drawing a single light — direction, color, strength — so one changed value relights the whole shot. Across the full frame, multiply by a light map (dim ambient, with a pool opened around each source), then lay glow, shafts and haze on top. Anything resting on the ground throws a soft shadow pointing away from the light, and a darker contact shadow right at its foot. One exception: the row in an evolution gag (motion.md §2) is drawn flat and last, after the finish.
+- **Light:** give every drawing a single light — direction, color, strength — so one changed value relights the whole shot. Across the full frame, daylight scenes included, multiply by a light map (a rich ambient, with a pool opened around each source), then lay glow, shafts and haze on top. Anything resting on the ground throws a soft shadow pointing away from the light, and a darker contact shadow right at its foot. One exception: the row in an evolution gag (motion.md §2) is drawn flat and last, after the finish.
 - **Color:** read the palette as hex through `FX.hex` or `W.col('grass')`, never typed in, and derive every other tone from it with `FX.shade` and `FX.mixHex`, including the light's colors, so one palette change recolors the whole film.
 - **Scale:** a color helper that derives a family of tones from the palette and tints them for light and distance, plus a scatter tool that sets down hundreds of forms, each a little different.
 - **Finish:** the closing step of the front paint. Add `FX.bloom(c, f, .25)` wherever light glows, then `FX.vignette(c, f, .3)` and `FX.grain(c, f, .06)`. Blur or smear fast motion, let form edges break up, and show wear and use.
@@ -208,13 +203,14 @@ W.scatter = (count, seed, put) => {                   // sets down many forms, e
   const r = FX.rng(seed);
   for (let i = 0; i < count; i++) put(r, i);
 };
+W.air = FX.nature(kit);                               // one wind for every scene (film-api.md)
 ```
 
-`W.layer` is part of the runner in `shared.js`, and the kit never defines a second one. Layers get repainted whenever the size changes, so a layer's draw has to give the identical picture each time — seed any randomness inside it. Name a layer by where it belongs (`valley-ridges`): two layers under one name both show whichever picture was painted first. Reuse layers across scenes and hold a film to roughly eight, because every layer stays in memory permanently.
+`W.layer` belongs to the runner the player provides, and the kit never defines a second one. Layers get repainted whenever the size changes, so a layer's draw has to give the identical picture each time — seed any randomness inside it. Name a layer by where it belongs (`valley-ridges`): two layers under one name both show whichever picture was painted first. Reuse layers across scenes and hold a film to roughly eight, because every layer stays in memory permanently.
 
 ## Sets and things
 
-A set goes down in layers: far distance, middle ground, the floor that things rest on, and one thing near the lens. Paint each layer once through `W.layer`, wider than the camera's widest move, and draw it at its own depth so a push carries near layers further than far ones. Derive their sizes from `f.W` and `f.H`, which keeps tall films covered too. Block in the large masses of light and dark before the small ones, and put detail wherever the story sends the eye: wear, clutter, signs of whoever lives or works there. Behind the words and the subject keep things calmer, and darker or lighter than what is in front. Repeated things each vary a little — size, color, angle, timing. For a different time of day, change the light pass instead of repainting. Then give the set life over time: steam, dust, leaves, traffic, glints on water.
+A set goes down in layers: far distance, middle ground, the floor that things rest on, and one thing near the lens. Paint each layer once through `W.layer`, wider than the camera's widest move, and draw it at its own depth so a push carries near layers further than far ones. A prop belongs to the layer it stands on; trees get a layer of their own. Derive their sizes from `f.W` and `f.H`, which keeps tall films covered too. Block in the large masses of light and dark before the small ones, and put detail wherever the story sends the eye: wear, clutter, signs of whoever lives or works there. Behind the words and the subject keep things calmer, and darker or lighter than what is in front. Repeated things each vary a little — size, color, angle, timing. For a different time of day, change the light pass instead of repainting. Then give the set life over time: steam, dust, traffic, glints on water, and plants moved by `FX.nature`.
 
 ```js
 // modules/shared-2-valley.js: the valley at sunrise, for every scene set there; written before scene-field.js
@@ -331,7 +327,50 @@ W.mill = (c, o) => {                                  // a thing: a tower whose 
 
 Take the way it is built, never its place, its colors, its shapes or its timings.
 
-A person in the film is a thing like any other, drawn by hand in its own shared module (or in the scene, if no other scene shows them), by motion.md §2's rule on people: one silhouette path in a deliberate style, faceless, the hands one plain shape, painted with `W.paint` and the same light as everything else, with a contact shadow. Their pose comes from the plan's keys (`turn`, `y`) and from `o.t` inside the draw (a step, a nod), never from the frame before.
+Cast a person once with `kit.person` (`reference/people.md`). For a full-frame thing, undo the
+center offset in its canvas coordinates before drawing the performance on the shared floor. Use the
+scene time. Apply the same lighting, surface and contact shadows to people, animals and scenery.
+
+## Light, focus and materials
+
+Define one light for the set, with `x` and `y` pointing toward the source and `warm` and `cool` chosen from
+the scene colors. In a flat illustration follow `reference/flat.md` instead. Outside flat work, choose a
+surface finish that suits the medium. Separate distant detail, the focal surface and near silhouettes.
+Keep large enough margins for the travel of the camera.
+
+- `FX.surface(c, material, x, y, w, h, color, seed)` gives stone, wood, cloth, metal or plaster. Clip first
+  for an irregular shape. A stable seed keeps the texture steady.
+- `FX.lens(name, f, w, h, radius, draw, options)` returns a cached canvas. Paint it with `draw(g)` once and
+  composite with `drawImage`. Try radii around 10 to 24 px, larger behind a product. `focus` gives the
+  sharp row, `depth` the region around it, `hot` the strength of bright spots. Distinguish variants by name.
+- `FX.rest(c,x,y,width,L,height)` puts the shadow at the foot of the object. In that same local frame use
+  `FX.form` for volume. Work from farthest to nearest around the origin. `shape` may be `flat`, `lying`,
+  `turned` or `round`. Available materials are `matte`, `cloth`, `plastic`, `metal`, `glass` and `glaze`.
+  A flat piece can specify `face` as `side` or `top`. Tune `edge` and `cast`, or use `sunk` for a recess.
+- `FX.relight(c,f,ambient,spots)` tints the frame outside the lit areas. Each spot gives x, y, radius,
+  color and optional strength. Do this in the front pass before any bloom, vignette or grain.
+
+For example, this painted button can sit on a shelf. Give the drawing a name specific to its colors and
+light. Cache only stable surfaces. Keep animation, controls and scene time outside the cached callback.
+
+```js
+const lamp = {x:-0.8, y:-0.45, warm:'#ffdcb1', cool:'#483454'}
+FX.rest(c, 0, 65, 178, lamp, 120)
+FX.form(c, f, 'brass-switch', 208, 156, lamp, part => {
+  part(g => {
+    g.fillStyle = '#bd7431'
+    g.beginPath()
+    g.roundRect(-93,-50,186,114,26)
+    g.fill()
+  }, {shape:'flat', face:'side', edge:8, mat:'metal'})
+  part(g => {
+    g.fillStyle = '#39515e'
+    g.beginPath()
+    g.arc(-4,-7,41,0,Math.PI*2)
+    g.fill()
+  }, {shape:'round', mat:'glaze'})
+})
+```
 
 ## FX
 

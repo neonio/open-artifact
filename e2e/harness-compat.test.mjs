@@ -26,9 +26,8 @@
 //      plugins/dsh, the built plugin folder) is recorded by the daemon in `runtimes.json` and listed by
 //      `runtime status` as a registered runtime; nothing is logged as "not recorded". Skipped when plugins/dsh is not built.
 //
-// With --no-browser the Chrome cases are skipped (each says so) and the rest runs. The run against the two previous
-// minor versions of @openartifactsai/harness-kit from npm has a place of its own at the end, skipped: the kit is not
-// published yet.
+// With --no-browser the Chrome cases are skipped. OA_E2E_HARNESS_HOST can point at a copy of the host's harness.mjs
+// beside an older npm installation of harness-kit. The daemon and the runtime stay on the build under test.
 //
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
@@ -37,10 +36,11 @@ import { createServer } from 'node:http';
 import { createServer as createNetServer } from 'node:net';
 import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { api, createHarness, readDaemon } from '@openartifactsai/harness-kit';
 import { MAX_ASK_BYTES, utf8Bytes } from '@openartifactsai/protocol';
 import { ScriptedAgent } from '../examples/harness-node/agent.mjs';
-import { callerOf, connectHarness } from '../examples/harness-node/harness.mjs';
+import { callerOf, connectHarness, hostRuntime } from '../examples/harness-node/harness.mjs';
 import { registerTools } from '../examples/harness-node/tools.mjs';
 import { requestBubbles, wakeHandler } from '../examples/harness-node/wakes.mjs';
 import { findChrome, launch } from './lib/browser.mjs';
@@ -51,6 +51,9 @@ const T = { timeout: 180000 };
 const CLI = path.join(repoRoot, 'packages', 'daemon', 'src', 'bin', 'open-artifacts.ts');
 const SHELL_BUILT = path.join(repoRoot, 'dist', 'daemon', 'shell', 'index.html');
 const AGENT = 'Compat';
+const host = process.env.OA_E2E_HARNESS_HOST;
+const connect = host ? (await import(pathToFileURL(path.resolve(host)).href)).connectHarness : connectHarness;
+if (host) console.log(`# harness-compat: host from ${host}`);
 
 /** Why the Chrome cases cannot run here, or false. */
 function noBrowser() {
@@ -218,7 +221,9 @@ describe('harness compatibility: the reference host against a real daemon', () =
     // compat-frame: the reference host, framing the Shell from origin A; remote pages denied.
     ctx.frameAgent = new ScriptedAgent({ id: 'compat-1', workspace: ctx.workspace, title: 'Compat chat' });
     ctx.frameWakes = [];
-    ctx.frame = await connectHarness({
+    const runtime = hostRuntime();
+    ctx.frame = await connect({
+      runtime,
       name: 'compat-frame',
       agentName: AGENT,
       home: ctx.home,
@@ -236,7 +241,8 @@ describe('harness compatibility: the reference host against a real daemon', () =
 
     // compat-view: top-level views, remote pages allowed.
     ctx.viewAgent = new ScriptedAgent({ id: 'view-1', workspace: ctx.workspace, title: 'Viewer chat' });
-    ctx.view = await connectHarness({
+    ctx.view = await connect({
+      runtime,
       name: 'compat-view',
       agentName: 'Viewer',
       home: ctx.home,
@@ -493,13 +499,4 @@ describe('harness compatibility: the reference host against a real daemon', () =
     assert.equal(summon.text, '', 'an undeclared host gets no comment text');
     await page.close();
   });
-});
-
-// The same cases against the two previous minor versions of @openartifactsai/harness-kit from npm (design 18.3). It
-// plugs in here: install `@openartifactsai/harness-kit@~<minor>` for each of the two minors before this one into a
-// temporary folder, import its `createHarness` in place of the workspace kit (connectHarness takes it as an option
-// once that exists, or a copy of examples/harness-node/harness.mjs imports from that folder), and run the describe above
-// with it. Until the kit is published there is nothing to install, so it is skipped, saying so.
-describe('harness compatibility: the two previous minor versions of harness-kit from npm', { skip: 'not run: @openartifactsai/harness-kit is not published to npm yet (and this run makes no network requests)' }, () => {
-  it('runs (a)-(d) with each of the two previous minors of the kit', () => {});
 });

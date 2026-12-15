@@ -2,6 +2,7 @@ import { dropdownEditorOfPane } from '../state/queries.ts';
 import { EMPTY_TYPED_OPTION, readySetKeyOf, DROPDOWN_SCROLL_SLOP } from './dropdown-pane-edits.ts';
 import { withDropdownPane, dropdownAtActiveCell, dropdownCard, closeSidePane, closeDropdownList, openDropdownList } from './dropdowns.ts';
 import { activeAnchorCell, mergedAreaOrCellOf, isSameSelection, isSameCell } from '../selection/model.ts';
+import { cellsOfDropdownAt } from '../format/conditional/descriptions.ts';
 import { colorOfOptionIn } from './dropdown-editor.ts';
 import { colorsEqual } from '../model/colors.ts';
 import { isRangeInSight } from '../grid/geometry.ts';
@@ -46,7 +47,7 @@ export function dropdownEditorForEntryCell(
 ): DropdownEditor | null {
   let entryCell = activeAnchorCell(state, reads);
   let dropdown = reads.dropdownOf(entryCell);
-  let cellsOfDropdown = dropdown === null ? null : reads.cellsOfTheDropdownAt(entryCell);
+  let cellsOfDropdown = dropdown === null ? null : cellsOfDropdownAt(reads, entryCell);
   if (dropdown === null || cellsOfDropdown === null) return keepsTyping && previousEditor?.dropdownId === null ? previousEditor : null;
   let typed = keepsTyping ? (previousEditor?.typed ?? null) : null;
   let isTypedStillThere =
@@ -54,6 +55,7 @@ export function dropdownEditorForEntryCell(
   return {
     dropdownId: dropdown.dropdownId,
     options: dropdown.options,
+    allowsSeveral: dropdown.allowsSeveral === true,
     stretches: cellsOfDropdown.stretches,
     indexOfOwnStretch: cellsOfDropdown.indexOfTheStretchWithTheCell,
     reach: previousEditor?.dropdownId === dropdown.dropdownId ? previousEditor.reach : 'everyCell',

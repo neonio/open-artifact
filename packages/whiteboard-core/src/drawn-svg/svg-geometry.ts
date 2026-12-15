@@ -409,10 +409,11 @@ export function svgShapePathData(element: SvgShapeSource): string | undefined {
  * A basic shape (or path) flattened to polylines in the coordinates of
  * `matrix`. `undefined` when it cannot be flattened or gets too big (too
  * many points, coordinates beyond {@link MAX_SVG_COORDINATE}). A closed
- * polyline's duplicated last segment is dropped.
+ * polyline's duplicated last segment is dropped. `detail` splits curves
+ * finer, for a shape shown larger than drawn.
  */
-export function flattenSvgShape(element: SvgShapeSource, matrix: SvgMatrix = IDENTITY_MATRIX): SvgPolyline[] | undefined {
-  const points = flattenSvgPath(svgShapePathData(element), MAX_SVG_SOURCE_CHARS, MAX_SVG_COORDINATE, true, matrixMaxScale(matrix));
+export function flattenSvgShape(element: SvgShapeSource, matrix: SvgMatrix = IDENTITY_MATRIX, detail = 1): SvgPolyline[] | undefined {
+  const points = flattenSvgPath(svgShapePathData(element), MAX_SVG_SOURCE_CHARS, MAX_SVG_COORDINATE, true, detail * matrixMaxScale(matrix));
   const transformed = points === undefined || matrix === IDENTITY_MATRIX ? points : transformPolylines(points, matrix);
   if (
     transformed === undefined ||

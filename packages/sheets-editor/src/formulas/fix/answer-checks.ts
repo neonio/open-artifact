@@ -16,6 +16,9 @@ import { splitAreaAround, isAreaWithin } from '../../selection/several-ranges.ts
 import { areaOfPosition, isSameCell } from '../../selection/model.ts';
 import { tableAreaWithHeaderAt, isFormulaWrittenInWords } from '../fix-prompt.ts';
 import { findFormulaReferences, resolveFormulaReference } from '../references.ts';
+import { findSheetById } from '../../grid/layout.ts';
+import { NO_INTERACTIVE_INPUTS, isTableRefreshing, entryHintsOfSheet } from '../../grid/entry-hints.ts';
+import type { InteractiveInputsWaiting } from '../../grid/entry-hints.ts';
 import { isAddressWordInSheet } from '../column-headings.ts';
 import type { CellId, WorkbookReads } from '../../model/workbook.ts';
 import type { CellArea, CellPosition } from '../../selection/model.ts';
@@ -277,6 +280,21 @@ export function countCellsRead(formula: string, decimalSign: DecimalSignName): n
   }
   return cellKeys.size;
 }
+
+export function interactiveInputsOfSheet(reads: WorkbookReads, sheetId: SheetId): InteractiveInputsWaiting {
+  if ((findSheetById(reads, sheetId)?.interactive ?? null) === null) return NO_INTERACTIVE_INPUTS;
+  let stored = readsAsStored(reads),
+    cached = INTERACTIVE_INPUTS_CACHE.get(stored);
+  if (cached?.sheetId === sheetId) return cached.is;
+  let inputs = stored.listSheets().some((sheet) => isTableRefreshing(stored, sheet.sheetId)) ? entryHintsOfSheet(stored, sheetId) : NO_INTERACTIVE_INPUTS;
+  return (
+    INTERACTIVE_INPUTS_CACHE.set(stored, {
+      sheetId,
+      is: inputs,
+    }),
+    inputs
+  );
+}
 export const volatileDependentsCache = new WeakMap<WorkbookReads, CellsHangingBySheet | null>();
 export const referencedAreasOf = (workbook: WorkbookReads, cellId: CellId, formula: string): (ResolvedReference | null)[] =>
   findFormulaReferences(formula, workbook.decimalSign).references.map(
@@ -345,3 +363,9 @@ export const isFixNoBetter = (
         : readsBeyondTables(workbook, cellId, fixedFormula, brokenFormula, formulaBefore)) ||
       readsCellsHangingOnVolatiles(workbook, cellId, fixedFormula, brokenFormula)));
 export const MOST_CELLS_COUNTED_AS_READ = 1e5;
+
+export interface InteractiveInputsCached {
+  sheetId: SheetId;
+  is: InteractiveInputsWaiting;
+}
+export const INTERACTIVE_INPUTS_CACHE = new WeakMap<WorkbookReads, InteractiveInputsCached>();

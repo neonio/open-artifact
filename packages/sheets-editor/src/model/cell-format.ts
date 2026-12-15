@@ -396,6 +396,19 @@ export function createGivenFormatsLookup(entries: readonly CellFormatContents[])
     },
   };
 }
+
+/** The fill colors the cells of an area show, the default one among them when some cell is given none. */
+export function fillColorCoverage(formats: readonly FormatAtIndexes[], area: CellArea): Color[] {
+  let fillColors: Color[] = [],
+    cellsFilled = 0;
+  for (let { rows, columns, format } of formats) {
+    if (format.fillColor === void 0) continue;
+    let cellsCovered = coveredCountWithin(columns, area.leftColumnIndex, area.columnCount) * coveredCountWithin(rows, area.topRowIndex, area.rowCount);
+    if (cellsCovered > 0) fillColors.push(format.fillColor);
+    cellsFilled += cellsCovered;
+  }
+  return cellsFilled < area.rowCount * area.columnCount ? [...fillColors, DEFAULT_CELL_FORMAT.fillColor] : fillColors;
+}
 export const BORDER_SIDES: BorderSide[] = ['top', 'bottom', 'left', 'right'];
 export const DEFAULT_CELL_FORMAT: WholeCellFormat = {
   font: {

@@ -27,6 +27,31 @@ export function waitForVisibleDocument(page: Document, signal: AbortSignal): Pro
   });
 }
 
+const visibilityMoved = new WeakMap<Document, { at: number }>();
+
+/**
+ * A wait for the page to be in view and to have stayed so for `settleMs` since its visibility last changed: none when
+ * it has; else a promise that resolves once it has (and never, when `signal` aborts meanwhile).
+ */
+export function settledVisibility(settleMs: number, signal: AbortSignal, page: Document = document): () => Promise<void> | undefined {
+  let moved = visibilityMoved.get(page);
+  if (moved === undefined) {
+    const mark = { at: Number.NEGATIVE_INFINITY };
+    page.addEventListener('visibilitychange', () => void (mark.at = performance.now()));
+    visibilityMoved.set(page, mark);
+    moved = mark;
+  }
+  const since = moved;
+  const left = (): number => since.at + settleMs - performance.now();
+  const settle = async (): Promise<void> => {
+    while (page.hidden || left() > 0) {
+      if (page.hidden) await waitForVisibleDocument(page, signal);
+      else await new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, left())));
+    }
+  };
+  return () => (!page.hidden && left() <= 0 ? undefined : settle().catch(() => new Promise<void>(() => undefined)));
+}
+
 /**
  * Calls `onTimeout` when `promise` has not settled after `timeoutMs` of the page being visible: a hidden page's
  * encoder may be throttled, which is no reason to give up on it.

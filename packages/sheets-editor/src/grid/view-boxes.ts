@@ -1,9 +1,9 @@
 import type { ShownColor } from '@openartifactsai/sheets-core';
-import { chartInputAreasWithHue } from '../charts/placed-views.ts';
+import { endFillDrag } from '../selection/fill-handle.ts';
 import { areasOverlap } from '../model/workbook.ts';
 import { isCommentMarkedOnGrid } from '../comments/comment-state.ts';
 import { selectedAreaAsSeen } from '../presence/selections.ts';
-import { isSpanInSight, paneRect } from './geometry.ts';
+import { isSpanInSight, paneRect, cellsAreaWidth, gridAtRowBelowSideCard } from './geometry.ts';
 import { checkboxCentreInCell } from '../chips/checkbox-presses.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { CellArea } from '../selection/model.ts';
@@ -16,11 +16,24 @@ import type {
   GridScroll,
   PaneRect,
   ShownStretch,
+  SideCardRoom,
   SpanOnScreen,
   StartAndEnd,
 } from './geometry.ts';
 import type { GridView } from './grid-view.ts';
 import type { TextTintName } from './cell-drawing.tsx';
+import type { ChartInputArea } from '../charts/placed-views.ts';
+/** A row of cells drawn on the grid: how far down it is, how tall, and its cells. */
+export interface RowOfDrawnCells<Cell> {
+  top: number;
+  height: number;
+  cells: Cell[];
+}
+/** The rows of cells drawn, the body they show in and the side card beside them. */
+export interface RowsBesideSideCard<Cell> extends SideCardRoom {
+  rows: readonly RowOfDrawnCells<Cell>[];
+  body: Pick<PaneRect, 'width'>;
+}
 /** A box drawn over the grid, and the part of the screen it shows in. */
 export interface DrawnBox extends PaneRect {
   showsIn: PaneRect;
@@ -46,7 +59,7 @@ export function makeIsAreaMarkedByEntry(state: PageState, reads: WorkbookReads):
     ...state.referencesInEntry.flatMap(
       (reference) => (reference.sheetId === state.sheetId ? (reference.pieces ?? [reference.area]) : []),
     ),
-    ...(state.referencesInEntry.length > 0 ? [] : chartInputAreasWithHue(state, reads)).map(({ area }) => area),
+    ...(state.referencesInEntry.length > 0 ? [] : endFillDrag(state, reads)).map(({ area }: ChartInputArea) => area),
   ];
   return (area: CellArea): boolean => areasMarked.some((markedArea: CellArea) => areasOverlap(markedArea, area));
 }
@@ -184,6 +197,36 @@ export const paneWithExtraReach = <P extends ShownStretch>(pane: P, { before, af
   showFrom: pane.showFrom - before,
   showTo: pane.showTo + after,
 });
+
+/** How wide the cells are at the row of the active cell: wider below the side card. */
+export const widthAtActiveCell = (
+  view: Pick<PageState, 'gridWidth'> & Partial<SideCardRoom>,
+  activeCellBox: Pick<PaneRect, 'left' | 'top' | 'height'> | null,
+): number =>
+  cellsAreaWidth(
+    gridAtRowBelowSideCard(
+      view,
+      activeCellBox === null ? 0 : activeCellBox.top + (activeCellBox.left < cellsAreaWidth(view) ? 0 : activeCellBox.height - 1),
+    ),
+  );
+/** The rows of cells drawn, each with only the cells the side card leaves clear. */
+export const rowsClearOfSideCard = <Cell extends { left: number }>({
+  rows,
+  body,
+  widthUnderSideCard,
+  footOfSideCard,
+}: RowsBesideSideCard<Cell>): readonly Pick<RowOfDrawnCells<Cell>, 'cells'>[] =>
+  widthUnderSideCard === 0
+    ? rows
+    : rows.map(({ top, height, cells }: RowOfDrawnCells<Cell>) =>
+        top + height > footOfSideCard
+          ? {
+              cells,
+            }
+          : {
+              cells: cells.filter(({ left }: Cell) => left < body.width),
+            },
+      );
 export const editorBoxOfSpans = ({ across, down }: AreaSpansOnScreen): EditorBoxOfSpans => ({
   left: across.start,
   top: down.start,

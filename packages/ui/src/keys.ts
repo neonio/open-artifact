@@ -17,6 +17,33 @@ export interface KeyLike {
 export interface ComposingLike {
   isComposing?: boolean;
   keyCode?: number;
+  key?: string;
+  target?: unknown;
+}
+
+interface FieldLike {
+  ownerDocument?: { defaultView?: { navigator?: { userAgent: string; platform: string } } | null } | null;
+  value?: unknown;
+  selectionStart?: unknown;
+}
+
+function asField(target: unknown): FieldLike | null {
+  return typeof target === 'object' && target !== null ? (target as FieldLike) : null;
+}
+
+/** Chrome on Android, where `isComposing` stays on after most keyboards have already committed the text. */
+function composingUnreliable(target: unknown): boolean {
+  const browser = asField(target)?.ownerDocument?.defaultView?.navigator ?? globalThis.navigator;
+  if (browser === undefined) return false;
+  return /Chrome/.test(browser.userAgent) && /Android|armv81/.test(browser.userAgent + browser.platform);
+}
+
+/** The text before the caret in a text field ends in Hangul, which Android keyboards still hold open on Enter. */
+function hangulBeforeCaret(target: unknown): boolean {
+  const field = asField(target);
+  if (typeof field?.value !== 'string') return false;
+  const caret = typeof field.selectionStart === 'number' ? field.selectionStart : 0;
+  return /\p{sc=Hangul}$/u.test(field.value.slice(0, caret));
 }
 
 /**
@@ -25,12 +52,18 @@ export interface ComposingLike {
  * also commit or cancel on it. Safari reports the end of a composition as
  * key code 229 with `isComposing` already false.
  *
+ * Chrome on Android leaves `isComposing` on after the keyboard has committed,
+ * so there only an Enter right after Hangul text counts as composing.
+ *
  * Pass the browser's own event: React's keyboard event has no `isComposing`,
  * so for it only the key code would count. `event.nativeEvent` is what a
  * React handler passes; the type refuses React's event itself.
  */
 export function isComposingKey(event: ComposingLike & { nativeEvent?: never }): boolean {
-  return Boolean(event.isComposing) || event.keyCode === 229;
+  // Key code 229 is an input method's key whatever `isComposing` says.
+  if (event.keyCode === 229 || !event.isComposing) return event.keyCode === 229;
+  if (!composingUnreliable(event.target)) return true;
+  return event.key === 'Enter' && hangulBeforeCaret(event.target);
 }
 
 /** True for an auto-repeated Enter or Space. */
@@ -238,4 +271,55 @@ export function blocksEarlyPress(times: EarlyPressTimes, now: number, event: Key
   if (event.repeat) return true;
   if (event.isTrusted === false) return false;
   return now < earlyPressEnds(times);
+}
+
+/** The fields of a key event {@link altEnterBreaksLine} reads. */
+export interface EnterKeyLike extends ComposingLike {
+  key: string;
+  altKey: boolean;
+  shiftKey: boolean;
+  metaKey: boolean;
+  ctrlKey: boolean;
+}
+
+/**
+ * Alt+Enter (Option+Enter) breaks the line in a text area. With ⌘ or Ctrl
+ * as well it does nothing: ⌘⌥↩ / Ctrl+Alt+Enter neither sends nor breaks.
+ */
+export function altEnterBreaksLine(event: EnterKeyLike): boolean {
+  return event.key === 'Enter' && event.altKey && !event.shiftKey && !event.metaKey && !event.ctrlKey && !isComposingKey(event);
+}
+
+function isTextArea(target: EventTarget | null): target is HTMLTextAreaElement {
+  return target !== null && 'nodeName' in target && target.nodeName === 'TEXTAREA';
+}
+
+/** The parts of a (React or DOM) key event {@link typeLineBreakOnAltEnter} uses. */
+export interface LineBreakKeyEvent {
+  nativeEvent: KeyboardEvent;
+  target: EventTarget | null;
+  defaultPrevented: boolean;
+  preventDefault(): void;
+  stopPropagation(): void;
+}
+
+/**
+ * Types a line break for Alt+Enter in an editable text area that nothing
+ * else handled, as one undoable edit where the browser allows it, and keeps
+ * the end of the text in view as the field grows. Put it on a root's
+ * `onKeyDown`: a field that handles Enter itself prevents it first.
+ */
+export function typeLineBreakOnAltEnter(event: LineBreakKeyEvent): boolean {
+  const field = event.target;
+  if (event.defaultPrevented || !altEnterBreaksLine(event.nativeEvent) || !isTextArea(field) || field.readOnly || field.disabled) return false;
+  event.preventDefault();
+  event.stopPropagation();
+  const { scrollTop, scrollHeight } = field;
+  const typed = typeof field.ownerDocument.execCommand === 'function' && field.ownerDocument.execCommand('insertText', false, '\n');
+  if (!typed) {
+    field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  field.scrollTop = scrollTop + Math.max(0, field.scrollHeight - scrollHeight);
+  return true;
 }

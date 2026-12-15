@@ -211,16 +211,26 @@ pub fn of_delete(workbook: &Workbook, sheet: &Sheet, lines: Lines, deleted: &Has
     ops
 }
 
-/// Lines moving: the axis before and after the move (deleted lines stay where they are), the lines moved, and the
-/// lines not deleted after the move.
-struct Moving<'a> {
-    axis: &'a Axis,
+/// One stretch of lines side by side moved after a line: the axis before and after it (deleted lines stay where they
+/// are), the lines moved, and the lines not deleted after it.
+struct Step {
+    axis: Axis,
     after: Axis,
     moved: HashSet<LineId>,
     order: Vec<LineId>,
 }
 
-impl Moving<'_> {
+impl Step {
+    fn new(axis: Axis, stretch: Vec<LineId>, to: Option<LineId>) -> Step {
+        let live: Vec<LineId> = (0..axis.len()).map(|p| axis.line(p).expect("a live position")).collect();
+        let moved = stretch.iter().copied().collect();
+        let moves = [(stretch, to)];
+        let (order, _) = move_items(&live, &moves);
+        let mut after = axis.clone();
+        after.move_lines(&moves);
+        Step { axis, after, moved, order }
+    }
+
     /// The first and the last line, after the move, of the lines from `first` to `last` (positions): from the first to
     /// the last of the ones that stay, and the moved ones of them that land beside those, deleted lines between them
     /// counting for nothing (the first and the last of the moved ones, when all move).
@@ -271,26 +281,118 @@ impl Moving<'_> {
     }
 }
 
+/// Lines moving: the axis before and after the move, the lines moved, and the lines not deleted after the move.
+/// What goes from one line to another follows the move stretch by stretch: each stretch of lines
+/// side by side, in their order in the sheet, goes after the line the move names or after the stretch before it, and
+/// what it takes is worked out from where the stretches before it left things.
+struct Moving<'a> {
+    axis: &'a Axis,
+    after: Axis,
+    moved: HashSet<LineId>,
+    order: Vec<LineId>,
+    steps: Vec<Step>,
+}
+
+impl<'a> Moving<'a> {
+    fn new(axis: &'a Axis, moves: &[(Vec<LineId>, Option<LineId>)]) -> Moving<'a> {
+        let live: Vec<LineId> = (0..axis.len()).map(|p| axis.line(p).expect("a live position")).collect();
+        let (order, _) = move_items(&live, moves);
+        let mut after = axis.clone();
+        after.move_lines(moves);
+        let moved = moves.iter().flat_map(|(l, _)| l.iter().copied()).collect();
+        let mut steps = Vec::new();
+        let mut now = axis.clone();
+        for (lines, to) in moves {
+            let mut to = *to;
+            let mut stretch: Vec<LineId> = Vec::new();
+            let mut stretches = Vec::new();
+            for &line in lines {
+                let p = axis.position(line);
+                if let Some(&last) = stretch.last() {
+                    if axis.position(last).zip(p).is_none_or(|(a, b)| a + 1 != b) {
+                        stretches.push(std::mem::take(&mut stretch));
+                    }
+                }
+                stretch.push(line);
+            }
+            if !stretch.is_empty() {
+                stretches.push(stretch);
+            }
+            for stretch in stretches {
+                let last = *stretch.last().expect("a line");
+                let step = Step::new(now, stretch, to);
+                now = step.after.clone();
+                steps.push(step);
+                to = Some(last);
+            }
+        }
+        Moving { axis, after, moved, order, steps }
+    }
+
+    /// `Step::ends_in_order` through every stretch.
+    fn ends_in_order(&self, (first, last): (usize, usize)) -> (LineId, LineId) {
+        let mut ends = (self.axis.line(first).expect("a live position"), self.axis.line(last).expect("a live position"));
+        for step in &self.steps {
+            let (a, b) = (step.axis.position(ends.0), step.axis.position(ends.1));
+            let (a, b) = (a.expect("a live line"), b.expect("a live line"));
+            ends = step.ends_in_order((a.min(b), a.max(b)));
+        }
+        ends
+    }
+
+    /// `Step::ends` through every stretch: the ends after the last, when any stretch changes them.
+    fn ends(&self, one: LineId, other: LineId) -> Option<(LineId, LineId)> {
+        let mut ends = None;
+        for step in &self.steps {
+            let (a, b) = ends.unwrap_or((one, other));
+            if let Some(changed) = step.ends(a, b) {
+                ends = Some(changed);
+            }
+        }
+        ends
+    }
+
+    /// `Step::first_to_the_end` through every stretch.
+    fn first_to_the_end(&self, first: LineId) -> Option<LineId> {
+        let mut now = None;
+        for step in &self.steps {
+            if let Some(changed) = step.first_to_the_end(now.unwrap_or(first)) {
+                now = Some(changed);
+            }
+        }
+        now
+    }
+}
+
 /// What moving lines changes besides: operations to make before the move (the frozen line, when moved, goes to the
 /// line before the ones moved), and after it. What goes from one line to another takes the lines of it that stay,
 /// and those moved that land next to them (all of them, when all move): groups, the references of formulas (in
 /// every sheet), the ranges of conditional formats. References and ranges keep the way round they are written; a
 /// group is written first line first, and so written again whenever it is not (or an end of it is deleted).
-pub fn of_move(workbook: &Workbook, sheet: &Sheet, lines: Lines, moved: &[LineId], after: Option<LineId>)
+pub fn of_move(workbook: &Workbook, sheet: &Sheet, lines: Lines, moves: &[(Vec<LineId>, Option<LineId>)])
     -> (Vec<Op>, Vec<Op>) {
+    let moved: Vec<LineId> = moves.iter().flat_map(|(l, _)| l.iter().copied()).collect();
     let bases = &workbook.bases;
     let axis = lines.axis(sheet);
     let set: HashSet<LineId> = moved.iter().copied().collect();
+    let moving = Moving::new(axis, moves);
     let mut before = Vec::new();
-    if frozen_line(sheet, lines).is_some_and(|f| set.contains(&f)) {
-        let first = axis.position(moved[0]).expect("a live line");
-        before.push(frozen(sheet, lines, bases, first.checked_sub(1).and_then(|p| axis.line(p))));
+    // The frozen line, when moved, goes to the line before its stretch, where that is when the stretch moves.
+    if let Some(mut line) = frozen_line(sheet, lines).filter(|f| set.contains(f)) {
+        let mut now = Some(line);
+        for step in &moving.steps {
+            if !step.moved.contains(&line) {
+                continue;
+            }
+            let first = step.moved.iter().filter_map(|l| step.axis.position(*l)).min().expect("a live line");
+            now = first.checked_sub(1).and_then(|p| step.axis.line(p));
+            match now {
+                Some(l) => line = l,
+                None => break,
+            }
+        }
+        before.push(frozen(sheet, lines, bases, now));
     }
-    let live: Vec<LineId> = (0..axis.len()).map(|p| axis.line(p).expect("a live position")).collect();
-    let (order, _) = move_items(&live, &[(moved.to_vec(), after)]);
-    let mut moved_axis = axis.clone();
-    moved_axis.move_lines(&[(moved.to_vec(), after)]);
-    let moving = Moving { axis, after: moved_axis, moved: set, order };
     let ends = |a: &str, b: &str| moving.ends(bases.parse(a)?, bases.parse(b)?);
     let mut after_ops = Vec::new();
     // Each group (shown or not) with its lines after the move; of groups left with the same lines one stays, as on a

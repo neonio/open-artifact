@@ -87,10 +87,12 @@ export interface NewBoardOptions {
   /** Background of the root element. */
   background?: string;
   lang?: string;
+  /** Markup inside the root, already escaped (a starter's heading and lines). */
+  content?: string;
 }
 
 /** The source of a new, empty artboard: a root of exactly its size, on a body without margins. */
-export function newBoardSource({ title, width, height, background = '#ffffff', lang = 'en' }: NewBoardOptions): string {
+export function newBoardSource({ title, width, height, background = '#ffffff', lang = 'en', content = '' }: NewBoardOptions): string {
   const props = JSON.stringify({ $preview: { width, height } });
   return `<!doctype html>
 <html lang="${escapeAttribute(lang)}">
@@ -102,7 +104,7 @@ ${SUPPORT_SCRIPT_TAG}
 <body>
 <x-dc>
 <helmet><style>body { margin: 0; }</style></helmet>
-<div style="width: ${width}px; height: ${height}px; background: ${background}; position: relative; overflow: hidden;"></div>
+<div style="width: ${width}px; height: ${height}px; background: ${background}; position: relative; overflow: hidden;">${content}</div>
 </x-dc>
 <script type="text/x-dc" data-dc-script data-props='${props}'>
 class Component extends DCLogic {}

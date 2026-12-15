@@ -95,6 +95,7 @@ export function createLineIndex(runs: readonly IdRun[]): LineIndex {
     }
     return stretches;
   };
+  let [lastLineId, lastIndex]: [string | null, number | null] = [null, null];
   return {
     count: total,
     idAt(index: number) {
@@ -103,8 +104,11 @@ export function createLineIndex(runs: readonly IdRun[]): LineIndex {
       return run === undefined ? null : `${run.base}.${run.first + index - run.startIndex}`;
     },
     indexOf(lineId: string) {
+      if (lineId === lastLineId) return lastIndex;
       let parsed = parseLineId(lineId);
-      return parsed === null ? null : (stretchesOf(parsed)[0]?.firstIndex ?? null);
+      lastLineId = lineId;
+      lastIndex = parsed === null ? null : (stretchesOf(parsed)[0]?.firstIndex ?? null);
+      return lastIndex;
     },
     stretchesOf,
     runsIn({ firstIndex, count }: LineSpan) {
@@ -242,6 +246,25 @@ export function ownRowOrderFrom(stored: LineIndex, rows: readonly IdRun[], store
     firstIndex: first.firstIndex,
     count: end - first.firstIndex,
   };
+}
+
+/** The spans in order, those that overlap or touch merged into one. */
+export function mergedIndexSpans(spans: readonly LineSpan[]): LineSpan[] {
+  let sorted = [...spans];
+  sorted.sort((one, other) => one.firstIndex - other.firstIndex);
+  let merged: LineSpan[] = [];
+  for (let span of sorted) {
+    let last = merged.at(-1);
+    if (last === void 0 || span.firstIndex > last.firstIndex + last.count) merged.push(span);
+    else {
+      let end = Math.max(last.firstIndex + last.count, span.firstIndex + span.count);
+      merged[merged.length - 1] = {
+        ...last,
+        count: end - last.firstIndex,
+      };
+    }
+  }
+  return merged;
 }
 export const lastAtOrBefore = <T>(items: readonly T[], keyOf: (item: T) => number, target: number): T | undefined =>
   items[Math.max(0, countAtOrBelow(items, keyOf, target) - 1)];

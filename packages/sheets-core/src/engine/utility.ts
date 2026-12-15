@@ -175,6 +175,8 @@ export interface SharedLimits {
   longestSheetNameInCharacters: number;
   longestDropdownOptionInCharacters: number;
   mostOptionsInADropdown: number;
+  /** The most options a cell holds, in a dropdown that allows several. */
+  mostOptionsInACell: number;
   mostUsersInACell: number;
   narrowestColumnInPixels: number;
   widestColumnInPixels: number;

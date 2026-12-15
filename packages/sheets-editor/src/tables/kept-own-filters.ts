@@ -1,11 +1,13 @@
 import type { Asked, ColumnOfATable, EngineCellTable, Filter, KindOfAColumn, RoleOfRows } from '@openartifactsai/sheets-core';
 import { ownFiltersToKeep } from './own-filter-actions.ts';
+import { isNamedViewAsAsked } from './named-view-model.ts';
 import type { OwnFilterToKeep } from './own-filter-actions.ts';
 import type { FilterLine, FilterTerm } from './filter-model.ts';
 import type { FilterTableInIds } from './own-filters.ts';
 import type { KeptPlaceStorages } from '../store/kept-place.ts';
 import type { SheetController } from '../state/controller.ts';
 import type { KeptOwnFilter, SortKeyOfColumn } from '../state/event-reducer.ts';
+import type { NamedViewAsAsked } from './named-view-model.ts';
 /** Where own filters are kept: the tab's storage, the browser's, whose page this is, and the time on the wall. */
 export interface KeptOwnFiltersStorages extends KeptPlaceStorages {
   wallNowMs(): number;
@@ -14,9 +16,18 @@ export interface KeptOwnFiltersStorages extends KeptPlaceStorages {
 export interface KeptOwnFiltersWrite {
   tables?: readonly OwnFilterToKeep[];
   isOpeningWithSome?: boolean;
+  /** The tab already opened on the views its tables open with, or its filters were cleared, so reloading it does not put those views on again. */
+  isToSkipDefaults?: boolean;
   keptAtMs?: number;
   openedUnpainted?: number;
 }
+/** Own filters brought back on opening, and whether the tables open with their default views. */
+export interface KeptOwnFiltersTaken {
+  tables: KeptOwnFilterRead[];
+  opensOnDefaults: boolean;
+}
+/** The named view part of a kept own filter: nothing, or the view in hand. */
+export type KeptNamedViewInHand = Pick<KeptOwnFilter, 'namedViewInHand'>;
 /** An own filter read back from storage: its table always has a header. */
 export interface KeptOwnFilterRead extends KeptOwnFilter {
   table: FilterTableInIds;
@@ -161,17 +172,19 @@ export function parseKeptCellTable(kept: unknown): EngineCellTable | null {
       }
     : null;
 }
-export function parseKeptNamedViewInHand(kept: unknown): Pick<KeptOwnFilter, 'namedViewInHand'> {
-  let { namedViewId, asked, isSortLeftOut }: KeptRecord = isKeptFilterRecord(kept) ? kept : {};
-  return typeof namedViewId === 'string' && typeof asked === 'string' && typeof isSortLeftOut === 'boolean'
-    ? {
+export function parseKeptNamedViewInHand(kept: unknown): KeptNamedViewInHand {
+  let namedViewId = keptNamedViewOf(kept),
+    asked = keptNamedViewOf(isKeptFilterRecord(kept) ? kept.beforeSave : null);
+  return namedViewId === null
+    ? {}
+    : {
         namedViewInHand: {
-          namedViewId,
-          asked,
-          isSortLeftOut,
+          ...namedViewId,
+          ...(asked !== null && {
+            beforeSave: asked,
+          }),
         },
-      }
-    : {};
+      };
 }
 export function parseKeptOwnFilter(kept: unknown): KeptOwnFilterRead | null {
   if (!isKeptFilterRecord(kept)) return null;
@@ -239,35 +252,44 @@ export function readKeptOwnFilters(getStorage: () => Storage, viewer: string | n
 export function takeBrowserKeptOwnFilters(
   { findBrowsers, wallNowMs }: Pick<KeptOwnFiltersStorages, 'findBrowsers' | 'wallNowMs'>,
   viewer: string,
-): KeptOwnFilterRead[] {
-  const kept = readKeptOwnFilters(findBrowsers, viewer);
-  if (kept === null) return [];
-  const { keptAtMs, openedUnpainted } = kept.written;
+  hasDefaultViews: boolean,
+): KeptOwnFiltersTaken {
+  let kept = readKeptOwnFilters(findBrowsers, viewer);
+  if (kept === null) {
+    if (hasDefaultViews)
+      writeKeptOwnFilters(findBrowsers, viewer, {
+        keptAtMs: wallNowMs(),
+        openedUnpainted: 1,
+        tables: [],
+      });
+    return {
+      tables: [],
+      opensOnDefaults: hasDefaultViews,
+    };
+  }
+  let { keptAtMs, openedUnpainted } = kept.written;
+  let isOpenedTooOftenUnpainted = typeof openedUnpainted === 'number' && openedUnpainted >= MAX_UNPAINTED_OPENS_OF_KEPT_FILTERS;
   if (
     typeof keptAtMs !== 'number' ||
     Math.abs(wallNowMs() - keptAtMs) >= KEPT_OWN_FILTERS_MAX_AGE_MS ||
     typeof openedUnpainted !== 'number' ||
-    openedUnpainted >= MAX_UNPAINTED_OPENS_OF_KEPT_FILTERS
+    isOpenedTooOftenUnpainted
   ) {
     removeKeptOwnFilters(findBrowsers);
-    return [];
+    return {
+      tables: [],
+      opensOnDefaults: hasDefaultViews && !isOpenedTooOftenUnpainted,
+    };
   }
-  if (kept.tables.length > 0)
+  if (kept.tables.length > 0 || hasDefaultViews)
     writeKeptOwnFilters(findBrowsers, viewer, {
       ...kept.written,
       openedUnpainted: openedUnpainted + 1,
     });
-  return kept.tables;
-}
-export function takeKeptOwnFilters(storages: KeptOwnFiltersStorages, viewer: string | null): KeptOwnFilterRead[] {
-  const keptInTab = readKeptOwnFilters(storages.findTabs, viewer);
-  if (viewer !== null && readKeptOwnFilters(storages.findBrowsers, viewer) === null) removeKeptOwnFilters(storages.findBrowsers);
-  const tables = keptInTab?.tables ?? (viewer === null ? [] : takeBrowserKeptOwnFilters(storages, viewer));
-  writeKeptOwnFilters(storages.findTabs, viewer, {
-    tables: [],
-    isOpeningWithSome: tables.length > 0,
-  });
-  return tables;
+  return {
+    tables: kept.tables,
+    opensOnDefaults: hasDefaultViews,
+  };
 }
 export function clearKeptOwnFilters(storages: KeptOwnFiltersStorages): void {
   const viewer = storages.viewer();
@@ -276,26 +298,32 @@ export function clearKeptOwnFilters(storages: KeptOwnFiltersStorages): void {
     forgetBrowserKeptOwnFilters(storages, viewer);
   writeKeptOwnFilters(storages.findTabs, viewer, {
     tables: [],
+    isToSkipDefaults: true,
   });
 }
 export function keepOwnFiltersAcrossReloads(
   storages: KeptOwnFiltersStorages,
-  store: Pick<SheetController, 'ownFilters' | 'subscribe' | 'dispatch' | 'lookOnceAllIsTaken' | 'dropWhatIsHeld'>,
+  store: Pick<SheetController, 'ownFilters' | 'subscribe' | 'dispatch' | 'lookOnceAllIsTaken' | 'hasDefaultViews'>,
   after: (write: () => void) => void,
   keepPlaceholderOn: () => () => boolean,
 ): () => void {
-  const viewer = storages.viewer();
-  const broughtBack = takeKeptOwnFilters(storages, viewer);
+  let viewer = storages.viewer();
+  let { tables: broughtBack, opensOnDefaults } = restoreKeptOwnFilters(
+    storages,
+    viewer,
+    store.hasDefaultViews(),
+  );
+  let isBringingBack = broughtBack.length > 0 || opensOnDefaults;
   let lastOwnFilters = store.ownFilters();
-  let lastTabJson = broughtBack.length > 0 ? null : '[]';
+  let lastTabJson = isBringingBack ? null : '[]';
   let lastStamp = keptOwnFiltersStamp(broughtBack);
   let isWritePending = false;
   let isStopped = false;
-  const keepInBrowser = (tables: OwnFilterToKeep[]) => {
-    const stampBefore = lastStamp;
+  let keepInBrowser = (tables: OwnFilterToKeep[]) => {
+    let stampBefore = lastStamp;
     lastStamp = keptOwnFiltersStamp(tables);
-    const keptInBrowser = readKeptOwnFilters(storages.findBrowsers, viewer);
-    const isBrowserCopyCurrent = keptInBrowser !== null && keptOwnFiltersStamp(keptInBrowser.tables) === stampBefore;
+    let keptInBrowser = readKeptOwnFilters(storages.findBrowsers, viewer);
+    let isBrowserCopyCurrent = keptInBrowser !== null && keptOwnFiltersStamp(keptInBrowser.tables) === stampBefore;
     if (viewer === null || (lastStamp === stampBefore && !isBrowserCopyCurrent)) return;
     if (tables.length === 0) return forgetBrowserKeptOwnFilters(storages, viewer);
     writeKeptOwnFilters(storages.findBrowsers, viewer, {
@@ -304,17 +332,16 @@ export function keepOwnFiltersAcrossReloads(
       tables,
     });
   };
-  const unsubscribe = store.subscribe(() => {
-    if (isWritePending || store.ownFilters() === lastOwnFilters) return;
+  let writeSoon = () => {
+    if (isWritePending) return;
     isWritePending = true;
     after(() => {
-      isWritePending = false;
-      if (isStopped || storages.viewer() !== viewer) return;
+      if (((isWritePending = false), isStopped || storages.viewer() !== viewer)) return;
       lastOwnFilters = store.ownFilters();
-      const tables = ownFiltersToKeep({
+      let tables = ownFiltersToKeep({
         ownFilters: lastOwnFilters,
       });
-      const tablesJson = JSON.stringify(tables);
+      let tablesJson = JSON.stringify(tables);
       if (tablesJson === lastTabJson) return;
       lastTabJson = tablesJson;
       writeKeptOwnFilters(storages.findTabs, viewer, {
@@ -322,25 +349,66 @@ export function keepOwnFiltersAcrossReloads(
       });
       keepInBrowser(tables);
     });
+  };
+  let unsubscribe = store.subscribe(() => {
+    if (store.ownFilters() !== lastOwnFilters) writeSoon();
   });
-  const dropPlaceholder = broughtBack.length > 0 ? keepPlaceholderOn() : null;
-  if (dropPlaceholder !== null)
+  let dropPlaceholder = broughtBack.some((kept) => kept.namedViewInHand?.wasDefault !== true || !isNamedViewAsAsked(kept))
+    ? keepPlaceholderOn()
+    : null;
+  if (isBringingBack)
     try {
       store.dispatch({
         kind: 'ownFiltersBroughtBack',
         kept: broughtBack,
       });
       store.lookOnceAllIsTaken(() => {
-        if (!dropPlaceholder() && !isStopped) store.dropWhatIsHeld();
+        if ((dropPlaceholder?.(), opensOnDefaults)) writeSoon();
       });
     } catch (error) {
-      (dropPlaceholder(), reportError(error));
+      dropPlaceholder?.();
+      reportError(error);
     }
   return () => {
     isStopped = true;
     dropPlaceholder?.();
     unsubscribe();
   };
+}
+
+export function keptNamedViewOf(kept: unknown): NamedViewAsAsked | null {
+  let { namedViewId, asked, isSortLeftOut, wasDefault }: KeptRecord = isKeptFilterRecord(kept) ? kept : {};
+  return typeof namedViewId === 'string' && typeof asked === 'string' && typeof isSortLeftOut === 'boolean'
+    ? {
+        namedViewId,
+        asked,
+        isSortLeftOut,
+        ...(wasDefault === !0 && {
+          wasDefault,
+        }),
+      }
+    : null;
+}
+
+/** Takes the own filters kept for this tab, or else for the browser, and marks the tab as having opened with them. */
+export function restoreKeptOwnFilters(storages: KeptOwnFiltersStorages, viewer: string | null, hasDefaultViews: boolean): KeptOwnFiltersTaken {
+  let keptInTab = readKeptOwnFilters(storages.findTabs, viewer);
+  if (viewer !== null && readKeptOwnFilters(storages.findBrowsers, viewer) === null) removeKeptOwnFilters(storages.findBrowsers);
+  let taken =
+    keptInTab === null && viewer !== null
+      ? takeBrowserKeptOwnFilters(storages, viewer, hasDefaultViews)
+      : {
+          tables: keptInTab?.tables ?? [],
+          opensOnDefaults: hasDefaultViews && keptInTab?.written.isToSkipDefaults !== !0,
+        };
+  return (
+    writeKeptOwnFilters(storages.findTabs, viewer, {
+      tables: [],
+      isOpeningWithSome: taken.tables.length > 0,
+      isToSkipDefaults: taken.opensOnDefaults,
+    }),
+    taken
+  );
 }
 export const KEPT_OWN_FILTERS_STORAGE_KEY = 'sheets-own-filters';
 export const KEPT_OWN_FILTERS_MAX_AGE_MS = 2592000000;

@@ -6,9 +6,9 @@
 .wb-find-bar {
   position: absolute;
   z-index: 31;
-  right: 12px;
+  inset-inline-end: 16px;
   top: calc(60px + env(safe-area-inset-top, 0px));
-  width: min(320px, calc(100% - 24px));
+  width: min(392px, calc(100% - 32px));
 }
 
 ::highlight(wb-find) {
@@ -19,6 +19,23 @@
 ::highlight(wb-find-active) {
   background-color: rgb(255 150 50);
   color: #000;
+}
+
+/* On yellow, peach and red fills the tints are darker, so they still show. */
+[data-wb-fill='yellow'] ::highlight(wb-find) {
+  background-color: #d9a900;
+}
+
+:is([data-wb-fill='yellow'], [data-wb-fill='peach'], [data-wb-fill='#f49090']) ::highlight(wb-find-active) {
+  background-color: #b04a08;
+  color: #fff;
+}
+
+/* A current match too small to read: a ring round its item, as wide on
+ * screen at any zoom (`--wb-find-ring` is set for the zoom). */
+[data-wb-find-ring] {
+  outline: var(--wb-find-ring) solid rgb(255 150 50);
+  outline-offset: var(--wb-find-ring);
 }
 
 html[data-frame-capture] .wb-find-bar {

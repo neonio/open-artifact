@@ -12,6 +12,7 @@
  * a source call the share doesn't hold fails until it is shared too, so what the sharer sees is what everyone sees.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import {
   canonicalJson,
@@ -39,13 +40,13 @@ import { markFlaky } from './retry.ts';
 
 /* ---- words ------------------------------------------------------------------------------------------------------- */
 
-export const SHARED_RESULTS_UPDATING_MESSAGE = 'Shared results are updating.';
-export const SHARED_VALUE_REFUSED_MESSAGE = 'A filter’s value can’t be used with this shared query. Try a different one.';
-export const SHARED_TOO_LARGE_MESSAGE = 'Result too large to share. Aggregate it in the query.';
-export const SHARED_RESULTS_FAILED_MESSAGE = 'Couldn’t load shared results.';
+export const SHARED_RESULTS_UPDATING_MESSAGE = uiText('Shared results are updating.');
+export const SHARED_VALUE_REFUSED_MESSAGE = uiText('A filter\u2019s value can\u2019t be used with this shared query. Try a different one.');
+export const SHARED_TOO_LARGE_MESSAGE = uiText('Result too large to share. Aggregate it in the query.');
+export const SHARED_RESULTS_FAILED_MESSAGE = uiText('Couldn\u2019t load shared results.');
 
 export function describeUnsharedQueries(connector: string): string {
-  return `${connector} has queries you haven’t shared yet.`;
+  return uiFormat`${connector} has queries you haven\u2019t shared yet.`;
 }
 
 /* ---- calls ------------------------------------------------------------------------------------------------------- */
@@ -94,6 +95,31 @@ export function collectSharedCalls(connector: string, datasets: readonly Dataset
   return [...calls.values()];
 }
 
+/** A query save updates one approval. Leave any other pending or concurrent change for an explicit Share. */
+export function callsAfterEdit(
+  previous: Dataset,
+  edited: Dataset,
+  datasets: readonly Dataset[],
+  approved: ReadonlySet<string>,
+): SharedConnectorCall[] | null {
+  const before = getSharedSourceCall(previous);
+  const next = getSharedSourceCall(edited);
+  if (!before || !next || next.connector !== before.connector || next.tool !== before.tool || !approved.has(sharedCallKey(before))) return null;
+  const saved = datasets.find((dataset) => dataset.id === edited.id);
+  const actual = saved && getSharedSourceCall(saved);
+  const updatedKey = sharedCallKey(next);
+  if (!actual || sharedCallKey(actual) !== updatedKey) return null;
+  const calls = collectSharedCalls(next.connector, datasets);
+  const remaining = new Set(approved);
+  remaining.delete(sharedCallKey(before));
+  for (const call of calls) {
+    const key = sharedCallKey(call);
+    if (key !== updatedKey && !approved.has(key)) return null;
+    remaining.delete(key);
+  }
+  return remaining.size === 0 ? calls : null;
+}
+
 /** The source whose current call this is (connector, tool and filled arguments), or `null` (a loader's further call). */
 export function findSourceCall(datasets: readonly Dataset[], connector: string, tool: string, args: UnknownRecord): SharedCallRequest | null {
   const wanted = canonicalJson(args);
@@ -136,7 +162,7 @@ export function resetSharedAccess(): void {
 /** The routes beside the page, as the owner's computer serves them. */
 export interface SharedAccessTransport {
   shares(): Promise<DataSharesResponse>;
-  share(connector: string, calls: SharedConnectorCall[]): Promise<DataShareResponse>;
+  share(connector: string, calls: SharedConnectorCall[], ifSharedAt?: number): Promise<DataShareResponse>;
   run(calls: SharedCallRequest[], options: { reuseMs: number; refresh: boolean }): Promise<DataSharedResponse>;
 }
 
@@ -165,7 +191,7 @@ export function createSharedAccessTransport(fetcher: typeof fetch = (input, init
   };
   return {
     shares: () => send<DataSharesResponse>('_api/data/shares'),
-    share: (connector, calls) => send<DataShareResponse>('_api/data/share', { connector, calls }),
+    share: (connector, calls, ifSharedAt) => send<DataShareResponse>('_api/data/share', { connector, calls, ifSharedAt }),
     run: (calls, { reuseMs, refresh }) => send<DataSharedResponse>('_api/data/shared', { calls, reuseMs, ...(refresh ? { refresh: true } : {}) }),
   };
 }
@@ -206,6 +232,7 @@ export interface SharedCallError {
   code: `shared_${SharedCallCode | 'unshared'}`;
   connector: string;
   message: string;
+  sharer?: string;
 }
 
 const FALLS_BACK: ReadonlySet<SharedCallCode> = new Set<SharedCallCode>(['not_shared', 'invalid_call']);
@@ -271,6 +298,9 @@ export function withSharedAccess(client: McpToolClient, options: SharedAccessOpt
       }
       if (answer.ok) return { ...(answer.result as McpToolResult), cache: { storedAt: answer.ranAt } };
       if (FALLS_BACK.has(answer.code)) return client.call(connector, tool, args, callOptions);
+      if (answer.code === 'tool_missing') {
+        throw { ...sharedError(connector, 'shared_tool_missing'), sharer: answer.sharer?.name ?? mark.name };
+      }
       throw sharedError(connector, `shared_${answer.code}`, answer.message ?? '');
     },
   };
@@ -292,6 +322,15 @@ export function sharedErrorToLoadFailure(error: SharedCallError): LoadFailure {
       return { ok: false, kind: 'refused', message: SHARED_VALUE_REFUSED_MESSAGE };
     case 'shared_too_large':
       return { ok: false, kind: 'refused', message: SHARED_TOO_LARGE_MESSAGE };
+    case 'shared_tool_missing': {
+      const name = error.sharer?.trim() || uiText('the person who shared access');
+      return {
+        ok: false,
+        kind: 'declined',
+        message: uiFormat`${error.connector} doesn\u2019t offer a tool this artifact uses. Paused until ${name} updates the query.`,
+        wording: { code: 'missingSharedTool', connector: error.connector, name },
+      };
+    }
     case 'shared_tool_error':
       return { ok: false, kind: 'failed', message: error.message || SHARED_RESULTS_FAILED_MESSAGE };
     case 'shared_timeout':

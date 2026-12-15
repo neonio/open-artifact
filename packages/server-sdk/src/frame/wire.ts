@@ -70,6 +70,8 @@ export interface FrameSession {
   outsideLinks?: false;
   me: LocalUser;
   comments: { available: boolean; count: number };
+  /** Effective permission for this viewer, including the built-in print action. */
+  canExport: boolean;
   /** wakesIdle false: an idle agent is not woken; what is sent waits for its next turn. */
   agent: { available: boolean; name: string | null; wakesIdle?: boolean };
   /**
@@ -116,6 +118,7 @@ export type FrameEvent =
   | { t: 'peers'; peers: Peer[] }
   | { t: 'files'; ver: string; paths: string[]; from?: string }
   | { t: 'comments'; count: number }
+  | { t: 'permissions' }
   /** The broker was rewired: a new generation, and the caps it now serves. */
   | { t: 'rewired'; brokerGen: number; caps: string[]; reason: 'type' | 'files' };
 

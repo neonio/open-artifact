@@ -177,6 +177,9 @@ export interface Box extends Rect {
  * by the stage zoom) centered on its drawn center, with its rotation.
  */
 export function measureBox(root: HTMLElement, el: Element, scale: number, rotation: number): Box {
+  if (el.classList.contains('open-artifacts-connector') && el.firstElementChild) {
+    return { ...measure(root, el.firstElementChild, scale), rotation: 0 };
+  }
   const bounds = measure(root, el, scale);
   if (!rotation || !(el instanceof HTMLElement)) return { ...bounds, rotation: 0 };
   const w = el.offsetWidth;

@@ -30,6 +30,7 @@ export interface FrameChrome {
   follow(workbook: FollowedWorkbook | null): void;
   offerExport(format: ExportFormat, handler: ExportHandler | null): void;
   declineExport(request: string): void;
+  exportFailed(request: string, reason: string): void;
   exportIsDone(request: string): void;
   offerFind(handler: (() => void) | null): void;
   offerImport(handler: ((byKey: boolean) => void) | null): void;
@@ -218,6 +219,7 @@ export function createFrameChrome({ bridge, shell, window: win, exportLabels }: 
       report();
     },
     declineExport: (request) => exportState(request, 'declined'),
+    exportFailed: (request, reason) => shell()?.exportState(request, 'failed', reason),
     exportIsDone: (request) => exportState(request, 'done'),
     offerFind(handler) {
       findHandler = handler;

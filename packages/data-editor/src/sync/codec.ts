@@ -4,6 +4,7 @@
  * this viewer's own folder under `data/users/<uid>/` included.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { DASH_COLLECTION, DASH_META_PATH, DATASETS_COLLECTION, FILES_COLLECTION, USER_DATA_COLLECTION, type UnknownRecord } from '@openartifactsai/data-core';
 import type { LiveCodec } from '@openartifactsai/live-store';
 import { jsonValueDepth } from '@openartifactsai/live-store/json';
@@ -25,8 +26,8 @@ export function dataCollections(viewerId: string): string[] {
 /** Why the store would refuse a document, or `undefined`. */
 export function refuseDataDocument(value: unknown): string | undefined {
   const bytes = new TextEncoder().encode(JSON.stringify(value) ?? '').length;
-  if (bytes > DB_LIMITS.maxDocumentBytes) return `it is larger than ${Math.floor(DB_LIMITS.maxDocumentBytes / 1024)} KB`;
-  if (jsonValueDepth(value, DB_LIMITS.maxDepth + 1) > DB_LIMITS.maxDepth) return `it nests deeper than ${DB_LIMITS.maxDepth} levels`;
+  if (bytes > DB_LIMITS.maxDocumentBytes) return uiFormat`it is larger than ${Math.floor(DB_LIMITS.maxDocumentBytes / 1024)} KB`;
+  if (jsonValueDepth(value, DB_LIMITS.maxDepth + 1) > DB_LIMITS.maxDepth) return uiFormat`it nests deeper than ${DB_LIMITS.maxDepth} levels`;
   return undefined;
 }
 

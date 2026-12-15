@@ -97,7 +97,7 @@ describe('interactive panels', () => {
 
     const sheets = store.agentRead({ kind: 'readSheets' }).sheets as JsonObject[];
     const [data, tab] = sheets;
-    assert.match(String(data!.linkFragment), /^sheet-[A-Za-z0-9._-]+$/);
+    assert.match(String(data!.linkFragment), /^#sheet-[A-Za-z0-9._-]+$/);
     assert.equal(data!.interactiveId, undefined);
     assert.equal(tab!.interactiveId, interactive.interactiveId);
     // A panel is no chart: readCharts leaves it out, and the chart edits refuse it.
@@ -145,7 +145,7 @@ describe('cell links and walkthroughs', () => {
     const shown: SheetWalkthrough[] = [];
     const host: SheetCallHost = { artifactUrl: 'http://127.0.0.1:1/sheets/t/', showWalkthrough: (w) => (shown.push(w), true) };
     const guide = (stops: Json, on: SheetCallHost = host) => runSheetCall(store, { name: 'read', args: { payload: { kind: 'showGuide', guide: { stops } } } }, on);
-    const stop = { at: `#${fragment}~A2-B2~B1`, say: 'The rate and the years.' };
+    const stop = { at: `${fragment}~A2-B2~B1`, say: 'The rate and the years.' };
 
     assert.deepEqual(guide([stop]), { shown: true });
     assert.deepEqual(shown, [{ stops: [stop] }]);
@@ -158,7 +158,7 @@ describe('cell links and walkthroughs', () => {
     assert.equal(refused([{ ...stop, say: '  ' }]), 'unreadableRead');
     assert.equal(refused([{ ...stop, at: `#${fragment}` }]), 'unreadableRead');
     assert.equal(refused([{ ...stop, at: '#sheet-sht_none.0~A1' }]), 'unknownSheetName');
-    assert.equal(refused([{ ...stop, at: `#${fragment}~ZZZ9999999` }]), 'outsideTheSheet');
+    assert.equal(refused([{ ...stop, at: `${fragment}~ZZZ9999999` }]), 'outsideTheSheet');
     assert.equal(refusalOf(() => runSheetCall(store, { name: 'read', args: { payload: { kind: 'showGuide' } } }, host)), 'unreadableRead');
     assert.equal(shown.length, 1);
 
@@ -197,7 +197,7 @@ describe('walkthroughs on a running server', () => {
       const read = await action('read', {});
       assert.deepEqual(read.frame, { artifactUrl: opened.url });
       const fragment = (read.sheets as JsonObject[])[0]!.linkFragment as string;
-      const guide = { stops: [{ at: `#${fragment}~A1`, say: 'Start here.' }] };
+      const guide = { stops: [{ at: `${fragment}~A1`, say: 'Start here.' }] };
       assert.deepEqual(await action('read', { payload: { kind: 'showGuide', guide } }), { shown: false });
 
       // An open page's event stream hears it under its own event name.

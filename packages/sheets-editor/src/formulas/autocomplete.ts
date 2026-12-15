@@ -496,15 +496,6 @@ export const keptListIfSame = (nextList: FunctionList, list: FunctionList | null
 export const TABLE_COLUMN_ENDS_PATTERN = /^(?:[),;]|$)(?!(?:'.|[^[\]'])*\])/su;
 export const NAME_GOES_ON_PATTERN = /^[A-Za-z0-9_.]/;
 export const SEARCH_INSIDE_NAMES_PATTERN = /^[A-Z]{3,}$/;
-export const eventsToPickFunction = (name: string): PageEvent[] => [
-  {
-    kind: 'allFunctionsAskedFor',
-  },
-  {
-    kind: 'functionListRowChosen',
-    name,
-  },
-];
 export const isColumnPick = (state: PageState, pick: FunctionListPick | null): boolean => {
   let picked = pick ?? state.formulaHelp.list?.highlighted;
   return typeof picked === 'object' && 'columnId' in picked;

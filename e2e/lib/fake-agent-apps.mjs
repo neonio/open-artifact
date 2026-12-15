@@ -1,6 +1,6 @@
 /**
  * Stand-ins for the command lines of Claude Code, Codex, GitHub Copilot CLI, Grok Build, WorkBuddy, Hermes Agent, Pi,
- * OMP, Devin, Orca, DeepSeek Harness, Doubao's Dev CLI (`dbx`, also through `npx`) and Kimi Work (`kimi-daimon`), as far
+ * OMP, OpenCode, Devin, Orca, DeepSeek Harness, Doubao's Dev CLI (`dbx`, also through `npx`) and Kimi Work (`kimi-daimon`), as far
  * as their plugin commands go, and for `node` rendering a skill (and saying its version) and `ps`: each writes
  * its registry the way the real one does (the shapes and the exit codes measured on macOS where the app was there,
  * `packages/daemon/test/fixtures/agent-apps/`), under the home folder it is given, and nothing else.
@@ -31,6 +31,13 @@
  *            launcher's ../../vendor/runtime.json); a launcher that is not there exits 1; --version prints v22.18.0
  *   pi       install <source> replaces the settings.json entry of the same package; remove of one not listed exits 1
  *   omp      plugin install <name>@<version>; plugin uninstall of one not installed exits 1 (from its source, not run)
+ *   opencode OpenCode 2.5.1 (`FAKE_OPENCODE_VERSION` says another; below 2 it has no `plugin` command): --version prints
+ *            `opencode v2.5.1`; plugin add <spec> appends the string to `plugins` of the config folder's opencode.json (or
+ *            the .jsonc that is there; the whole spec is compared: another version is a second entry, the same one exits 0
+ *            with "already configured") and puts the package in the cache (`npm/<name>@<spec>/<n>/node_modules/<name>`);
+ *            plugin remove <spec> takes the exact string (or an object's `package`) out, and of one not listed exits 0
+ *            ("is not configured"); plugin list lists the entries (a rewritten file loses its comments, which the real
+ *            one keeps)
  *   devin    signed out (no ~/.config/devin/fake-signed-in) every plugins command exits 1 with Devin's sentence;
  *            signed in, what it installed is in fake-plugins.json (where the real one keeps it is not known)
  *   orca     not running (no orca-runtime.json) a plugin command exits 1 with runtime_unavailable; status --json says
@@ -484,6 +491,43 @@ function omp(args, home) {
   return fail('unknown plugin command');
 }
 
+/** The text of a JSONC file as JSON (comments and trailing commas out; strings whole). */
+const plainJson = (source) =>
+  source
+    .replace(/"(?:[^"\\]|\\.)*"|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (match) => (match.startsWith('"') ? match : ''))
+    .replace(/"(?:[^"\\]|\\.)*"|,(\s*[\]}])/g, (match, closing) => (closing === undefined ? match : closing));
+
+/** OpenCode 2 (measured with 2.5.1): `plugin add|remove <spec>` edit `plugins` in the config folder's file, no server. */
+function opencode(args, home, env) {
+  const version = env.FAKE_OPENCODE_VERSION || '2.5.1';
+  if (args[0] === '--version') return ok(Number(version.split('.')[0]) >= 2 ? `opencode v${version}` : version);
+  if (Number(version.split('.')[0]) < 2) return fail('Error: unknown command plugin');
+  const [group, sub, spec] = args;
+  if (group !== 'plugin') return fail('unknown command');
+  const dir = env.OPENCODE_CONFIG_DIR || join(env.XDG_CONFIG_HOME || join(home, '.config'), 'opencode');
+  const cache = join(env.XDG_CACHE_HOME || join(home, '.cache'), 'opencode', 'npm');
+  const file = ['opencode.json', 'opencode.jsonc'].map((name) => join(dir, name)).find((path) => existsSync(path)) ?? join(dir, 'opencode.json');
+  const config = existsSync(file) ? JSON.parse(plainJson(readFileSync(file, 'utf8'))) : {};
+  const plugins = Array.isArray(config.plugins) ? config.plugins : [];
+  const named = (entry) => (typeof entry === 'string' ? entry : entry?.package);
+  if (sub === 'list') return ok(['ID  VERSION  SOURCE', ...plugins.map((entry) => `-   -        ${named(entry)}`)].join('\n'));
+  if (sub === 'add') {
+    if (plugins.some((entry) => named(entry) === spec)) return ok(`Plugin "${spec}" is already configured in ${file}`);
+    const [name, version] = npmSpec(spec);
+    const folder = join(cache, `${name}@${version ?? 'latest'}`);
+    if (!existsSync(folder)) writeJsonFile(join(folder, String(Date.now()), 'node_modules', name, 'package.json'), { name, version: version ?? '0.0.0' });
+    mkdirSync(dir, { recursive: true });
+    writeJsonFile(file, { ...config, plugins: [...plugins, spec] });
+    return ok(`Plugin "${spec}" installed and added to ${file}`);
+  }
+  if (sub === 'remove') {
+    if (!plugins.some((entry) => named(entry) === spec)) return ok(`Plugin "${spec}" is not configured`);
+    writeJsonFile(file, { ...config, plugins: plugins.filter((entry) => named(entry) !== spec) });
+    return ok(`Plugin "${spec}" removed from ${file}`);
+  }
+  return fail('unknown plugin command');
+}
+
 /** Devin: signed in when `~/.config/devin/fake-signed-in` is there (the real one: exit 1 and the sentence below). */
 function devin(args, home) {
   const dir = join(home, '.config', 'devin');
@@ -827,7 +871,7 @@ function kimiDaimon(args, home, env) {
   return ok(JSON.stringify({ ok: true, link: `kimi-work://plugin?id=${id}`, id, market: 'personal', displayName: itf.displayName ?? id, sourceVersion: manifest.version, status, health: 'ok', actions }, null, 2));
 }
 
-const APPS = { claude, codex, copilot, grok, workbuddy, hermes, node, pi, omp, devin, orca, dsh, 'dsh-cli': dshCli, dbx, npx, ps, 'kimi-daimon': kimiDaimon };
+const APPS = { claude, codex, copilot, grok, workbuddy, hermes, node, pi, omp, opencode, devin, orca, dsh, 'dsh-cli': dshCli, dbx, npx, ps, 'kimi-daimon': kimiDaimon };
 
 /** Runs app `app`'s fake command line with `args` against the home folder `home`. */
 export function fakeAgentApp({ app, args, home, env = {} }) {

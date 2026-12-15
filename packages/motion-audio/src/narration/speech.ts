@@ -42,8 +42,8 @@ export interface Speech {
  * Places the decoded takes in play time. A line starts on the action it speaks of, so its start moves with the picture;
  * its take keeps its own length. A line whose start is cut out is not spoken. Null when nothing is spoken.
  */
-export function placeSpeech(narration: DecodedNarration | null, timeline: FilmTimeline): Speech | null {
-  if (narration === null) return null;
+export function placeSpeech(narration: DecodedNarration | null, timeline: FilmTimeline, hush: SpeechHush | null = null): Speech | null {
+  if (narration === null || hush === 'all') return null;
   const clips: SpeechClip[] = [];
   for (const line of narration.plan.lines) {
     const buffer = narration.takes.get(takeKey(line));
@@ -52,12 +52,36 @@ export function placeSpeech(narration: DecodedNarration | null, timeline: FilmTi
     clips.push({ at, buffer });
   }
   if (clips.length === 0) return null;
-  return {
-    clips,
-    gain: narration.gain,
-    duck: duckEnvelope(
-      clips.map((clip) => ({ at: clip.at, dur: clip.buffer.duration })),
-      narration.plan.duckDb,
-    ),
-  };
+  // The score still ducks where a hushed line would speak: a recorded voice speaks there instead.
+  const duck = duckEnvelope(
+    clips.map((clip) => ({ at: clip.at, dur: clip.buffer.duration })),
+    narration.plan.duckDb,
+  );
+  const heard = hush === null || hush.length === 0 ? clips : clips.flatMap((clip) => unhushedClips(clip, hush));
+  return heard.length === 0 ? null : { clips: heard, gain: narration.gain, duck };
+}
+
+/** Where the narration is not heard: everywhere, or in these spans of play time. */
+export type SpeechHush = 'all' | readonly (readonly [number, number])[];
+
+/** The stretches of [start, end) outside every hushed span. */
+export function unhushedSpans(start: number, end: number, hush: readonly (readonly [number, number])[]): [number, number][] {
+  let left: [number, number][] = [[start, end]];
+  for (const [from, to] of hush)
+    left = left.flatMap(([a, b]): [number, number][] => ([[a, Math.min(b, from)], [Math.max(a, to), b]] as [number, number][]).filter(([x, y]) => y - x > 0.01));
+  return left;
+}
+
+/** A clip's pieces outside the hushed spans, each a copy of that stretch of its take. */
+function unhushedClips(clip: SpeechClip, hush: readonly (readonly [number, number])[]): SpeechClip[] {
+  const { buffer } = clip;
+  const pieces = unhushedSpans(clip.at, clip.at + buffer.duration, hush);
+  if (pieces.length === 1 && pieces[0]![0] === clip.at && pieces[0]![1] === clip.at + buffer.duration) return [clip];
+  return pieces.map(([start, end]) => {
+    const first = Math.floor((start - clip.at) * buffer.sampleRate);
+    const length = Math.max(1, Math.min(buffer.length - first, Math.ceil((end - start) * buffer.sampleRate)));
+    const piece = new AudioBuffer({ length, numberOfChannels: buffer.numberOfChannels, sampleRate: buffer.sampleRate });
+    for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) piece.copyToChannel(buffer.getChannelData(channel).subarray(first, first + length), channel);
+    return { at: start as PlaySeconds, buffer: piece };
+  });
 }

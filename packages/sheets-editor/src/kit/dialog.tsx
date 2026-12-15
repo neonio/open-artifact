@@ -172,6 +172,8 @@ export interface DialogPopupProps extends Omit<BaseDialog.Popup.Props, 'classNam
   /** The widest the dialog grows; it narrows to fit small windows. */
   size?: DialogSize;
   className?: string;
+  /** Classes for the backdrop behind the card. */
+  backdropClassName?: string;
 }
 
 /** The dialog's card, centred over a backdrop; its children scroll inside a padded body. */
@@ -179,6 +181,7 @@ const DialogPopup = React.forwardRef<HTMLDivElement, DialogPopupProps>(function 
   {
     size = 'md',
     className,
+    backdropClassName,
     children,
     onPointerDownCapture,
     onMouseDownCapture,
@@ -229,7 +232,7 @@ const DialogPopup = React.forwardRef<HTMLDivElement, DialogPopupProps>(function 
     <BaseDialog.Portal>
       <PopupScope className="relative" style={layer.style}>
         <LayerBaseContext.Provider value={layer.base}>
-          <BaseDialog.Backdrop ref={setBackdrop} forceRender className={BACKDROP_CLASSES} onMouseDown={keepSelection} />
+          <BaseDialog.Backdrop ref={setBackdrop} forceRender className={cn(BACKDROP_CLASSES, backdropClassName)} onMouseDown={keepSelection} />
           <BaseDialog.Popup
             ref={setPopup}
             data-ui="Dialog"

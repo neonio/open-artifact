@@ -13,6 +13,7 @@ import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
 import { session } from './session.ts';
 import { edit } from './commands.ts';
+import { canAddNotes } from './canvas-room.ts';
 import { announce } from './announce.ts';
 import { refuseLocked } from './locks.ts';
 import {
@@ -181,8 +182,13 @@ async function prepareVideo(file: File): Promise<{ file: File; shrink?: ShrinkTi
  */
 export async function uploadVideo(original: File): Promise<UploadedVideo> {
   const { file, shrink, soundDropped } = await prepareVideo(original);
+  const checkActive = () => {
+    if (shrink && shrinkCancelled(shrink.id)) throw new ShrinkCancelled();
+  };
   try {
+    checkActive();
     const read = await readVideo(file);
+    checkActive();
     const alt = videoTitle(original.name);
     let src: string;
     try {
@@ -190,11 +196,14 @@ export async function uploadVideo(original: File): Promise<UploadedVideo> {
     } catch (error) {
       throw error instanceof VideoRefused && error.reason === 'no-uploads' ? error : new CoverNotStored();
     }
+    checkActive();
     const video = await upload(file, file.name);
+    checkActive();
     return { src, video, alt, w: read.w, h: read.h, ...(shrink ? { shrink } : {}), ...(soundDropped ? { soundDropped } : {}) };
   } catch (error) {
+    const cancelled = shrink && shrinkCancelled(shrink.id);
     shrink?.placed();
-    throw error;
+    throw cancelled ? new ShrinkCancelled() : error;
   }
 }
 
@@ -261,6 +270,7 @@ export async function placeVideos(files: readonly File[], at: { x: number; y: nu
     return;
   }
   const taken = files.slice(0, VIDEOS_PER_DROP);
+  if (!board && !canAddNotes(doc.canvas, taken.length)) return;
   if (files.length > VIDEOS_PER_DROP) toast.add({ title: VIDEO_MESSAGES.tooMany(VIDEOS_PER_DROP) });
   const selectionBefore = useView.getState().selection;
   const pending = videoRow(taken.map(() => ({ w: 320, h: 180 })), at).map((place, i) => ({ id: `upload-${Date.now()}-${i}`, ...place, w: 320, h: 180 }));
@@ -325,6 +335,7 @@ function putVideos(done: readonly UploadedVideo[], at: { x: number; y: number },
   const view = useView.getState();
   const page = view.page && current.canvas.pages.length > 1 && view.page !== current.canvas.pages[0]?.id ? view.page : undefined;
   const ids: string[] = [];
+  if (!canAddNotes(current.canvas, done.length)) return;
   const used = new Set(Object.keys(current.canvas.notes));
   const notes: Record<string, CanvasNote> = {};
   done.forEach((video, i) => {

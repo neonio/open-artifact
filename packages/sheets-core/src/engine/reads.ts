@@ -47,7 +47,6 @@ import type {
   PivotTableSource,
   PivotWrittenValue,
   SortDirection,
-  TableIntoSheet,
 } from './edits.ts';
 import type { ErrorValue } from './utility.ts';
 
@@ -127,6 +126,8 @@ export interface CellContents {
   numbersOfListLines?: (number | null)[];
   /** The option a dropdown's cell holds. */
   dropdownOption?: DropdownOption;
+  /** The options a cell holds when it holds several, in the dropdown's order (those no dropdown has any more left out). */
+  dropdownOptions?: DropdownOption[];
   shown?: ShownValue;
   numberFormatBrought?: BroughtNumberFormat;
   /** The address the cell links to. */
@@ -177,6 +178,8 @@ export interface CellFormatContents {
 export interface DropdownContents {
   dropdownId: string;
   options: DropdownOption[];
+  /** A cell given it may hold several of its options. */
+  allowsSeveral?: true;
 }
 
 /** A group of rows or columns: its ends now, and how deep it is among the groups (from 1). */
@@ -211,6 +214,8 @@ export interface CellTableContents {
 export interface NamedViewContents {
   namedViewId: string;
   namedView: NamedView;
+  /** The default view its table opens in: the first by id among a shown table's defaults. */
+  opensItsTable?: true;
 }
 
 /**
@@ -776,9 +781,7 @@ export interface InputsOfViewAnswer {
   kind: 'inputsOfView';
   viewId: string;
   elements: { elementId: string; inputs: InputRead[] }[];
-  /** An interactive view only: a reset would change some cell of its inputs. */
-  canBeReset?: true;
-  /** An interactive view only, with `canBeReset`: how many cells a reset changes. */
+  /** An interactive view only, when a reset to its defaults would change some cell of its inputs: how many. */
   countOfCellsToReset?: number;
   /** An interactive view only: its inputs hold values other than the ones it keeps. */
   hasDefaultsToSave?: true;
@@ -917,29 +920,6 @@ export interface ReadTableWithinRequest {
   kind: 'readTableWithin';
 }
 
-export interface ReadWhatATableChangesRequest {
-  kind: 'readWhatATableChanges';
-  table: TableIntoSheet;
-  /** 8 to 16 small letters and digits. */
-  newIdCode: string;
-}
-
-/** What becomes of a row of the file; `columns` are the file's columns that change the row. */
-export type WhatBecomesOfARow =
-  | { kind: 'leftOut' }
-  | { kind: 'added' }
-  | { kind: 'changes'; row: RowId; columns: number[] }
-  | { kind: 'same'; row: RowId };
-
-export interface WhatATableChangesAnswer {
-  kind: 'whatATableChanges';
-  rows: WhatBecomesOfARow[];
-  rowsThatGo: RowId[];
-  rowsNotInTheTable: RowId[];
-  /** New options by dropdown; `column` is the file's. */
-  optionsAdded: { dropdownId: string; column: number; labels: string[] }[];
-}
-
 /** A value a filter asks for (`null` in a list: blank). */
 export type ValueAskedFor =
   | { kind: 'number'; value: number }
@@ -987,6 +967,11 @@ export interface ValueOfAFilteredColumn {
   /** `null`: blank. */
   value: ValueContents | null;
   firstInRow: RowId;
+  /**
+   * When the value is one of the options `firstInRow`'s cell holds among several: its place among them, in the
+   * dropdown's order. Such a cell holds each of its options, not the text they read as.
+   */
+  indexAmongPicks?: number;
   records: number;
   meetsTheLinesOfItsColumn: boolean;
 }
@@ -1100,9 +1085,12 @@ export type NotCarriedOver =
   | 'listsInTexts'
   | 'checkboxes'
   | 'colorsOfDropdownOptions'
+  /** Dropdowns that allow several options in a cell: the file's dropdowns take one. */
+  | 'dropdownsThatAllowSeveralOptions'
   | 'sheetNames'
   | 'looksOfSomeBlankCells'
   | 'sizesOfTheLargestRowsAndColumns'
+  /** Conditional formats the file cannot have (others are written as Excel's own rules or as formulas). */
   | 'conditionalFormats'
   | 'placedViews'
   | 'looksOfCharts'
@@ -1119,7 +1107,11 @@ export type NotCarriedOver =
   /** Default values, told as prompts of the cells. */
   | 'defaultValues'
   /** Saved views; the engine does not report them yet. */
-  | 'namedViews';
+  | 'namedViews'
+  /** Told by the page, not the engine: the comments on the workbook's cells. */
+  | 'comments'
+  /** Told by the page, not the engine: the rows the person's own filter keeps out of view, which the file shows. */
+  | 'ownFilters';
 
 /** Why a placed view is not a chart in the file. */
 export type WhyAChartIsLeftOut =
@@ -1306,7 +1298,6 @@ export interface ReadKinds {
   readCellTables: { request: ReadCellTablesRequest; answer: CellTablesAnswer };
   readCellTableAt: { request: ReadCellTableAtRequest; answer: CellTableAtAnswer };
   readCellTableDeclaredAs: { request: ReadCellTableDeclaredAsRequest; answer: CellTableAtAnswer };
-  readWhatATableChanges: { request: ReadWhatATableChangesRequest; answer: WhatATableChangesAnswer };
   readFilteredRows: { request: ReadFilteredRowsRequest; answer: FilteredRowsAnswer };
   readValuesOfFilteredColumn: { request: ReadValuesOfFilteredColumnRequest; answer: ValuesOfFilteredColumnAnswer };
   readRowsInSortedOrder: { request: ReadRowsInSortedOrderRequest; answer: RowsInSortedOrderAnswer };

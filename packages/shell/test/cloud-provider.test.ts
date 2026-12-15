@@ -81,6 +81,27 @@ describe('cloudProvider', () => {
     assert.deepEqual(saved, ['b.png']);
   });
 
+  it('withholds an export if permission changes during rendering or the site goes offline', async () => {
+    let online = true;
+    let allowed = true;
+    const saved: string[] = [];
+    const provider = cloudProvider(backend([]), {
+      mayExport: async () => {
+        if (!online) throw new Error('Offline');
+        return allowed;
+      },
+      save: (file) => (saved.push(file.name), {}),
+    });
+    const downloads = await provider.get('downloads');
+    const deliver = () => downloads!.save({ name: 'movie.mp4', data: new Blob(['x']) });
+    await downloads!.check!();
+    allowed = false;
+    await assert.rejects(deliver(), (error: unknown) => isArtifactError(error, 'not_writer'));
+    online = false;
+    await assert.rejects(deliver(), (error: unknown) => isArtifactError(error, 'not_granted') && (error as Error).message === 'Offline');
+    assert.deepEqual(saved, []);
+  });
+
   it('answers check (a print) by the same rule, saving nothing', async () => {
     let allowed = false;
     const saved: string[] = [];
@@ -129,6 +150,25 @@ describe('the broker in cloud mode', () => {
     assert.deepEqual(posted.pop(), { openArtifacts: 'cap_grant', cap: 'downloads', ok: true, gen: 0, config: { browser: true } });
     await call({ openArtifacts: 'cap', id: 'c1', cap: 'downloads', method: 'save', args: [{ name: 'a.png', data: new Blob(['x']) }], gen: 0 } as never, null, post);
     assert.deepEqual(posted.pop(), { openArtifacts: 'cap_r', id: 'c1', error: { code: 'not_writer', message: EXPORT_REFUSED } });
+  });
+
+  it('reports a change of export permission to an open editor, without granting access to sharing details', async () => {
+    resetBroker(() => backend([]));
+    const listeners = new Set<(allowed: boolean) => void>();
+    setCloudPolicy({
+      mayExport: () => false,
+      exportAllowed: () => false,
+      onExportAllowed(listener) {
+        listeners.add(listener);
+        return () => listeners.delete(listener);
+      },
+    });
+    await want({ openArtifacts: 'cap_want', cap: 'downloads', protocol: CAP_PROTOCOL, base: BASE } as never, PAGE, post);
+    assert.deepEqual(posted.pop(), { openArtifacts: 'cap_grant', cap: 'downloads', ok: true, gen: 0, config: { browser: true, allowed: false } });
+    for (const listener of listeners) listener(true);
+    assert.deepEqual(posted.pop(), { openArtifacts: 'cap_ev', cap: 'downloads', event: 'permission', data: true });
+    resetBroker();
+    assert.equal(listeners.size, 0);
   });
 
   it('is off without a policy: the backend serves both', async () => {

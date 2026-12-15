@@ -414,7 +414,7 @@ export function conditionalFormatEditorView(
             kind: 'formatWhere',
             isWholeRow: isWholeRowRule(rule),
             tests: [...effect.allOf.map(testView), ...(testThatWaits === null ? [] : [waitingTestView(testThatWaits)])],
-            canTestBeAdded: effect.allOf.length < reads.limitsOfConditionalFormats().mostTestsInAConditionalFormat,
+            canTestBeAdded: effect.allOf.length < reads.limits.mostTestsInAConditionalFormat,
             format: effect.format,
             preset: RULE_FORMAT_PRESETS.find(({ format }) => isSameJsonValue(format, effect.format))?.key ?? null,
           }

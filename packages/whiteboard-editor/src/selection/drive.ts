@@ -6,6 +6,7 @@
  * mode ending because someone else changed the picture).
  */
 
+import { edgeScroller } from '../tools/edge-scroll.ts';
 import { sampleOf, type Gesture, type PointerSample } from '../tools/gesture.ts';
 
 /** The board surface around a node. */
@@ -39,8 +40,10 @@ export function driveFromHandle(event: PointerEvent, handle: Element, start: (sa
     /* synthetic events cannot be captured */
   }
   let done = false;
+  const edges = edgeScroller(surface, gesture, event);
   const stop = (): void => {
     done = true;
+    edges.stop();
     handle.removeEventListener('pointermove', onMove as EventListener);
     handle.removeEventListener('pointerup', onUp as EventListener);
     handle.removeEventListener('pointercancel', onCancel as EventListener);
@@ -50,6 +53,7 @@ export function driveFromHandle(event: PointerEvent, handle: Element, start: (sa
   };
   const onMove = (move: PointerEvent): void => {
     if (done || move.pointerId !== pointerId) return;
+    edges.track(move);
     const events = typeof move.getCoalescedEvents === 'function' ? move.getCoalescedEvents() : [];
     for (const each of events.length ? events : [move]) gesture.move?.(sampleOf(each, surface));
   };

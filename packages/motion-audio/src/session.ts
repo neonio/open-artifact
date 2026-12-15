@@ -1,5 +1,5 @@
-import { playSeconds } from '@openartifactsai/motion-core';
-import type { PlaySeconds, ScoreMaster } from '@openartifactsai/motion-core';
+import { BAND_TRACK_KINDS, playSeconds } from '@openartifactsai/motion-core';
+import type { BandTrack, PlaySeconds, ScoreMaster, ScoreMix } from '@openartifactsai/motion-core';
 import { createBandMix } from './band-mix.ts';
 import type { BandMix } from './band-mix.ts';
 import type { BandPlan } from './band-plan.ts';
@@ -7,16 +7,40 @@ import { fadeLevel, masterGain } from './mixer.ts';
 import type { MasterBus } from './mixer.ts';
 import type { Footage } from './clips/footage.ts';
 import { lowerOf } from './clips/footage.ts';
-import type { DuckPoint } from './narration/duck.ts';
 import { sampleEnvelope } from './narration/duck.ts';
+import type { DuckPoint } from './narration/duck.ts';
 import type { Speech } from './narration/speech.ts';
 import { noiseBuffer } from './synth/noise.ts';
-import type { VoiceBus } from './synth/nodes.ts';
+import type { BandInputs, VoiceBus } from './synth/nodes.ts';
+import type { ResolvedPatch } from './synth/presets.ts';
 import { contextTimeOf, playTimeAt } from './window.ts';
+import { stretchChannels } from './clips/stretch.ts';
+
+const stretched = new WeakMap<AudioBuffer, Map<number, AudioBuffer>>();
+
+/** `buffer` played `rate` times as fast at its own pitch: a copy, made once for each rate. */
+function atOwnPitch(context: BaseAudioContext, buffer: AudioBuffer, rate: number): AudioBuffer {
+  if (rate === 1) return buffer;
+  let byRate = stretched.get(buffer);
+  if (byRate === undefined) {
+    byRate = new Map();
+    stretched.set(buffer, byRate);
+  }
+  const known = byRate.get(rate);
+  if (known !== undefined) return known;
+  const channels = Array.from({ length: buffer.numberOfChannels }, (_, index) => buffer.getChannelData(index));
+  const played = stretchChannels(channels, rate, buffer.sampleRate);
+  const copy = context.createBuffer(buffer.numberOfChannels, Math.max(1, played[0]?.length ?? 0), buffer.sampleRate);
+  played.forEach((samples, index) => copy.getChannelData(index).set(samples));
+  byRate.set(rate, copy);
+  return copy;
+}
 
 /** One pass of playback on a master bus: the score's sends and the narration, from one origin at one rate. */
 export interface ScoreSession {
   readonly bus: VoiceBus;
+  /** The bus a sound of this patch plays into: the music's or the effects', each at its level of the score's mix. */
+  busFor(patch: ResolvedPatch): VoiceBus;
   /** The context time play time 0 stands at. */
   readonly origin: number;
   readonly rate: number;
@@ -39,7 +63,13 @@ export interface SessionOptions {
   readonly band?: BandPlan | null;
   /** The play time this pass starts from (0 when left out). */
   readonly from?: PlaySeconds;
+  /** The levels the music and the effects play at; left out, both play in full. */
+  readonly mix?: ScoreMix | null;
 }
+
+/** Whether a patch plays the score's effects (an effect, or the `fx` and `air` tracks) rather than its music. */
+export const isEffectsPatch = (patch: ResolvedPatch): boolean =>
+  patch.kind === 'fx' || (patch.kind === 'band' && BAND_TRACK_KINDS[patch.track] === 'fx');
 
 /**
  * Under narration or a clip's sound a score sinks further the louder it is mastered: each point of the duck is lowered
@@ -116,6 +146,34 @@ export function createScoreSession(masterBus: MasterBus, options: SessionOptions
     },
   };
 
+  // A part of the mix under 1 gets a bus of its own: the same rooms and tracks, each through a gain at its level.
+  const levelled = (level: number): VoiceBus => {
+    const through = (target: AudioNode): GainNode => {
+      const gain = context.createGain();
+      gain.gain.value = level;
+      gain.connect(target);
+      return gain;
+    };
+    const inputs = new Map<BandTrack, AudioNode | null>();
+    const bandInputs: BandInputs | null =
+      band === null
+        ? null
+        : {
+            input(track) {
+              if (!inputs.has(track)) {
+                const target = band.inputs.input(track);
+                inputs.set(track, target === null ? null : through(target));
+              }
+              return inputs.get(track) ?? null;
+            },
+          };
+    return { ...bus, dry: through(dry), reverb: through(reverb), ...(bandInputs === null ? {} : { band: bandInputs }) };
+  };
+  const mix = options.mix ?? null;
+  const musicBus = mix === null || mix.music >= 1 ? bus : levelled(Math.max(0, mix.music));
+  const effectsBus = mix === null || mix.effects >= 1 ? bus : levelled(Math.max(0, mix.effects));
+  const busFor = (patch: ResolvedPatch): VoiceBus => (isEffectsPatch(patch) ? effectsBus : musicBus);
+
   const speechGain = speech === null ? null : context.createGain();
   if (speechGain !== null) {
     speechGain.gain.value = 0;
@@ -126,12 +184,16 @@ export function createScoreSession(masterBus: MasterBus, options: SessionOptions
     footageGain.gain.value = 0;
     footageGain.connect(masterBus.speech);
   }
+  // Recorded takes play on their own; the rest of the footage dips where a take speaks.
+  const underTakes = footageGain === null || footage?.under === undefined ? null : context.createGain();
+  underTakes?.connect(footageGain!);
   // Under narration and footage at once the score sits at the lower of the two levels, the deeper for a loud master.
   const ducked = deeperDuck(lowerOf(speech?.duck ?? [], footage?.duck ?? []), options.master.loudness);
   const duck = masterBus.duck.gain;
 
   return {
     bus,
+    busFor,
     origin,
     rate,
     contextTime,
@@ -150,20 +212,24 @@ export function createScoreSession(masterBus: MasterBus, options: SessionOptions
           footageGain.gain.setValueAtTime(1, endTime - SPEECH_TAIL_SECONDS);
           footageGain.gain.linearRampToValueAtTime(0, endTime);
         }
+        if (underTakes !== null && footage.under !== undefined) {
+          underTakes.gain.cancelScheduledValues(now);
+          underTakes.gain.setValueAtTime(sampleEnvelope(footage.under, from), now);
+          for (const point of footage.under) if (point.t > from) underTakes.gain.linearRampToValueAtTime(point.v, contextTime(point.t));
+        }
         for (const piece of footage.pieces) {
           // Each piece is already cut to its stretch of play time; it starts part way in when playback starts inside it.
           const offset = Math.max(0, from - piece.at);
           if (offset >= piece.buffer.duration) continue;
           const level = context.createGain();
           level.gain.value = piece.gain;
-          level.connect(footageGain);
+          level.connect(piece.take === true || underTakes === null ? footageGain : underTakes);
           const source = context.createBufferSource();
-          source.buffer = piece.buffer;
-          source.playbackRate.value = rate;
+          source.buffer = atOwnPitch(context, piece.buffer, rate);
           source.connect(level);
           bus.track(source);
           source.addEventListener('ended', () => level.disconnect());
-          source.start(Math.max(now, contextTime(piece.at + offset)), offset);
+          source.start(Math.max(now, contextTime(piece.at + offset)), offset / rate);
         }
       }
       const level = sampleEnvelope(ducked, from);
@@ -179,15 +245,13 @@ export function createScoreSession(masterBus: MasterBus, options: SessionOptions
         speechGain.gain.linearRampToValueAtTime(0, endTime);
       }
       for (const clip of speech.clips) {
-        // At a rate other than 1 a take plays faster or slower with the picture, its pitch moving with it.
         const offset = Math.max(0, from - clip.at);
         if (offset >= clip.buffer.duration) continue;
         const source = context.createBufferSource();
-        source.buffer = clip.buffer;
-        source.playbackRate.value = rate;
+        source.buffer = atOwnPitch(context, clip.buffer, rate);
         source.connect(speechGain);
         bus.track(source);
-        source.start(Math.max(now, contextTime(clip.at + offset)), offset);
+        source.start(Math.max(now, contextTime(clip.at + offset)), offset / rate);
       }
     },
     stop() {
@@ -230,6 +294,7 @@ export function createScoreSession(masterBus: MasterBus, options: SessionOptions
         reverb.disconnect();
         speechGain?.disconnect();
         footageGain?.disconnect();
+        underTakes?.disconnect();
       }, DISCONNECT_DELAY_MS);
     },
   };

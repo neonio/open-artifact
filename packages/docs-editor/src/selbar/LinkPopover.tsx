@@ -133,7 +133,7 @@ export function LinkPopover(): ReactNode {
       className={pop.mode === 'edit' ? 'absolute z-40 w-[min(360px,calc(100vw-16px))] flex-col items-stretch gap-0 p-3' : 'absolute z-40 max-w-[calc(100vw-16px)] p-1'}
       style={{ left: placement?.left ?? 0, top: placement?.top ?? 0, visibility: placement ? 'visible' : 'hidden' }}
     >
-      {pop.mode === 'edit' ? <LinkForm view={view} pop={pop} /> : <LinkCard view={view} pop={pop} />}
+      {pop.mode === 'edit' ? <LinkForm view={view} pop={pop} shown={placement !== null} /> : <LinkCard view={view} pop={pop} />}
     </Card>
   );
 }

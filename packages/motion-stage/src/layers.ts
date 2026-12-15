@@ -29,14 +29,16 @@ export interface LayerHitTest {
   slack: number;
   /** A row of things alike whose box is this area or less is picked whole, not passed over to what it holds. */
   small: number;
+  /** A click (1) on the selected row keeps it; a double click (2), or none given, goes one level further in. */
+  clicks?: number;
 }
 
 const area = (row: LayerRow): number => (row.box ? row.box[2] * row.box[3] : Infinity);
 
 /**
  * The row a press at a point picks. A row that only holds others (a pack, a group) is passed over to what it holds.
- * A first press picks the outermost row under the point; pressing again where the selected row, or one it holds,
- * lies goes one level further in. Of rows that overlap, the smallest wins.
+ * A first press picks the outermost row under the point; a double click where the selected row, or one it holds, lies
+ * goes one level further in, a single click on the selected row keeps it. Of rows that overlap, the smallest wins.
  */
 export function hitTestLayers(rows: readonly LayerRow[] | null, selected: string | null, at: LayerHitTest): LayerRow | null {
   const { x, y, deep, slack, small } = at;
@@ -82,5 +84,6 @@ export function hitTestLayers(rows: readonly LayerRow[] | null, selected: string
   const path: LayerRow[] = [];
   for (let row = smallest(hits(rows ?? [])); row; row = smallest(hits(row.kids))) path.push(row);
   const last = path.map((row) => row.id === selected || flattenLayers(row.kids).some((kid) => kid.id === selected)).lastIndexOf(true);
+  if (at.clicks === 1 && last >= 0 && path[last]?.id === selected) return path[last] ?? null;
   return path[Math.min(last + 1, path.length - 1)] ?? null;
 }

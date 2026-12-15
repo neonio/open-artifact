@@ -1,6 +1,7 @@
 import type { Corner, Key, Value } from './look.ts';
 
 export interface Pair {
+  all?: 1;
   was: Value;
   v: Value;
 }
@@ -12,6 +13,13 @@ export interface Verdict {
   art: boolean;
   own: Partial<Record<Key, Value>>;
   holds: Partial<Record<Key, boolean>>;
+  /**
+   * The move and stretch the film leaves free at every look: null where it translates or scales the thing itself. A
+   * scale or turn laid by hand takes the same properties, so the look read with it on could not tell.
+   */
+  free: { move: Value | null; tall: Value | null };
+  /** A part's middle at its first look, about which a scale or turn laid on it goes. */
+  mid: [number, number] | null;
 }
 
 /** Where an entry's thing was found. */
@@ -60,6 +68,12 @@ export interface Entry {
   /** The hashes a hide on a g inside an svg is also found by (`parts.ts`). */
   parts: string[] | null;
   pairs: Partial<Record<Key, Pair>>;
+  /** A duplicate made by hand: its pairs go on the duplicate alone. */
+  copy: boolean;
+  /** Words typed into the duplicate, by line key. */
+  says: ReadonlyMap<string, string>;
+  /** Points of the shape's outline pulled by hand, held to the outline's hash. */
+  points: { was: string; v: string } | null;
 }
 
 /** One like thing on the stage: an element of a tag, its classes as they were read, and its print once made. */
@@ -81,4 +95,6 @@ export interface ReadMemo {
   lent?: Map<Element, string>;
   written?: Map<Element, string>;
   pieces?: Map<string, number>;
+  /** Whether what holds an element (its svg, or itself) is, holds or paints a photo or video. */
+  pictured?: Map<Element, boolean>;
 }

@@ -61,10 +61,18 @@ export function fits(el: Element, tag: string, cls: readonly string[]): boolean 
   return el.tagName.toLowerCase() === tag && cls.every((c) => el.classList.contains(c));
 }
 
+/** What stands at `path` on the stage; duplicates count, after all the film's own things. */
 export function standsAt(stage: HTMLElement, path: readonly number[]): Element | null {
   let el: Element | undefined = stage;
-  for (let k = 0; el && k < path.length; k++) el = kidsOf(el)[path[k]!];
+  for (let k = 0; el && k < path.length; k++) el = kidsOf(el, true)[path[k]!];
   return el ?? null;
+}
+
+/** The path of an element on the stage, from what holds it. */
+export function pathOf(stage: HTMLElement, el: Element): number[] {
+  const path: number[] = [];
+  for (let at: Element = el; at !== stage && at.parentElement; at = at.parentElement) path.unshift(kidsOf(at.parentElement).indexOf(at));
+  return path;
 }
 
 /** The things on the stage as drawn, shown or not, in document order: not the fx canvas, nor what is inside a picture, the cursor or a line of words. */

@@ -21,7 +21,7 @@ export const SVG_SHAPE_TAGS: ReadonlySet<string> = new Set(['path', 'rect', 'cir
 export const SVG_DESCRIPTION_TAGS: ReadonlySet<string> = new Set(['title', 'desc']);
 
 /** Every element a drawing may use. */
-export const SVG_ALLOWED_TAGS: ReadonlySet<string> = new Set([...SVG_SHAPE_TAGS, ...SVG_DESCRIPTION_TAGS, 'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop']);
+export const SVG_ALLOWED_TAGS: ReadonlySet<string> = new Set([...SVG_SHAPE_TAGS, ...SVG_DESCRIPTION_TAGS, 'text', 'svg', 'g', 'defs', 'linearGradient', 'radialGradient', 'stop']);
 
 /** Every attribute a drawing may use (plus `data-*` and `aria-*`). */
 export const SVG_ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
@@ -62,6 +62,14 @@ export const SVG_ALLOWED_ATTRIBUTES: ReadonlySet<string> = new Set([
   'stop-opacity',
   'fx',
   'fy',
+  // Inherited label style and advance width for single-line text.
+  'font-family',
+  'font-size',
+  'font-style',
+  'font-weight',
+  'text-anchor',
+  'dominant-baseline',
+  'textLength',
 ]);
 
 /** What may come right before a `(` in an attribute value: one of these functions (or nothing). */
@@ -75,7 +83,7 @@ export const SVG_NAMEABLE_PARTS: ReadonlySet<string> = new Set([
   ...SVG_ALLOWED_TAGS,
   ...SVG_ALLOWED_ATTRIBUTES,
   ...SVG_NONE_ONLY_ATTRIBUTES,
-  ...'text tspan use symbol image foreignObject style script filter mask clipPath marker pattern a switch animate animateTransform animateMotion set textPath metadata'.split(' '),
+  ...'tspan use symbol image foreignObject style script filter mask clipPath marker pattern a switch animate animateTransform animateMotion set textPath metadata'.split(' '),
   ...'font-family font-size font-weight marker-start marker-mid marker-end pathLength vector-effect'.split(' '),
 ]);
 
@@ -93,6 +101,17 @@ export const MAX_DASH_BUDGET = 2000;
 export const MAX_OPACITY_LAYERS = 64;
 /** Most local `href` references. */
 export const MAX_LOCAL_HREFS = 64;
+/** Shared by every label. The minimum charge also bounds layout calls. */
+export const DRAWING_LABEL_BUDGET = 200;
+const NON_PRINTING = /[\p{Cc}\p{Cf}\p{Cn}\p{Co}\p{Zl}\p{Zp}\u034f\u115f\u1160\u2800\u3164\uffa0]/u;
+
+function fitsLabel(node: XmlElement, budget: SvgVetBudget): boolean {
+  if (node.childElementCount || node.childNodes.length > 1) return false;
+  const line = node.textContent;
+  if (NON_PRINTING.test(line.replace(/[\t\r\n\u200c\u200d]/g, ''))) return false;
+  budget.letters = (budget.letters ?? DRAWING_LABEL_BUDGET) - Math.max(line.trim().length, 5);
+  return budget.letters >= 0;
+}
 /** Reported when the drawing cannot be read at all. */
 export const WHOLE_SVG_PART = 'all of it';
 /** Vetting results are cached until their sources add up to this many characters. */
@@ -103,6 +122,7 @@ export interface SvgVetBudget {
   dashes: number;
   hrefs: number;
   layers: number;
+  letters?: number;
 }
 
 /**
@@ -143,11 +163,11 @@ export function dashSegmentCount(element: XmlElement, dasharray: string): number
 export function collectUnknownSvgParts(element: XmlElement, depth: number, budget: SvgVetBudget, unknown: Set<string>): void {
   for (const [index, child] of element.children.entries()) {
     const plainDescription = !SVG_DESCRIPTION_TAGS.has(child.localName) || (child.childNodes.length < 2 && child.childElementCount === 0);
-    const emptyText = child.localName === 'text' && child.childElementCount === 0 && /^[ \t\r\n]*$/.test(child.textContent);
     if (
       depth < MAX_SVG_DEPTH &&
       child.namespaceURI === SVG_NAMESPACE &&
-      (SVG_ALLOWED_TAGS.has(child.localName) || emptyText) &&
+      SVG_ALLOWED_TAGS.has(child.localName) &&
+      (child.localName !== 'text' || fitsLabel(child, budget)) &&
       (child.localName !== 'stop' || index < MAX_GRADIENT_STOPS) &&
       plainDescription
     )

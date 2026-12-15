@@ -587,3 +587,69 @@ describe('stickers on hosts', () => {
     assert.equal(transport.docs.get('elements/s1')?.x, 100);
   });
 });
+
+describe('pinned style', () => {
+  const pinned = (docs: Record<string, Record<string, unknown>>) => ({ ...docs, 'board/meta': { ...docs['board/meta'], pinnedStyle: 'marker' } });
+
+  it('reads the pin from board/meta', async () => {
+    const { doc } = await open(pinned(seedDocs(note('n1', 'a'))));
+    assert.equal(doc.content().pinnedStyle, 'marker');
+  });
+
+  it('uses the separate drawing preference ahead of a value in the title record', async () => {
+    const docs = pinned(seedDocs(note('n1', 'a')));
+    const { doc } = await open({ ...docs, 'board/style': { pinnedStyle: 'watercolor' } });
+    assert.equal(doc.content().pinnedStyle, 'watercolor');
+    const off = await open({ ...docs, 'board/style': { pinnedStyle: false } });
+    assert.equal(off.doc.content().pinnedStyle, false);
+  });
+
+  it('ignores a pin that is not a style', async () => {
+    const docs = seedDocs(note('n1', 'a'));
+    const { doc } = await open({ ...docs, 'board/meta': { ...docs['board/meta'], pinnedStyle: 'neon' } });
+    assert.equal(doc.content().pinnedStyle, undefined);
+  });
+
+  it('keeps the pin when content is put back from before it (undo)', async () => {
+    const { timers, transport, doc } = await open();
+    const before = doc.content();
+    assert.equal(doc.setPinnedStyle('comic'), true);
+    doc.setContent(withText(before, 'n1', 'b'));
+    assert.equal(doc.content().pinnedStyle, 'comic');
+    await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 100);
+    assert.equal(transport.docs.get('board/style')?.pinnedStyle, 'comic');
+    assert.equal(transport.docs.get('board/meta')?.pinnedStyle, undefined);
+  });
+
+  it('keeps snap to grid when content is put back from before it (undo), and stores it as board/grid', async () => {
+    const { timers, transport, doc } = await open();
+    const before = doc.content();
+    assert.equal(doc.setSnap(true), true);
+    doc.setContent(withText(before, 'n1', 'b'));
+    assert.equal(doc.content().snap, true);
+    await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 100);
+    assert.deepEqual(transport.docs.get('board/grid'), { snap: true });
+    assert.equal(doc.setSnap(false), true);
+    await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 100);
+    assert.deepEqual(transport.docs.get('board/grid'), { snap: false });
+  });
+
+  it('takes the pin off board/meta when unpinned', async () => {
+    const { timers, transport, doc } = await open(pinned(seedDocs(note('n1', 'a'))));
+    assert.equal(doc.setPinnedStyle(false), true);
+    await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 100);
+    assert.equal(transport.docs.get('board/meta')?.pinnedStyle, undefined);
+    assert.equal(doc.content().pinnedStyle, false);
+    assert.deepEqual(transport.docs.get('board/style'), {});
+    const reopened = await open(Object.fromEntries(transport.docs));
+    assert.equal(reopened.doc.content().pinnedStyle, undefined);
+  });
+
+  it('keeps the stored pin through other writes', async () => {
+    const { timers, transport, doc } = await open(pinned(seedDocs(note('n1', 'a'), note('n2', 'b'))));
+    doc.setContent({ ...doc.content(), elements: [...doc.content().elements].reverse() });
+    await timers.advance(LIVE_EDIT_DEBOUNCE_MS + 100);
+    assert.deepEqual(transport.docs.get('board/meta')?.order, ['n2', 'n1']);
+    assert.equal(transport.docs.get('board/meta')?.pinnedStyle, 'marker');
+  });
+});

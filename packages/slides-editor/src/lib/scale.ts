@@ -19,9 +19,11 @@ import {
   type CssProperty,
   type NodePath,
   type Rect,
+  type Run,
   type Slide,
   type SlideNode,
   type StyleMap,
+  type WordsLook,
 } from '@openartifactsai/slides-core';
 
 /** Factors the field and the grips accept at most. */
@@ -241,6 +243,28 @@ function scaleCoord(coord: Coord, factor: number): Coord {
   return coord.unit === 'px' ? { value: round2(coord.value * factor), unit: 'px' } : coord;
 }
 
+/** A word look's own size and tracking, scaled with its text; a px size stays within the font size range. */
+function scaleLook(look: WordsLook, factor: number): WordsLook {
+  const out: WordsLook = { ...look };
+  const size = look['font-size'];
+  if (size !== undefined) {
+    const px = /^([\d.]+)px$/.exec(size.trim());
+    out['font-size'] = px ? pxValue(Math.min(FONT_SIZE_RANGE.max, Math.max(FONT_SIZE_RANGE.min, Number(px[1]) * factor))) : scaleLengths(size, factor);
+  }
+  if (look['letter-spacing'] !== undefined) out['letter-spacing'] = scaleLengths(look['letter-spacing'], factor);
+  return out;
+}
+
+/** Runs with their word looks scaled. */
+function scaleRuns<T extends Run>(runs: readonly T[], factor: number): T[] {
+  return runs.map((run) => (run.marks?.look ? { ...run, marks: { ...run.marks, look: scaleLook(run.marks.look, factor) } } : run));
+}
+
+/** List items with their runs scaled. */
+function scaleItems<T extends { runs: readonly Run[] }>(items: readonly T[], factor: number): T[] {
+  return items.map((item) => ({ ...item, runs: scaleRuns(item.runs, factor) }));
+}
+
 /** An element and everything inside it with every length scaled; `path` is where it sits (for measurements). */
 export function scaleNode(node: SlideNode, factor: number, path: NodePath, measured: ReadonlyMap<string, Measured>, root: boolean): SlideNode {
   const style = scaleStyle(node.style, factor, root);
@@ -253,17 +277,33 @@ export function scaleNode(node: SlideNode, factor: number, path: NodePath, measu
   switch (node.kind) {
     case 'box':
       return { ...node, style, children: node.children.map((child, i) => scaleNode(child, factor, [...path, i], measured, false)) };
+    case 'shape': {
+      if (!node.label) return { ...node, style };
+      const block = node.label;
+      const ink = scaleStyle(block.style, factor, false);
+      if (!ink['font-size']) ink['font-size'] = pxValue(32 * factor);
+      const label = block.kind === 'text'
+        ? { ...block, style: ink, runs: scaleRuns(block.runs, factor) }
+        : { ...block, style: ink, items: scaleItems(block.items, factor) };
+      return { ...node, style, label };
+    }
     case 'textbox':
       return {
         ...node,
         style,
         ...(node.indent !== undefined ? { indent: round2(node.indent * factor) } : {}),
-        blocks: node.blocks.map((block) => ({ ...block, style: scaleStyle(block.style, factor, false) })),
+        blocks: node.blocks.map((block) =>
+          block.kind === 'text'
+            ? { ...block, style: scaleStyle(block.style, factor, false), runs: scaleRuns(block.runs, factor) }
+            : { ...block, style: scaleStyle(block.style, factor, false), items: scaleItems(block.items, factor) },
+        ),
       };
+    case 'text':
+      return { ...node, style, runs: scaleRuns(node.runs, factor) };
     case 'list':
       return node.itemMargin
-        ? { ...node, style, itemMargin: { top: round2(node.itemMargin.top * factor), bottom: round2(node.itemMargin.bottom * factor) } }
-        : { ...node, style };
+        ? { ...node, style, items: scaleItems(node.items, factor), itemMargin: { top: round2(node.itemMargin.top * factor), bottom: round2(node.itemMargin.bottom * factor) } }
+        : { ...node, style, items: scaleItems(node.items, factor) };
     case 'table':
       return {
         ...node,
@@ -271,7 +311,7 @@ export function scaleNode(node: SlideNode, factor: number, path: NodePath, measu
         rows: node.rows.map((row) => ({
           ...row,
           style: scaleStyle(row.style, factor, false),
-          cells: row.cells.map((cell) => ({ ...cell, style: scaleStyle(cell.style, factor, false) })),
+          cells: row.cells.map((cell) => ({ ...cell, style: scaleStyle(cell.style, factor, false), runs: scaleRuns(cell.runs, factor) })),
         })),
       };
     case 'connector':
@@ -340,7 +380,7 @@ export function scaleSlide(slide: Slide, target: ScaleTarget, factor: number, sh
         y: placeAt(unit.host.y + rect.y, box.y, factor, shift.y) - unit.host.y,
         w: rect.w * factor,
         h: rect.h * factor,
-      });
+      }, false);
       // A size the element leaves to its content (text with no height) stays that way: the content scales.
       const style: StyleMap = { ...pinned.style };
       if (scaled.style.width === undefined) delete style.width;

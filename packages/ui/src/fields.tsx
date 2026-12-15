@@ -2,6 +2,7 @@
  * Form controls used by inspectors: text, number (with scrubbing), select,
  * switch, slider, segmented control and color.
  */
+import { useControlLabels } from './control-language.ts';
 import { NumberField as BaseNumberField } from '@base-ui/react/number-field';
 import { Select as BaseSelect } from '@base-ui/react/select';
 import { Slider as BaseSlider } from '@base-ui/react/slider';
@@ -14,10 +15,10 @@ import { cn } from './cn.ts';
 import { blurredWithWindow } from './focusables.ts';
 import { isComposingKey, preventRepeatedActivation, shortcutLetter } from './keys.ts';
 import { POPUP_CLASS } from './menu.tsx';
-import { announceFromField, prepareFieldAnnounce } from './field-announce.ts';
+import { noticeFromField, prepareFieldAnnounce } from './field-announce.ts';
 import { holdNumberTextOnWheel } from './number-wheel.ts';
 import { useEscapeHandoffRef } from './escape-to-popup.ts';
-import { isMinusSign, limitsKept, numberLimitMessage, refusesMinus, settleTypedText, startsWithMinus, stepTypedText, type NumberLimit } from './number-entry.ts';
+import { commaIsDecimal, isMinusSign, limitsKept, numberLimitMessage, refusesMinus, settleTypedText, startsWithMinus, stepTypedText, type NumberLimit } from './number-entry.ts';
 import { createSelectAnnouncer } from './select-announce.ts';
 import { DRAG_ENDS, endsDrag, isContextClick, largeStepOf, sliderValueText } from './slider-session.ts';
 import { onApplePlatform } from './key-chord.ts';
@@ -56,6 +57,8 @@ export interface CommitInputProps extends Omit<InputHTMLAttributes<HTMLInputElem
   value: string;
   /** Called on Enter or blur, only when the text changed. Returning `false` refuses the text: the field shows `value` again. */
   onCommit: (value: string) => void | boolean;
+  /** Retain unfinished typing when the same field receives a new value from elsewhere. */
+  keepDraft?: boolean;
   /** Called with the draft as it is typed, and with `value` again when Escape puts it back. */
   onDraftChange?: (draft: string) => void;
 }
@@ -66,14 +69,23 @@ export interface CommitInputProps extends Omit<InputHTMLAttributes<HTMLInputElem
  * keystroke does not become a document write. ⌘S / Ctrl+S commits the draft
  * and lets the key go on to the page's save, keeping focus in the field.
  */
-export function CommitInput({ value, onCommit, onDraftChange, className, ...rest }: CommitInputProps) {
+export function CommitInput({ value, onCommit, onDraftChange, keepDraft = false, className, ...rest }: CommitInputProps) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
+  const started = useRef<string | null>(null);
+  useEffect(() => {
+    if (!keepDraft || started.current === null) setDraft(value);
+  }, [value, keepDraft]);
   /** Set by Enter and Escape, which already decided: the blur they cause commits nothing more. */
   const settled = useRef(false);
   const commit = () => {
     if (settled.current) {
       settled.current = false;
+      return;
+    }
+    const before = started.current;
+    started.current = null;
+    if (keepDraft && (before === null || draft === before)) {
+      setDraft(value);
       return;
     }
     if (draft !== value && onCommit(draft) === false) {
@@ -87,10 +99,13 @@ export function CommitInput({ value, onCommit, onDraftChange, className, ...rest
       className={cn(INPUT_CLASS, className)}
       value={draft}
       onChange={(event) => {
+        if (keepDraft) started.current ??= value;
         setDraft(event.target.value);
         onDraftChange?.(event.target.value);
       }}
-      onBlur={commit}
+      onBlur={(event) => {
+        if (!blurredWithWindow(event.currentTarget)) commit();
+      }}
       onKeyDown={(event) => {
         if (isComposingKey(event.nativeEvent)) return;
         if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutLetter(event) === 's') {
@@ -102,6 +117,7 @@ export function CommitInput({ value, onCommit, onDraftChange, className, ...rest
           settled.current = false;
         } else if (event.key === 'Escape') {
           settled.current = true;
+          started.current = null;
           setDraft(value);
           onDraftChange?.(value);
           (event.target as HTMLInputElement).blur();
@@ -120,6 +136,8 @@ export interface NumberInputProps {
   onChange?: (value: number | null) => void;
   /** Final value after typing (blur), scrub release or a step. */
   onCommit: (value: number | null) => void;
+  /** Starting point for the first keyboard step when the empty field inherits a value. */
+  emptyStepFrom?: number;
   /** Short label drawn in the scrub area, e.g. `W`, `X` or an icon. */
   label?: ReactNode;
   unit?: string;
@@ -136,6 +154,8 @@ export interface NumberInputProps {
    * saying it ({@link numberLimitMessage}).
    */
   onLimit?: (limits: readonly NumberLimit[]) => void;
+  /** Drawn at the field's end, after the unit: a menu of values to pick, say. */
+  caret?: ReactNode;
 }
 
 /** Base UI's step sizes for Alt and Shift with an arrow key (the field sets neither). */
@@ -179,12 +199,15 @@ function retype(field: HTMLInputElement, text: string): boolean {
  * Typed text past `min` or `max` is held at the bound. When `min` is zero or
  * more the field takes no negative numbers: the minus key does nothing, and
  * typed or pasted text that starts with a minus sign keeps its number without
- * the sign (`-5` is 5, not the minimum). The field says both to screen
- * readers, unless `onLimit` takes them over. ⌘S /
- * Ctrl+S commits what is typed before the page saves.
+ * the sign (`-5` is 5, not the minimum). The field says both, unless
+ * `onLimit` takes them over: in a toast where the page shows toasts, else to
+ * screen readers. In a field whose bounds both lie within 1000 either way a
+ * comma is a decimal point (`1,5` is 1.5) unless it groups thousands.
+ * Cmd+S / Ctrl+S commits what is typed before the page saves.
  */
-export function NumberInput({ value, onChange, onCommit, label, unit, min, max, step = 1, placeholder, className, onLimit, ...aria }: NumberInputProps) {
+export function NumberInput({ value, onChange, onCommit, emptyStepFrom, label, unit, min, max, step = 1, placeholder, className, onLimit, caret, ...aria }: NumberInputProps) {
   const input = useRef<HTMLInputElement>(null);
+  const labels = useControlLabels();
   /** The text in the field was typed or pasted and not committed yet. */
   const typed = useRef(false);
   const decimal = useMemo(localeDecimal, []);
@@ -193,7 +216,7 @@ export function NumberInput({ value, onChange, onCommit, label, unit, min, max, 
     if (limits.length === 0) return;
     if (onLimit) return onLimit(limits);
     const name = aria['aria-label'] ?? (typeof label === 'string' ? label : undefined);
-    if (input.current) announceFromField<HTMLSpanElement>(input.current, numberLimitMessage(limits, { name, unit }));
+    if (input.current) noticeFromField<HTMLSpanElement>(input.current, numberLimitMessage(limits, { name, unit, labels }));
   };
   /**
    * The value to pass on for one the field reports. Typed text that starts with a minus sign the field refuses
@@ -209,7 +232,9 @@ export function NumberInput({ value, onChange, onCommit, label, unit, min, max, 
     const settled = settleTypedText(text, bounds, decimal);
     if (settled === null) return next;
     const minusDropped = settled.limits.some((limit) => limit.reason === 'no-minus');
-    const kept = minusDropped && !stepped ? settled.value : next;
+    // A decimal comma ("1,5" in a narrow field) is read here: the field itself takes it for grouping.
+    const decimalComma = decimal === '.' && text.includes(',') && commaIsDecimal(text, bounds);
+    const kept = (minusDropped || decimalComma) && !stepped ? settled.value : next;
     if (committed) tell(limitsKept(settled.limits, kept));
     return kept;
   };
@@ -260,10 +285,12 @@ export function NumberInput({ value, onChange, onCommit, label, unit, min, max, 
             // The field turns the key down too, except with Alt (which types dashes on a Mac).
             event.preventDefault();
             if (!event.repeat) tell([{ reason: 'no-minus', limit: min ?? 0 }]);
-          } else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey && typed.current && refusesMinus(bounds) && startsWithMinus(field.value)) {
+          } else if ((event.key === 'ArrowUp' || event.key === 'ArrowDown') && !event.ctrlKey && !event.metaKey &&
+            ((typed.current && refusesMinus(bounds) && startsWithMinus(field.value)) || (field.value === '' && emptyStepFrom !== undefined))) {
             // Left to the field, a step from "-5" would start at -5 and stop at the minimum.
             const amount = event.altKey ? SMALL_STEP : event.shiftKey ? LARGE_STEP : step;
-            const stepped = stepTypedText(field.value, event.key === 'ArrowUp' ? amount : -amount, bounds, decimal);
+            const start = field.value || String(emptyStepFrom);
+            const stepped = stepTypedText(start, event.key === 'ArrowUp' ? amount : -amount, bounds, decimal);
             if (stepped === null) return;
             event.preventDefault();
             const next = stepped.value;
@@ -275,7 +302,8 @@ export function NumberInput({ value, onChange, onCommit, label, unit, min, max, 
         }}
         className={cn('h-full w-full min-w-0 bg-transparent text-[13px] text-fg outline-none', label === undefined && 'pl-2')}
       />
-      {unit ? <span className="pr-2 text-[11px] text-fg-subtle">{unit}</span> : null}
+      {unit ? <span className={cn('text-[11px] text-fg-subtle', caret === undefined ? 'pr-2' : 'pr-0.5')}>{unit}</span> : null}
+      {caret}
     </BaseNumberField.Root>
   );
 }
@@ -468,6 +496,8 @@ export interface SliderInputProps {
   mixed?: boolean;
   /** "%": the value reads as a percentage. */
   unit?: string;
+  /** Announce a formatted scale, for example elapsed time and duration. */
+  valueText?: (value: number) => string;
   thumbAlignment?: 'center' | 'edge' | 'edge-client-only';
   look?: SliderLook;
   'aria-label'?: string;
@@ -493,7 +523,7 @@ interface SliderDrag {
  * step, PageUp and PageDown ten, Home and End go to the ends; Space does not
  * scroll the page.
  */
-export function SliderInput({ value, min, max, step = 1, keyStep, onChange, onCommit, disabled, mixed, unit, thumbAlignment, look, ...aria }: SliderInputProps): ReactNode {
+export function SliderInput({ value, min, max, step = 1, keyStep, onChange, onCommit, disabled, mixed, unit, valueText: describe, thumbAlignment, look, ...aria }: SliderInputProps): ReactNode {
   const drag = useRef<SliderDrag | null>(null);
   const root = useRef<HTMLDivElement>(null);
   /** The kind of pointer of the last press that moved the slider. */
@@ -546,7 +576,7 @@ export function SliderInput({ value, min, max, step = 1, keyStep, onChange, onCo
   const single = (next: number | readonly number[]): number => (Array.isArray(next) ? (next[0] ?? min) : (next as number));
   const range = drag.current?.range ?? { min, max, step };
   const parts = { ...SLIDER_LOOK, ...look };
-  const valueText = (_formatted: string, current: number): string => sliderValueText(current, { ...(mixed ? { mixed } : {}), ...(unit ? { unit } : {}) }) ?? _formatted;
+  const valueText = (_formatted: string, current: number): string => describe?.(current) ?? sliderValueText(current, { ...(mixed ? { mixed } : {}), ...(unit ? { unit } : {}) }) ?? _formatted;
   return (
     <BaseSlider.Root
       value={value}
@@ -635,6 +665,7 @@ export interface ColorInputProps {
  * CSS color (hex, rgb, oklch, `var(--token)`), and optional token swatches.
  */
 export function ColorInput({ value, onCommit, swatches, placeholder = 'none', ...aria }: ColorInputProps) {
+  const { uiFormat, uiText } = useControlLabels();
   const hex = value && /^#[0-9a-f]{6}$/i.test(value) ? value : '#000000';
   return (
     <div className="flex min-w-0 flex-col gap-1.5">
@@ -642,12 +673,12 @@ export function ColorInput({ value, onCommit, swatches, placeholder = 'none', ..
         <label
           className="relative size-7 shrink-0 overflow-hidden rounded-control border border-line"
           style={{ background: value ?? 'transparent' }}
-          title="Pick a color"
+          title={uiText('Pick a color')}
         >
           <input
             type="color"
             value={hex}
-            aria-label={aria['aria-label'] ? `${aria['aria-label']} picker` : 'Color picker'}
+            aria-label={aria['aria-label'] ? uiFormat`${aria['aria-label']} picker` : uiText('Color picker')}
             onChange={(event) => onCommit(event.target.value)}
             className="absolute inset-0 cursor-pointer opacity-0"
           />

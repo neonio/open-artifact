@@ -9,25 +9,26 @@ import type { MenuPopupProps } from '../kit/menu.tsx';
 import type { PopoverPopupProps } from '../kit/popover.tsx';
 import * as React from 'react';
 import * as ReactDOM from 'react-dom';
-import { createPenPickerHoverIntent } from './border-pen-hover.ts';
-import type { OpenPenPicker, PenPicker, PenRowOpenedBy } from './border-pen-hover.ts';
+import { createPenPickerHoverIntent } from './border-pen-hover.tsx';
+import type { OpenPenPicker, PenPicker, PenRowOpenedBy } from './border-pen-hover.tsx';
 import { ARROW_KEY_FOCUS_STEPS, nearestElementInDirection } from './color-picker/swatches.tsx';
 import { useTooltipHeldAsPaneOpens } from '../ui/side-pane/held-tooltip.ts';
 import { useBottomInset, popupCollisionPadding } from '../shell/bottom-insets.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { borderMenuMessages, borderColorButtonLabel, borderThicknessButtonLabel, borderStyleLabel, borderEdgesLabel } from '../i18n/format-labels.ts';
-import { preventMouseDownDefault, wrapTabFocusInBar } from '../ui/dom-events.ts';
-import { blockRepeatedEnterOrSpace } from '../ui/repeated-key-guards.ts';
+import { preventMouseDownDefault } from '../ui/dom-events.ts';
+import { blockRepeatedEnterOrSpace, useLayerFocusContext, Layers } from '../ui/repeated-key-guards.tsx';
+import { menuTakesInitialCaret } from '../ui/menu-initial-focus.ts';
 import { fillPaintStyle } from '../grid/cell-drawing.tsx';
-import { shownCellColor } from './cell-colors.ts';
+import { shownCellColor, PAGE_TEXT_COLORS } from './cell-colors.ts';
 import { COLOR_POPUP_PADDING, SheetColorPicker } from './color-picker.tsx';
-import { CONTEXT_BAR_PART_ATTRIBUTE } from '../ui/toolbar-tooltip.tsx';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
+import { CONTEXT_BAR_PART_ATTRIBUTE } from '../ui/toolbar-tooltip-values.ts';
 import { BORDER_LINE_STYLES, BORDER_EDGE_CHOICES } from './borders.ts';
 import type { BorderChoice, BorderLine } from './borders.ts';
 import type { AreaBorderLines, AreaBorderSide } from '../grid/borders.ts';
 import type { ColorPickerChoices } from '../view/page-view.ts';
-import { swallowRestOfPress } from '../ui/press-swallow.ts';
-import { useCoarseBarIconSize } from '../ui/bar-buttons.tsx';
+import { useBarIconSize } from '../ui/bar-buttons.tsx';
 export interface BorderPenRowProps extends React.ComponentPropsWithRef<'button'> {
   icon: React.ReactNode;
   label: string;
@@ -40,8 +41,6 @@ export type PenPopupOpenType = 'mouse' | 'touch' | 'pen' | 'keyboard' | '';
 export interface BordersPickerProps {
   pen: BorderLine;
   whatColorPickerShows: () => ColorPickerChoices;
-  /** The element the caret goes back to when the picker shuts, or false when it stays. */
-  whatHasCaretAfter: () => HTMLElement | false;
   areGridlinesHidden: boolean;
   onChosen: (choice: BorderChoice) => void;
   onPenChanged: (change: Partial<BorderLine>) => void;
@@ -83,9 +82,9 @@ export function BorderPenRow({ icon, label, opensList, isChecked, ...buttonProps
     })}><LeadingIcon icon={icon} /><span className="min-w-0 flex-1 truncate text-start">{label}</span>{isChecked !== undefined &&
         (<span className="ms-md -me-1 flex shrink-0" style={{
             color: 'var(--ui-fill-accent)',
-          }}><LeadingIcon icon={isChecked &&
+          }}><LeadingIcon className="ms-0" icon={isChecked &&
               <Icon name="Check" size="auto" />} /></span>)}{opensList &&
-        <span className="ms-md -me-1 flex shrink-0 text-muted"><LeadingIcon icon={<Icon name="CaretRight" size="sm" />} /></span>}</button>;
+        <span className="ms-md -me-1 flex shrink-0 text-muted"><LeadingIcon className="ms-0" icon={<Icon name="CaretRight" size="sm" />} /></span>}</button>;
 }
 export function useBorderPenPickers(containerRef: React.RefObject<HTMLElement | null>) {
   let [open, setOpen] = React.useState<OpenPenPicker | null>(null);
@@ -164,19 +163,18 @@ export function moveFocusUpDownInBorders(event: React.KeyboardEvent<HTMLDivEleme
   });
 }
 export function BordersPicker(props: BordersPickerProps) {
-  let {
-    pen,
-    whatColorPickerShows,
-    whatHasCaretAfter,
-    areGridlinesHidden,
-  } = props;
+  let isInFormatMenu = React.useContext(InFormatMenuContext);
+  let { pen, whatColorPickerShows, areGridlinesHidden } = props;
+  let penColor = shownCellColor('textColor', pen.color) ?? (isInFormatMenu ? PAGE_TEXT_COLORS : null);
+  let { afterClose: whatHasCaretAfter, wasPointerPressedLast } = useLayerFocusContext();
   let { onChosen, onPenChanged, onGridlinesToggled } = props;
   let penRef = React.useRef<HTMLDivElement>(null);
   let { wasHeld, rootOf, rowOf, popupOf } = useBorderPenPickers(penRef);
   let wasOpenedByKeyRef = React.useRef(false);
   let focusProps = {
     initialFocus(openType: PenPopupOpenType) {
-      wasOpenedByKeyRef.current = openType === 'keyboard';
+      wasOpenedByKeyRef.current =
+        openType === 'keyboard' || (openType !== '' && !wasPointerPressedLast() && menuTakesInitialCaret(penRef.current, whatHasCaretAfter()));
       return wasOpenedByKeyRef.current;
     },
     finalFocus() {
@@ -194,34 +192,36 @@ export function BordersPicker(props: BordersPickerProps) {
     if (currentTarget.closest('[data-presentation="sheet"]') === null) allBordersRef.current?.focus();
   };
   let bottomInset = useBottomInset();
-  let placement: Pick<PopoverPopupProps & MenuPopupProps, 'anchor' | 'side' | 'align' | 'collisionPadding'> = {
+  let placement: Pick<PopoverPopupProps & MenuPopupProps, 'anchor' | 'side' | 'align' | 'collisionPadding' | 'sideOffset'> = {
     anchor: penRef,
     side: 'inline-end',
     align: 'end',
     collisionPadding: popupCollisionPadding(bottomInset),
+    ...(isInFormatMenu && {
+      sideOffset: 4,
+    }),
   };
-  return <div className="sheet-borders-picker" role="toolbar" aria-label={sheetMessages.borders()} {...toolbarFocus} onKeyDownCapture={moveFocusUpDownInBorders} onPointerEnter={barHint.end} onFocus={(event) => {
+  return <div className="sheet-borders-picker" data-is-spaced-as-menu={isInFormatMenu || undefined} role="toolbar" aria-label={sheetMessages.borders()} {...toolbarFocus} onKeyDownCapture={moveFocusUpDownInBorders} onPointerEnter={barHint.end} onFocus={(event) => {
       toolbarFocus.onFocus(event);
       onFocusLeavingGridlines(event);
-    }}><div className="sheet-gridlines-choice"><BorderPenRow ref={gridlinesRef} opensList={false} icon={null} isChecked={!areGridlinesHidden} label={borderMenuMessages.showGridlines()} aria-pressed={!areGridlinesHidden} onMouseDown={preventMouseDownDefault} onKeyDown={blockRepeatedEnterOrSpace} onClick={onGridlinesToggled} /></div><div ref={penRef} className="sheet-border-pen"><Popover.Root {...rootOf('color')}><Popover.Trigger render={<BorderPenRow opensList icon={<span className="sheet-color-bar sheet-border-pen-swatch" data-has-fill={pen.color.kind !== 'none' || undefined} style={fillPaintStyle(shownCellColor('textColor', pen.color))} />} label={borderMenuMessages.color()} aria-label={borderColorButtonLabel(pen.color)} {...rowOf('color')} />} /><Popover.Popup {...popupOf('color')} {...placement} padding={COLOR_POPUP_PADDING} aria-label={borderMenuMessages.borderColor()} {...focusProps} keepFocus onKeyDown={wrapTabFocusInBar} {...{
+    }}><div className="sheet-gridlines-choice"><BorderPenRow ref={gridlinesRef} opensList={false} icon={null} isChecked={!areGridlinesHidden} label={borderMenuMessages.showGridlines()} aria-pressed={!areGridlinesHidden} onMouseDown={preventMouseDownDefault} onKeyDown={blockRepeatedEnterOrSpace} onClick={onGridlinesToggled} /></div><div ref={penRef} className="sheet-border-pen"><Popover.Root {...rootOf('color')}><Popover.Trigger render={<BorderPenRow opensList icon={<span className="sheet-color-bar sheet-border-pen-swatch" data-has-fill={penColor !== null || undefined} style={fillPaintStyle(penColor)} />} label={borderMenuMessages.color()} aria-label={borderColorButtonLabel(pen.color, isInFormatMenu)} {...rowOf('color')} />} /><Layers.Card mode="takes" {...popupOf('color')} {...placement} padding={COLOR_POPUP_PADDING} aria-label={borderMenuMessages.borderColor()} {...focusProps} keepFocus {...{
                   [CONTEXT_BAR_PART_ATTRIBUTE]: true,
-                }}><SheetColorPicker property="textColor" color={pen.color} whatIsColored={{
+                }}><SheetColorPicker property="textColor" which="border" color={pen.color} whatIsColored={{
                     kind: 'cells',
                     otherColor: null,
                   }} whatItShows={whatColorPickerShows} onChosen={(color) =>
                     onPenChanged({
                       color,
-                    })} onDone={() => rootOf('color').onOpenChange(false)} /></Popover.Popup></Popover.Root><Menu.Root modal={false} {...rootOf('style')}><Menu.Trigger render={<BorderPenRow opensList icon={borderStyleIcon(pen.style)} label={borderMenuMessages.style()} aria-label={borderThicknessButtonLabel(pen.style)} {...rowOf('style')} />} /><Menu.Popup {...popupOf('style')} {...placement} collisionAvoidance={BORDER_STYLE_POPUP_COLLISION} {...focusProps} onMouseDown={preventMouseDownDefault} onKeyDownCapture={blockRepeatedEnterOrSpace} {...{
+                    })} onDone={() => rootOf('color').onOpenChange(false)} /></Layers.Card></Popover.Root><Menu.Root modal={false} {...rootOf('style')}><Menu.Trigger render={<BorderPenRow opensList icon={borderStyleIcon(pen.style)} label={borderMenuMessages.style()} aria-label={borderThicknessButtonLabel(pen.style)} {...rowOf('style')} />} /><Layers.Menu {...popupOf('style')} {...placement} collisionAvoidance={BORDER_STYLE_POPUP_COLLISION} {...focusProps} onMouseDown={preventMouseDownDefault} {...{
                   [CONTEXT_BAR_PART_ATTRIBUTE]: true,
                 }}><Menu.Group aria-label={borderMenuMessages.borderStyle()}>{BORDER_LINE_STYLES.map(
                     (style) =>
-                      (<Menu.Item key={style} icon={borderStyleIcon(style)} checkedRole="radio" checked={pen.style === style} onClick={(event) => {
-                            swallowRestOfPress(event);
+                      (<Menu.Item key={style} icon={borderStyleIcon(style)} checkedRole="radio" checked={pen.style === style} onClick={() => {
                             onPenChanged({
                               style,
                             });
                           }}>{borderStyleLabel(style)}</Menu.Item>),
-                  )}</Menu.Group></Menu.Popup></Menu.Root></div><div className="sheet-border-choices">{([...BORDER_EDGE_CHOICES, 'clear'] satisfies BorderChoice[]).map(
+                  )}</Menu.Group></Layers.Menu></Menu.Root></div><div className="sheet-border-choices">{([...BORDER_EDGE_CHOICES, 'clear'] satisfies BorderChoice[]).map(
           (choice) =>
             (<Button key={choice} {...(choice === 'all' && {
                   ref: allBordersRef,
@@ -356,11 +356,10 @@ export const BorderPicture = React.memo(function ({ strong, size }: BorderPictur
 });
 export const BordersOfBlockIcon = React.memo(
   function ({ lines }: BordersOfBlockIconProps) {
-    let size: IconSizeChoice = useCoarseBarIconSize() ?? 'auto';
+    let size: IconSizeChoice = useBarIconSize() ?? 'auto';
     return <BorderPicture strong={BORDER_PICTURE_LINES.filter((line) => lines[line] === 'all')} size={size} />;
   },
-  (before, after) =>
-    BORDER_PICTURE_LINES.every((line) => before.lines[line] === after.lines[line]),
+  (before, after) => BORDER_PICTURE_LINES.every((line) => before.lines[line] === after.lines[line]),
 );
 export const BORDER_STYLE_ICON_PATHS: Record<BorderStyle, IconPaths> = {
   thin: [

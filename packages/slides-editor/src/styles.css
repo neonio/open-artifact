@@ -165,3 +165,86 @@ body {
 [data-open-artifacts-format-bar][data-measuring]:not(:focus-within):not(:has([aria-expanded="true"])) * {
   pointer-events: none !important;
 }
+
+/* An editable card outside the pointer and tab order leaves the slide visible. */
+:root[data-slide-card="away"] [data-open-artifacts-toolbar] {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Wrapping is measured by StageChrome so a second line always leaves space above the page. */
+[data-slide-header] :is([data-open-artifacts-start-card], [data-open-artifacts-end-row]),
+[data-open-artifacts-toolbar] {
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+[data-open-artifacts-toolbar] form {
+  min-width: 84px;
+  flex-shrink: 1;
+}
+[data-open-artifacts-foot-row] {
+  bottom: max(12px, env(safe-area-inset-bottom));
+}
+[data-slide-workspace][data-compact] {
+  flex-direction: column;
+}
+[data-slide-workspace][data-compact] > [data-open-artifacts-properties] {
+  width: 100%;
+  height: min(44%, 380px);
+  border-left: 0;
+  border-top: 1px solid var(--chrome-sep);
+  padding-bottom: env(safe-area-inset-bottom);
+}
+@media (max-height: 540px) {
+  [data-slide-workspace][data-compact] > [data-open-artifacts-properties] {
+    position: absolute;
+    inset: 0 0 0 auto;
+    width: min(320px, 94%);
+    height: 100%;
+    z-index: 20;
+    box-shadow: var(--shadow-chrome);
+  }
+}
+:is([data-slide-header], [data-open-artifacts-toolbar], [data-open-artifacts-format-bar]) :is(button, input):focus-visible {
+  outline: 2px solid var(--color-chrome-focus);
+  outline-offset: -2px;
+}
+@media (pointer: coarse) {
+  [data-open-artifacts-toolbar] button:not(form button) {
+    min-height: 38px;
+    min-width: 36px;
+  }
+  [data-open-artifacts-toolbar] form:focus-within {
+    flex-shrink: 0;
+    width: min(260px, 72vw);
+  }
+}
+
+[data-slide-workspace] {
+  height: calc(100% - var(--slide-keyboard, 0px));
+}
+:is([role=dialog], [role=menu], [data-popup-open][data-side])[style*="--slide-popup-rise"] {
+  translate: 0 var(--slide-popup-rise);
+}
+
+[data-slide-band] {
+  position: fixed;
+  pointer-events: none;
+  z-index: 30;
+  border: 1px solid var(--color-chrome-accent);
+  background: color-mix(in srgb, var(--color-chrome-accent) 12%, transparent);
+}
+[data-open-artifacts-thumbs] [data-swept] {
+  outline: 2px solid var(--color-chrome-accent);
+  outline-offset: 1px;
+  border-radius: 6px;
+}
+[data-open-artifacts-thumbs] [data-slide-index] {
+  scroll-margin-block: 60px 8px;
+}
+
+[data-presenter-controls]:has(:focus-visible) {
+  opacity: 1;
+  pointer-events: auto;
+}

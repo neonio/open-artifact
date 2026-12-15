@@ -11,7 +11,7 @@ import { session } from '../app/session.ts';
 import { getDocs, useDocs } from '../app/store.ts';
 import { type ExportScope, askExportScope, hasSeveralTabs } from './export-scope.ts';
 import { getTopBar, setTopBar } from './store.ts';
-import { allTabsFailure, couldntTitle, EXPORT_THIS_TAB, type ExportNoteLike, exportedTitle, exportFailure, fileTypeText, notesText, otherNotes, printToPdfWords } from './words.ts';
+import { allTabsFailure, COULDNT_PRINT, couldntTitle, defaultPaper, EXPORT_THIS_TAB, type ExportNoteLike, exportedTitle, exportFailure, fileTypeText, notesText, otherNotes, PRINT_CANT, PRINT_LOADING, PRINTING, printToPdfWords } from './words.ts';
 
 export interface ExportChoice {
   format: DocExportFormat;
@@ -33,6 +33,9 @@ const messageOf = (error: unknown): string | undefined => (error instanceof Erro
  */
 const printsInBrowser = (): boolean => session().downloads?.browser === true;
 
+/** A desktop app's own window, which has no print dialog. */
+const inDesktopApp = (): boolean => navigator.userAgent.includes(' Electron/');
+
 /** A frame's turn to draw, so the toast shows before the print dialog takes the page. */
 const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
 
@@ -41,8 +44,8 @@ const nextFrame = () => new Promise<void>(resolve => requestAnimationFrame(() =>
  * page instead, and its print dialog can save a PDF; a toast says to choose "Save as PDF". False where there is no
  * such dialog (an Electron host) or the page would not load.
  */
-async function printInBrowser(choice: ExportChoice, tab: string | undefined): Promise<boolean> {
-  if (/\bElectron\/\d/.test(navigator.userAgent)) return false;
+async function printInBrowser(choice: ExportChoice, tab: string | undefined, saysPdf = true): Promise<boolean> {
+  if (inDesktopApp()) return false;
   const { doc } = session();
   const file = await doc.exportFile({ format: 'html', ...(tab ? { tab } : {}), ...(choice.paper ? { paper: choice.paper } : {}) });
   const url = URL.createObjectURL(new Blob([new Uint8Array(file.bytes)], { type: 'text/html' }));
@@ -65,13 +68,15 @@ async function printInBrowser(choice: ExportChoice, tab: string | undefined): Pr
     const printing = frame.contentWindow;
     if (!printing) throw new Error('no print window');
     printing.addEventListener('afterprint', done, { once: true });
-    toast.add(printToPdfWords());
     await nextFrame();
+    await assertMayExport(session().downloads);
+    if (saysPdf) toast.add(printToPdfWords());
     printing.focus();
     printing.print();
     return true;
-  } catch {
+  } catch (error) {
     done();
+    if (codeOf(error) === 'not_writer' || codeOf(error) === 'not_granted') throw error;
     return false;
   }
 }
@@ -113,11 +118,11 @@ export async function exportDoc(choice: ExportChoice): Promise<boolean> {
       toast.add({ title: couldntTitle(choice.format), description: 'Save your pending changes before exporting.' });
       return false;
     }
+    await assertMayExport(downloads);
     if (choice.format === 'pdf' && printsInBrowser()) {
       // A print is no download, but the PDF button follows the owner's export switch like the others. Only the
       // product's own button: the browser's print and a screenshot stay open to anyone who sees the doc.
-      await assertMayExport(downloads);
-      if (await printInBrowser(choice, tab).catch(() => false)) return true;
+      if (await printInBrowser(choice, tab)) return true;
       toast.add({ title: couldntTitle(choice.format), description: exportFailure(choice.format, choice.scope, 'no_print') });
       return false;
     }
@@ -152,4 +157,38 @@ export async function exportAsking(format: DocExportFormat, paper?: DocPaper): P
   const scope = await askExportScope(format, paper);
   if (scope === null) return null;
   return exportDoc({ format, scope, ...withPaper });
+}
+
+/**
+ * Why the Print menu item is disabled: the doc is still loading, or this app has no print dialog (a
+ * desktop app's own window). Null when it can.
+ */
+export function printBlocked(ready: boolean): string | null {
+  if (!ready) return PRINT_LOADING;
+  if (inDesktopApp()) return PRINT_CANT;
+  return null;
+}
+
+/** Prints the open tab, as the PDF export lays it out, from this browser's print dialog. */
+export async function printDoc(): Promise<boolean> {
+  if (getTopBar().exporting || !mayExportDoc()) return false;
+  const tab = getDocs().activeTab ?? undefined;
+  const choice: ExportChoice = { format: 'pdf', scope: tab ? 'tab' : 'doc', paper: defaultPaper() };
+  setTopBar({ exporting: PRINTING });
+  try {
+    if (!await readyToExport(tab)) {
+      toast.add({ title: COULDNT_PRINT, description: 'Save your pending changes before printing.' });
+      return false;
+    }
+    // The owner's export switch holds for the print page too, as for the PDF export it is.
+    await assertMayExport(session().downloads);
+    if (await printInBrowser(choice, tab, false)) return true;
+    toast.add({ title: COULDNT_PRINT, description: PRINT_CANT });
+    return false;
+  } catch (error) {
+    toast.add({ title: COULDNT_PRINT, description: messageOf(error) ?? PRINT_CANT });
+    return false;
+  } finally {
+    setTopBar({ exporting: null });
+  }
 }

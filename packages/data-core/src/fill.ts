@@ -357,3 +357,18 @@ export function applyParameterOverrides(current: Parameters, overrides: Paramete
   const merged = mergeParameterRecords(current, overrides);
   return parameterRecordsEqual(merged, current) ? current : merged;
 }
+
+/** A filter shown by the agent may drive a live query only when every use has a rule
+ * limiting its values. Recompute against the current document when the sources change. */
+export function previewParameters(values: Parameters, datasets: readonly Dataset[]): Parameters {
+  if (Object.keys(values).length === 0) return EMPTY_PARAMS;
+  const eligible = new Map(Object.entries(values).filter(([, value]) => findUnplainCharIn(value) === null));
+  for (const dataset of datasets) {
+    const source = dataset.source;
+    if (source.kind !== 'query') continue;
+    for (const key of getDatasetParameterNames(dataset)) {
+      if (!source.call || !isRulePinned(source.rules?.[key])) eligible.delete(key);
+    }
+  }
+  return Object.fromEntries(eligible);
+}

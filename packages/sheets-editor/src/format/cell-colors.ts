@@ -14,7 +14,7 @@ import {
   relativeLuminance,
   hexToRgbUnit,
 } from './color-space.ts';
-import { colorKey, LIGHT_GRAY_COLOR, NO_COLOR } from '../model/colors.ts';
+import { colorKey, LIGHT_GRAY_COLOR, NO_COLOR, colorsEqual } from '../model/colors.ts';
 /** A palette shade: the ones a cell can be given, and the two between them used for dark pages. */
 export type PaletteShade = Shade | 500 | 700;
 /** A gray lightness on a light page and the lightness it maps to on a dark one. */
@@ -50,35 +50,35 @@ export function darkModeTextForRgb(hex: string): string {
   return hexAtLightness(oklch, high);
 }
 export function standardFillColors(hue: Hue, shade: Shade): PaintPair {
-  let [lowerDarkShade, upperDarkShade] = DARK_FILL_SHADES_FOR_SHADE[shade];
-  let shades = CELL_COLOR_PALETTE[hue];
+  if (isRefreshedCellPalette && shade === 100) return REFRESHED_FILL_COLORS[hue];
+  let [lowerDarkShade, upperDarkShade] = DARK_FILL_SHADES_FOR_SHADE[shade],
+    shades = cellPaletteNow()[hue],
+    onDark = lowerDarkShade === upperDarkShade ? shades[lowerDarkShade] : mixColorsInOklab(shades[lowerDarkShade], shades[upperDarkShade], 0.5);
+  if (!isRefreshedCellPalette)
+    return {
+      onLight: shades[shade],
+      onDark,
+    };
   return {
-    onLight: shades[shade],
-    onDark: lowerDarkShade === upperDarkShade ? shades[lowerDarkShade] : mixColorsInOklab(shades[lowerDarkShade], shades[upperDarkShade], 0.5),
+    onLight: shade === 600 && hue !== 'gray' ? mixColorsInOklab(shades[600], shades[700], 0.4) : shades[shade],
+    onDark: shadeOnDarkOf(hue, shade) ?? onDark,
   };
 }
-export function paletteSwatchesOfHue(hue: Hue): Record<Shade, string> {
-  let swatchAt = (shade: Shade) => standardTextColors(hue, shade).onLight;
-  return {
-    100: swatchAt(100),
-    200: swatchAt(200),
-    300: swatchAt(300),
-    400: swatchAt(400),
-    600: swatchAt(600),
-    800: swatchAt(800),
-  };
+export function paletteSwatchesOfHue(hue: Hue, shade: Shade): string {
+  if (isRefreshedCellPalette && shade === 100) return REFRESHED_FILL_COLORS[hue].onLight;
+  return cellPaletteNow()[hue][shade];
 }
 export function listPaletteSwatches(): Record<Hue, Record<Shade, string>> {
   return {
-    gray: paletteSwatchesOfHue('gray'),
-    red: paletteSwatchesOfHue('red'),
-    orange: paletteSwatchesOfHue('orange'),
-    yellow: paletteSwatchesOfHue('yellow'),
-    green: paletteSwatchesOfHue('green'),
-    teal: paletteSwatchesOfHue('teal'),
-    blue: paletteSwatchesOfHue('blue'),
-    purple: paletteSwatchesOfHue('purple'),
-    magenta: paletteSwatchesOfHue('magenta'),
+    gray: shadesOfPaletteHue('gray'),
+    red: shadesOfPaletteHue('red'),
+    orange: shadesOfPaletteHue('orange'),
+    yellow: shadesOfPaletteHue('yellow'),
+    green: shadesOfPaletteHue('green'),
+    teal: shadesOfPaletteHue('teal'),
+    blue: shadesOfPaletteHue('blue'),
+    purple: shadesOfPaletteHue('purple'),
+    magenta: shadesOfPaletteHue('magenta'),
   };
 }
 export function fillColorPair(color: Color): PaintPair | null {
@@ -132,7 +132,7 @@ export function mapLightnessToDark(lightness: number, anchors: LightnessAnchor[]
 }
 export function capChromaToPalette(oklch: Oklch, lightness: number, shade: PaletteShade): string {
   let hex = hexAtLightness(oklch, lightness);
-  let paletteChromas = Object.values(CELL_COLOR_PALETTE).map((swatches) => hexToOklch(swatches[shade]).chroma);
+  let paletteChromas = Object.values(cellPaletteNow()).map((swatches) => hexToOklch(swatches[shade]).chroma);
   let maxChroma = Math.max(oklch.chroma, ...paletteChromas);
   return hexToOklch(hex).chroma <= maxChroma
     ? hex
@@ -200,17 +200,28 @@ export function resolveTextColors(fontColor: Color, fill: PaintPair | null): Pai
   let textColors = textColorPair(fontColor);
   if (textColors === null) return null;
   let fillOrPage = fill ?? PAGE_BACKGROUND_COLORS;
-  let contrastOnLight = contrastRatio(textColors.onLight, fillOrPage.onLight);
+  let textColorsShown =
+    isRefreshedCellPalette &&
+    fontColor.kind === 'standard' &&
+    fontColor.shade === 600 &&
+    relativeLuminance(textColors.onLight) < relativeLuminance(fillOrPage.onLight) &&
+    contrastRatio(textColors.onLight, fillOrPage.onLight) >= CELL_PALETTE_GENERATION
+      ? {
+          ...textColors,
+          onLight: ensureTextContrast(textColors.onLight, fillOrPage.onLight),
+        }
+      : textColors;
+  let contrastOnLight = contrastRatio(textColorsShown.onLight, fillOrPage.onLight);
   if (contrastOnLight < MIN_TEXT_CONTRAST)
     return fill === null
-      ? textColors
+      ? textColorsShown
       : {
-          onLight: textColors.onLight,
-          onDark: matchContrastOnDark(fill.onDark, textColors.onLight, contrastOnLight),
+          onLight: textColorsShown.onLight,
+          onDark: matchContrastOnDark(fill.onDark, textColorsShown.onLight, contrastOnLight),
         };
-  let darkText = fontColor.kind === 'rgb' ? keepTextChromaOnDark(fontColor.hex, textColors.onDark) : textColors.onDark;
+  let darkText = fontColor.kind === 'rgb' ? keepTextChromaOnDark(fontColor.hex, textColorsShown.onDark) : textColorsShown.onDark;
   return {
-    onLight: textColors.onLight,
+    onLight: textColorsShown.onLight,
     onDark: ensureTextContrast(darkText, fillOrPage.onDark),
   };
 }
@@ -223,6 +234,11 @@ export function cellColorsOfFormat(format: WholeCellFormat): ChipPaints {
 }
 export function cellColorPair(fillColor: Color, fontColor: Color): ChipPaints {
   let [fill, text] = [fillColorPair(fillColor), textColorPair(fontColor)];
+  if (colorsEqual(fillColor, fontColor))
+    return {
+      fill,
+      text: fill,
+    };
   if (
     !(
       fill !== null &&
@@ -248,9 +264,9 @@ export function cellColorPair(fillColor: Color, fontColor: Color): ChipPaints {
   };
 }
 export function darkFillUnderLightText(fillColor: Color, lightHex: string): string {
-  if (fillColor.kind === 'standard' && fillColor.shade === 600) return CELL_COLOR_PALETTE[fillColor.hue][700];
+  if (fillColor.kind === 'standard' && fillColor.shade === 600) return cellPaletteNow()[fillColor.hue][700];
   if (fillColor.kind === 'standard' && fillColor.shade === 800)
-    return mixColorsInOklab(CELL_COLOR_PALETTE[fillColor.hue][700], CELL_COLOR_PALETTE[fillColor.hue][800], 0.5);
+    return mixColorsInOklab(cellPaletteNow()[fillColor.hue][700], cellPaletteNow()[fillColor.hue][800], 0.5);
   let oklch = hexToOklch(lightHex);
   let darkLightness = mapLightnessToDark(oklch.lightness, INVERTED_FILL_LIGHTNESS_MAP);
   return capChromaToPalette(oklch, darkLightness, 700);
@@ -311,7 +327,7 @@ export function chipTextColorOfHue(fill: string, hue: Hue | null): string {
   return (
     (hue === null
       ? shiftLightnessForContrast(fill, fill, CHIP_TEXT_MIN_CONTRAST)
-      : Object.values(CELL_COLOR_PALETTE[hue])
+      : Object.values(cellPaletteNow()[hue])
           .filter((swatch) => contrastRatio(swatch, fill) >= CHIP_TEXT_MIN_CONTRAST)
           .reduce<string | null>(
             (best, swatch) => (best === null || contrastRatio(swatch, fill) < contrastRatio(best, fill) ? swatch : best),
@@ -426,8 +442,38 @@ export function dropdownChipColors(cellFill: PaintPair | null, optionColor: Colo
 export function setSwatchColors(color: Color): PaintPair {
   let hue = color.kind === 'standard' ? color.hue : 'gray';
   return {
-    onLight: CELL_COLOR_PALETTE[hue][300],
-    onDark: CELL_COLOR_PALETTE[hue][400],
+    onLight: cellPaletteNow()[hue][300],
+    onDark: cellPaletteNow()[hue][400],
+  };
+}
+export function setRefreshedCellPalette(isRefreshed: boolean) {
+  ((isRefreshedCellPalette = isRefreshed), (CELL_COLORS_CACHE = new WeakMap()));
+  for (let cache of [COLOR_SCALE_COLORS_CACHE, OPTION_CHIP_COLORS_CACHE, DROPDOWN_CHIP_COLORS_CACHE]) cache.clear();
+}
+export function withClassicCellPalette<Result>(run: () => Result): Result {
+  if (!isRefreshedCellPalette) return run();
+  setRefreshedCellPalette(!1);
+  try {
+    return run();
+  } finally {
+    setRefreshedCellPalette(!0);
+  }
+}
+export function shadeOnDarkOf(hue: Hue, shade: Shade): string | null {
+  let shades = REFRESHED_CELL_PALETTE[hue];
+  if (hue === 'red' && (shade === 200 || shade === 300)) return mixColorsInOklab(shades[700], shades[600], shade === 200 ? 0.3333333333333333 : 0.6666666666666666);
+  if ((hue === 'green' || hue === 'teal') && shade === 800) return mixColorsInOklab(shades[500], shades[600], 0.125);
+  return null;
+}
+export function shadesOfPaletteHue(hue: Hue): Record<Shade, string> {
+  let swatchAt = (shade: Shade) => CELL_COLOR_PALETTE[hue][shade];
+  return {
+    100: swatchAt(100),
+    200: swatchAt(200),
+    300: swatchAt(300),
+    400: swatchAt(400),
+    600: swatchAt(600),
+    800: swatchAt(800),
   };
 }
 export const CELL_COLOR_PALETTE: Record<Hue, Record<PaletteShade, string>> = {
@@ -522,6 +568,8 @@ export const CELL_COLOR_PALETTE: Record<Hue, Record<PaletteShade, string>> = {
     800: '#390f1f',
   },
 };
+/** The palette cells are painted from now: the refreshed one, or the classic one. */
+export const cellPaletteNow = (): Record<Hue, Record<PaletteShade, string>> => (isRefreshedCellPalette ? REFRESHED_CELL_PALETTE : CELL_COLOR_PALETTE);
 export const PAGE_BACKGROUND_COLORS: PaintPair = {
   onLight: '#ffffff',
   onDark: '#1a1a19',
@@ -538,10 +586,174 @@ export const DARK_TEXT_SHADE_FOR_SHADE: Record<Shade, PaletteShade> = {
   600: 400,
   800: 100,
 };
-export const standardTextColors = (hue: Hue, shade: Shade): PaintPair => ({
-  onLight: CELL_COLOR_PALETTE[hue][shade],
-  onDark: CELL_COLOR_PALETTE[hue][DARK_TEXT_SHADE_FOR_SHADE[shade]],
-});
+export const REFRESHED_CELL_PALETTE: Record<Hue, Record<PaletteShade, string>> = {
+  gray: CELL_COLOR_PALETTE.gray,
+  red: {
+    100: '#fbd4d4',
+    200: '#f7a7a7',
+    300: '#f17778',
+    400: '#ec4647',
+    500: '#c83839',
+    600: '#a42528',
+    700: '#761a1c',
+    800: '#470f10',
+  },
+  orange: {
+    100: '#f7d9ca',
+    200: '#f6b293',
+    300: '#f18a59',
+    400: '#e76624',
+    500: '#bd521b',
+    600: '#90370f',
+    700: '#632508',
+    800: '#391406',
+  },
+  yellow: {
+    100: '#f9dca4',
+    200: '#fbb315',
+    300: '#e49c06',
+    400: '#bf8004',
+    500: '#9b6503',
+    600: '#794c02',
+    700: '#563301',
+    800: '#331d00',
+  },
+  green: {
+    100: '#caecc8',
+    200: '#90da8e',
+    300: '#53c556',
+    400: '#0aac23',
+    500: '#008a17',
+    600: '#006c10',
+    700: '#0a4d10',
+    800: '#142a13',
+  },
+  teal: {
+    100: '#bfeee5',
+    200: '#77ddc7',
+    300: '#2bc6a5',
+    400: '#00a888',
+    500: '#008670',
+    600: '#006458',
+    700: '#01453f',
+    800: '#012825',
+  },
+  blue: {
+    100: '#cce3fd',
+    200: '#9dc8f7',
+    300: '#6aabf1',
+    400: '#338ced',
+    500: '#2370cd',
+    600: '#1757ac',
+    700: '#0e3d7e',
+    800: '#02244e',
+  },
+  purple: {
+    100: '#e4deff',
+    200: '#c6bdfa',
+    300: '#a89af0',
+    400: '#8873e9',
+    500: '#6a4ce2',
+    600: '#5437b8',
+    700: '#3a2684',
+    800: '#221551',
+  },
+  magenta: {
+    100: '#fbd6e5',
+    200: '#f7abc9',
+    300: '#ee7fac',
+    400: '#e24d8b',
+    500: '#ba396f',
+    600: '#902552',
+    700: '#651838',
+    800: '#3d0c21',
+  },
+};
+export const REFRESHED_TEXT_COLORS: Record<Hue, PaintPair> = {
+  gray: {
+    onLight: '#5e5e5e',
+    onDark: '#a4a4a4',
+  },
+  red: {
+    onLight: '#a42528',
+    onDark: '#f17778',
+  },
+  orange: {
+    onLight: '#90370f',
+    onDark: '#f18a59',
+  },
+  yellow: {
+    onLight: '#895902',
+    onDark: '#e49c06',
+  },
+  green: {
+    onLight: '#006c10',
+    onDark: '#53c556',
+  },
+  teal: {
+    onLight: '#006674',
+    onDark: '#00c2c9',
+  },
+  blue: {
+    onLight: '#1757ac',
+    onDark: '#6aabf1',
+  },
+  purple: {
+    onLight: '#5437b8',
+    onDark: '#a89af0',
+  },
+  magenta: {
+    onLight: '#902552',
+    onDark: '#ee7fac',
+  },
+};
+export const REFRESHED_FILL_COLORS: Record<Hue, PaintPair> = {
+  gray: {
+    onLight: '#e0e0e0',
+    onDark: '#2c2c2c',
+  },
+  red: {
+    onLight: '#f9bebe',
+    onDark: '#761a1c',
+  },
+  orange: {
+    onLight: '#f7d9ca',
+    onDark: '#4f1c06',
+  },
+  yellow: {
+    onLight: '#f9dca4',
+    onDark: '#442800',
+  },
+  green: {
+    onLight: '#caecc8',
+    onDark: '#123b13',
+  },
+  teal: {
+    onLight: '#bfeee5',
+    onDark: '#023632',
+  },
+  blue: {
+    onLight: '#cce3fd',
+    onDark: '#063167',
+  },
+  purple: {
+    onLight: '#e4deff',
+    onDark: '#2e1d6b',
+  },
+  magenta: {
+    onLight: '#fbd6e5',
+    onDark: '#51102c',
+  },
+};
+export let isRefreshedCellPalette = false;
+export const isCellPaletteRefreshed = (): boolean => isRefreshedCellPalette;
+export const standardTextColors = (hue: Hue, shade: Shade): PaintPair =>
+  isRefreshedCellPalette && shade === 600
+    ? REFRESHED_TEXT_COLORS[hue]
+    : {
+        onLight: paletteSwatchesOfHue(hue, shade),
+        onDark: cellPaletteNow()[hue][DARK_TEXT_SHADE_FOR_SHADE[shade]],
+      };
 export const DARK_FILL_SHADES_FOR_SHADE: Record<Shade, [lower: PaletteShade, upper: PaletteShade]> = {
   100: [700, 800],
   200: [700, 700],
@@ -605,6 +817,7 @@ export const INVERTED_FILL_LIGHTNESS_MAP: LightnessAnchor[] = [
     onDark: (grayShadeLightness(700) + 3 * grayShadeLightness(800)) / 4,
   },
 ];
+export const CELL_PALETTE_GENERATION = 3;
 export const ensureTextContrast = (text: string, background: string): string =>
   contrastRatio(text, background) >= MIN_TEXT_CONTRAST ? text : (shiftLightnessForContrast(background, text, MIN_TEXT_CONTRAST) ?? text);
 export const moreContrastingColor = (background: string, first: string, second: string): string =>
@@ -617,7 +830,7 @@ export const NO_CELL_COLORS: ChipPaints = {
   fill: null,
   text: null,
 };
-export const CELL_COLORS_CACHE = new WeakMap<WholeCellFormat, ChipPaints>();
+export let CELL_COLORS_CACHE = new WeakMap<WholeCellFormat, ChipPaints>();
 export const contrastingShades = (pair: PaintPair): PaintPair => ({
   onLight: contrastingShade(pair.onLight),
   onDark: contrastingShade(pair.onDark),

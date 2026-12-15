@@ -24,6 +24,10 @@ import {
   FOLDER_ERRORS,
   LIBRARY_ROUTES,
   OpenArtifactsError,
+  SHARE_ROLES_WIDEST_FIRST,
+  SITES_ROUTES,
+  type ShareRole,
+  type SitesView,
   type FolderMovePreview,
   type FolderShareFacts,
   type FolderShareStatus,
@@ -98,7 +102,7 @@ export function folderText(view: FolderView, artifacts: Array<{ id: string; titl
       : '';
     const unsent = share.unsent ? `; ${share.unsent} artifact(s) not sent yet` : '';
     const excluded = share.excluded?.length ? `; left out: ${share.excluded.join(', ')}` : '';
-    lines.push(`Shared on ${site}${share.sync === 'live' ? ' (live)' : ''}: ${share.url}${share.auto ? ' (automatic updates)' : ''}${behind}${unsent}${excluded}`);
+    lines.push(`${share.sync === 'live' ? 'Folder address on' : 'Shared on'} ${site}: ${share.url}${share.auto ? ' (automatic updates)' : ''}${behind}${unsent}${excluded}`);
   }
   for (const over of view.sharedBy ?? []) if (over.id !== view.id) lines.push(`Shared on ${over.site} with ${over.name} (${over.id}).`);
   for (const [site, ended] of Object.entries(view.ended ?? {})) lines.push(`No longer shared on ${site} (${ended.status}): ${ended.url}`);
@@ -107,6 +111,45 @@ export function folderText(view: FolderView, artifacts: Array<{ id: string; titl
   if (!children.length && !artifacts.length) lines.push('Empty.');
   if (view.suggested) lines.push(`${view.suggested} artifact(s) of its source suggested: open-artifacts folder suggestions ${view.id}`);
   return lines.join('\n');
+}
+
+interface FolderInvitation {
+  site?: string;
+  role: ShareRole;
+  first?: boolean;
+}
+
+/** A live folder's links are credentials. Keep the switches in JSON, and at most the selected URL per site. */
+function commandStatus(view: FolderShareStatus, sites: SitesView | null, request?: FolderInvitation): FolderShareStatus {
+  if (!view.live) return view;
+  const live: NonNullable<FolderShareStatus['live']> = {};
+  for (const [id, entry] of Object.entries(view.live)) {
+    const folder = view.folder.shares?.[id];
+    const site = sites?.sites.find((s) => s.id === id);
+    const sharing = entry.sharing;
+    live[id] = { manage: entry.manage };
+    if (!site?.enabled || site.state !== 'ready' || !site.signedIn?.includes('live') || folder?.sync !== 'live') continue;
+    if (entry.manage !== 'here' || !sharing?.cloud?.canManage || sharing.id !== folder.id || sharing.cloud.url !== folder.url) continue;
+    const links: typeof sharing.links = {};
+    for (const role of SHARE_ROLES_WIDEST_FIRST) {
+      const link = sharing.links?.[role];
+      if (!link) continue;
+      links[role] = { on: link.on };
+      if (!request || request.role !== role || (request.site && request.site !== id)) continue;
+      if (sharing.cloud.access !== 'link' || !site.caps?.live?.roles?.includes(role) || link.on !== true || !link.url) continue;
+      if (request.first && SHARE_ROLES_WIDEST_FIRST.some((r) => r !== role && sharing.links[r]?.on)) continue;
+      // A two-origin site serves invitations on the folder's app origin, which may differ from the Link endpoint.
+      try {
+        const url = new URL(link.url);
+        if (url.origin !== new URL(folder.url).origin || !/^https?:$/.test(url.protocol) || url.username || url.password) continue;
+        if (/^\/s\/[^/]+$/.test(url.pathname) && !url.search && !url.hash) links[role] = { on: true, url: url.href };
+      } catch {
+        // An older site's incomplete invitation cannot be confirmed.
+      }
+    }
+    live[id] = { manage: entry.manage, sharing: { ...sharing, links } };
+  }
+  return { ...view, live };
 }
 
 function shareText(view: FolderShareStatus): string {
@@ -118,10 +161,21 @@ function shareText(view: FolderShareStatus): string {
     } else if (p.phase !== 'done') lines.push(`On ${site}: ${p.phase} ${p.artifacts_done} of ${p.artifacts_total}…`);
     else if (p.failures?.length) for (const f of p.failures) lines.push(`On ${site}, left out: ${f.title ?? f.artifact} (${f.artifact}): ${f.message}`);
   }
-  for (const [site, live] of Object.entries(view.live ?? {})) {
-    if (live.manage === 'reconnect') lines.push(`Who may open it on ${site} is changed on the site, or from here once you connect this computer again: open-artifacts site login ${site}.`);
-    else if (live.manage === 'site') lines.push(`Who may open it on ${site} is changed on the site.`);
-    else if (live.sharing?.cloud) lines.push(`On ${site} it opens for: ${live.sharing.cloud.access === 'restricted' ? 'the people it is shared with' : 'anyone with the link who is signed in'}.`);
+  for (const [site, folder] of Object.entries(view.folder.shares ?? {})) {
+    if (folder.sync !== 'live') continue;
+    const live = view.live?.[site];
+    if (live?.manage === 'reconnect') lines.push(`Who may open it on ${site} is changed on the site, or from here once you connect this computer again: open-artifacts site login ${site}.`);
+    else if (!live?.sharing) lines.push(`Sharing unconfirmed on ${site}. Check access on the site.`);
+    else {
+      const { cloud, links, signIn } = live.sharing;
+      const roles = SHARE_ROLES_WIDEST_FIRST.filter((role) => links[role]);
+      const switches = roles.map((role) => `${role} ${links[role]!.on ? 'on' : 'off'}`).join(', ');
+      lines.push(`${site} direct access: ${cloud.access}${switches ? ' · links: ' + switches : ''}`);
+      for (const role of roles) {
+        const url = links[role]?.url;
+        if (url) lines.push(`${site} folder ${role} invitation: ${url}${signIn ? ' (sign in required)' : ''}`);
+      }
+    }
   }
   return lines.join('\n');
 }
@@ -337,8 +391,16 @@ export async function folderCommand(sub: string | undefined, io: FolderCommandIo
     if (role !== undefined && role !== 'viewer' && role !== 'commenter' && role !== 'editor') throw usage('--role viewer|commenter|editor');
     if ([stop, status, !!(exclude || include)].filter(Boolean).length > 1) throw usage(line);
     const at = site ? ` --site ${site}` : '';
-    const shown = (view: FolderShareStatus, said?: string): void => out(json ? view : `${said ? `${said}\n` : ''}${shareText(view)}`);
-    if (status) return shown(await io.call<FolderShareStatus>(R.foldersShareStatus, undefined, { id, ...(fresh ? { fresh: '1' } : {}) }));
+    if ((role && access === 'restricted') || ((role || access) && (status || stop || exclude || include))) throw usage(line);
+    const shown = async (view: FolderShareStatus, said?: string, request?: FolderInvitation): Promise<void> => {
+      const sites = view.live ? await io.call<SitesView>(SITES_ROUTES.list).catch(() => null) : null;
+      const result = commandStatus(view, sites, request);
+      if (!status && request?.site && !result.live?.[request.site]?.sharing?.links[request.role]?.url) {
+        throw new OpenArtifactsError('conflict', `The folder was sent to ${request.site}, but no confirmed ${request.role} invitation is available. Check sharing on the site.`);
+      }
+      out(json ? result : `${said ? `${said}\n` : ''}${shareText(result)}`);
+    };
+    if (status) return shown(await io.call<FolderShareStatus>(R.foldersShareStatus, undefined, { id, ...(fresh ? { fresh: '1' } : {}) }), undefined, { site, role: 'viewer' });
     const current = await find(id);
     const sharedOn = site ?? (Object.keys(current.shares ?? {}).length === 1 ? Object.keys(current.shares ?? {})[0] : undefined);
     if (stop) {
@@ -376,13 +438,15 @@ export async function folderCommand(sub: string | undefined, io: FolderCommandIo
       id,
       site: facts.site,
       sync: sync ?? facts.sync,
-      ...(access ? { access } : {}),
+      ...(access || role ? { access: access ?? 'link' } : {}),
       ...(role ? { role } : {}),
       ...(update ? { update: true } : {}),
       ...(noCopy ? { allow_copy: false } : {}),
       ...(auto !== undefined ? { auto: auto === 'on' } : {}),
     });
     const share = view.folder.shares?.[facts.site];
-    return shown(view, json ? undefined : share ? `Shared on ${facts.site}: ${share.url}` : undefined);
+    const requested = role ?? (access === 'link' ? 'viewer' : null);
+    const invite: FolderInvitation | undefined = requested ? { site: facts.site, role: requested, first: !current.shares?.[facts.site] } : undefined;
+    return shown(view, share && share.sync !== 'live' ? `Shared on ${facts.site}: ${share.url}` : undefined, invite);
   }
 }

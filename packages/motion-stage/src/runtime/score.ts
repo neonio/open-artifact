@@ -1,4 +1,4 @@
-import { BAND_MOVES, BAND_TRACKS, BAND_TRACK_KINDS, MAX_PUMP_DB, isBandTrack } from '@openartifactsai/motion-core';
+import { BAND_MOVES, BAND_TRACKS, BAND_TRACK_KINDS, MAX_PUMP_DB, isBandTrack, isInterfaceSound } from '@openartifactsai/motion-core';
 import type { BandTrack, FilmSeconds, ScoreData, ScoreEvent, ScoreEventKind, VoiceParameters } from '@openartifactsai/motion-core';
 
 /** What a score call is given: film code's own object, read field by field. */
@@ -24,7 +24,7 @@ export interface ScoreBuilder {
   run(track: string, pitches: unknown, options?: ScoreOptions): ScoreBuilder;
   drum(name: string, options?: ScoreOptions): ScoreBuilder;
   drums(patterns: Record<string, string>, options?: ScoreOptions): ScoreBuilder;
-  fx(name: string, time: number, options?: ScoreOptions): ScoreBuilder;
+  fx(name: string, time?: number, options?: ScoreOptions): ScoreBuilder;
   ticks(times: ArrayLike<number>, options?: ScoreOptions): ScoreBuilder;
   master(options?: ScoreOptions): ScoreBuilder;
 }
@@ -62,6 +62,15 @@ function isListLike(value: unknown): value is ArrayLike<unknown> {
  */
 export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
   const events: ScoreEvent[] = [];
+  // A cut can remove an entry in the scene clock. Distinguish a missing reference
+  // (explicit undefined, NaN after arithmetic) from an optional argument.
+  let lost = 0;
+  function skip(condition: boolean): boolean {
+    if (condition) lost++;
+    return condition;
+  }
+  const badBeat = (value: unknown): boolean => (typeof value === 'number' && !Number.isFinite(value)) || value instanceof Number;
+  const givenTime = (o: ScoreOptions | undefined): boolean => !!o && typeof o === 'object' && 't' in o;
   let master: ScoreData['master'] = { gain: -6, fadeOut: 1, loudness: -16 };
   const grid = { bpm: 120, t0: 0 };
   const tracks = new Map<string, { patch: string; params: ScoreParameters | null }>();
@@ -99,24 +108,49 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
   // Anything that is not a list is refused whole: a chord's name such as "G7" would otherwise play as one very high note.
   const listOf = (pitches: unknown, call: string): ArrayLike<unknown> => (isListLike(pitches) ? pitches : (refuse(pitches, ' where ' + call + ' takes a list'), []));
   /** {beat, beats} on the grid or {t, dur} in seconds. */
-  const when = (options: ScoreOptions | undefined, defaultDur: number): [number, number] => {
-    const t = field(options, 't') !== undefined ? num(field(options, 't'), 0) : beatTime(num(field(options, 'beat'), 0));
+  const when = (options: ScoreOptions | undefined, defaultDur: number): [number, number] | null => {
+    const seconds = field(options, 't');
+    const beat = field(options, 'beat');
+    const useSeconds = givenTime(options) && (seconds !== undefined || beat === undefined);
+    if (skip(useSeconds ? !Number.isFinite(seconds) : badBeat(beat))) return null;
+    const t = useSeconds ? num(seconds, 0) : beatTime(num(beat, 0));
     const given = field(options, 'dur');
     const beats = field(options, 'beats');
     const dur = given !== undefined ? num(given, defaultDur) : beats !== undefined ? num(beats, 1) * secondsPerBeat() : defaultDur;
     return [t, Math.max(0.01, dur)];
   };
-  const push = (kind: ScoreEventKind, patch: string, midi: number | null, at: number, dur: number, vel: unknown, params: ScoreParameters | null, track?: BandTrack): void => {
+  let sceneAt: number | undefined;
+  const push = (
+    kind: ScoreEventKind,
+    patch: string,
+    midi: number | null,
+    at: number,
+    dur: number,
+    vel: unknown,
+    params: ScoreParameters | null,
+    track?: BandTrack,
+  ): void => {
     if (midi === null) return;
     // Humanized jitter round beat 0.
     const t = at < 0 && at > -0.1 ? 0 : at;
     if (!(t >= 0) || t > LONGEST_S) return;
     const loudness = Math.max(1, Math.min(127, Math.round(num(vel, 64))));
-    events.push({ t: t as FilmSeconds, dur, kind, patch: String(patch), midi, vel: loudness, ...(params ? { params } : {}), ...(track ? { track } : {}) });
+    events.push({
+      t: t as FilmSeconds,
+      dur,
+      kind,
+      ...(kind === 'fx' && sceneAt !== undefined && t < sceneAt ? { sceneAt } : {}),
+      patch: String(patch),
+      midi,
+      vel: loudness,
+      ...(params ? { params } : {}),
+      ...(track ? { track } : {}),
+    });
   };
   // One note of S.scene, `from` beats into the grid. A move (stop, filter) and a drum or effect may go without a note.
   const bandNote = (from: number, track: unknown, beat: unknown, beats: unknown, pitch: unknown, loud: unknown, instrument: unknown, options: ScoreOptions | undefined): void => {
     if (!isBandTrack(track)) throw new Error(JSON.stringify(textOf(track).slice(0, 24)) + ' is not a track (use ' + BAND_TRACKS.slice(0, -1).join(', ') + ' or air)');
+    if (skip(badBeat(beat))) return;
     const kind = BAND_TRACK_KINDS[track];
     const name = instrument === null || instrument === undefined ? '' : textOf(instrument);
     const move = (BAND_MOVES as readonly string[]).includes(name);
@@ -147,16 +181,27 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
   const builder: ScoreBuilder = {
     // A scene whose notes throw keeps those it wrote, and costs the other scenes nothing.
     scene(t, notesOf) {
+      if (skip(!Number.isFinite(t))) return builder;
       const at = num(t, 0);
       const start = (at - grid.t0) / secondsPerBeat();
       const from = Math.round(start);
       if (typeof notesOf !== 'function') return builder;
-      const note: BandNote = (track, beat, beats, pitch, loud, instrument, options) => bandNote(from, track, beat, beats, pitch, loud, instrument, options);
-      const beatOf: BandAt = (seconds) => start - from + num(seconds, 0) / secondsPerBeat();
+      const note: BandNote = (track, beat, beats, pitch, loud, instrument, options) =>
+        bandNote(from, track, beat, beats, pitch, loud, instrument, options);
+      const beatOf: BandAt = (seconds) => (badBeat(seconds) ? NaN : start - from + num(seconds, 0) / secondsPerBeat());
+      const lastScene = sceneAt;
+      sceneAt = at;
       try {
         Reflect.apply(notesOf, undefined, [note, beatOf]);
       } catch (error) {
-        console.error('score: S.scene(' + textOf(t).slice(0, 24) + ') stopped, and its later notes are left out: ' + (error instanceof Error ? error.message : textOf(error)));
+        console.error(
+          'score: S.scene(' +
+            textOf(t).slice(0, 24) +
+            ') stopped, and its later notes are left out: ' +
+            (error instanceof Error ? error.message : textOf(error)),
+        );
+      } finally {
+        sceneAt = lastScene;
       }
       return builder;
     },
@@ -179,13 +224,17 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
     },
     note(track, pitch, options) {
       const chosen = trackOf(track);
-      const [t, dur] = when(options, 0.3);
+      const timing = when(options, 0.3);
+      if (!timing) return builder;
+      const [t, dur] = timing;
       notes(chosen.patch, pitch, t, dur, field(options, 'vel'), merged(chosen.params, options, VOICE_KEYS));
       return builder;
     },
     chord(track, pitches, options) {
       const chosen = trackOf(track);
-      const [t, dur] = when(options, 1);
+      const timing = when(options, 1);
+      if (!timing) return builder;
+      const [t, dur] = timing;
       const spread = num(field(options, 'spread'), 0);
       const list = listOf(pitches, 'chord');
       for (let i = 0; i < list.length; i++)
@@ -196,6 +245,7 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
     pattern(track, pattern, options = {}) {
       const chosen = trackOf(track);
       const step = num(options['step'], 0.5);
+      if (skip(badBeat(options['from']))) return builder;
       const from = num(options['from'], 0);
       const repeats = Math.max(1, num(options['repeat'], 1));
       const given = options['pitch'];
@@ -222,6 +272,7 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
     },
     // Evenly stepped, in seconds.
     run(track, pitches, options = {}) {
+      if (skip(givenTime(options) && !Number.isFinite(options['t']))) return builder;
       const chosen = trackOf(track);
       const t = num(options['t'], 0);
       const step = num(options['step'], 0.1);
@@ -231,12 +282,15 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
       return builder;
     },
     drum(name, options) {
-      const [t, dur] = when(options, 0.1);
+      const timing = when(options, 0.1);
+      if (!timing) return builder;
+      const [t, dur] = timing;
       push('drum', name, 0, t, dur, field(options, 'vel'), merged(null, options, VOICE_KEYS));
       return builder;
     },
     drums(patterns, options = {}) {
       const step = num(options['step'], 0.5);
+      if (skip(badBeat(options['from']))) return builder;
       const from = num(options['from'], 0);
       const repeats = Math.max(1, num(options['repeat'], 1));
       for (const [name, written] of Object.entries(patterns)) {
@@ -253,6 +307,7 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
     },
     // Foley at an exact film time, off the grid.
     fx(name, time, options = {}) {
+      if (skip(arguments.length > 1 && !Number.isFinite(time))) return builder;
       const pitch = options['pitch'];
       push('fx', name, (pitch !== undefined && midiOf(pitch)) || 0, num(time, 0), Math.max(0.01, num(options['dur'], 0.25)), num(options['vel'], 64), merged(null, options, FX_KEYS));
       return builder;
@@ -261,7 +316,8 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
     ticks(times, options = {}) {
       const jitter = num(options['jitter'], 6);
       const name = typeof options['name'] === 'string' ? options['name'] : 'tick';
-      for (let i = 0; i < times.length; i++) builder.fx(name, num(times[i], 0), { vel: num(options['vel'], 36) + Math.round((random() * 2 - 1) * jitter), pan: options['pan'] });
+      for (let i = 0; i < times.length; i++)
+        builder.fx(name, times[i], { vel: num(options['vel'], 36) + Math.round((random() * 2 - 1) * jitter), pan: options['pan'] });
       return builder;
     },
     // gain trims before the master; loudness is the integrated LUFS the host normalizes to (false leaves it raw).
@@ -279,17 +335,29 @@ export function recordScore(write: (builder: ScoreBuilder) => void): ScoreData {
   };
 
   write(builder);
-  if (refused.count > 0)
-    console.error(
-      'score: ' +
-        refused.count +
-        (refused.count === 1 ? ' pitch could not be read and was' : ' pitches could not be read and were') +
-        ' left out: ' +
-        refused.names.slice(0, 5).join(', ') +
-        (refused.names.length > 5 ? ' and others' : '') +
-        ' (write "C4", "F#3", "Bb2" or a MIDI number)',
-    );
+  if (lost) console.warn(`score: skipped ${lost} cues or groups with missing times. Check the scene names and beat offsets.`);
+  if (refused.count) {
+    const { names, count } = refused;
+    const subject = count === 1 ? 'pitch could not be read and was' : 'pitches could not be read and were';
+    const examples = names.slice(0, 5).join(', ') + (names.length > 5 ? ' and others' : '');
+    console.error(`score: ${count} ${subject} left out: ${examples} (write "C4", "F#3", "Bb2" or a MIDI number)`);
+  }
   events.sort((a, b) => a.t - b.t);
   if (events.length > MOST_EVENTS) events.length = MOST_EVENTS;
+  // Key the sound family to the opening music. Inserting or moving interface
+  // sounds alone must leave all the other buttons and alerts sounding alike.
+  let palette = Math.round(grid.bpm * 10);
+  let used = 0;
+  const assigned: ScoreEvent[] = [];
+  for (const event of events) {
+    if (event.track === 'fx' || (event.track && isInterfaceSound(event.patch))) {
+      assigned.push(event);
+    } else if (event.kind !== 'fx' && used < 16) {
+      used++;
+      const token = event.patch + event.midi;
+      for (let i = 0; i < token.length; i++) palette = (31 * palette + token.charCodeAt(i)) % 9999;
+    }
+  }
+  for (const event of assigned) event.params = { ...event.params, deal: palette + 1 };
   return { events, master, tempo: { bpm: grid.bpm, t0: grid.t0 as FilmSeconds } };
 }

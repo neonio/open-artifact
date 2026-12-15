@@ -595,11 +595,11 @@ fn of_op(before: &Workbook, after: &Workbook, op: &Op) -> Place {
         Op::SetConnectedTables { tables } => tables.first().map_or(Place::Nowhere, |t| sheet_or_gone(&t.sheet_id)),
         Op::SetSnapshots { snapshots } => snapshots.first().map_or(Place::Nowhere, |s| sheet_or_gone(&s.sheet_id)),
         Op::SetColumnsOfConnectedTable { sheet_id, .. } => sheet_or_gone(sheet_id),
-        // A sheet the op hides is no place.
+        // A sheet the op hides is no place; one gone after the edit (a later operation removed it) is gone.
         Op::SetSheetSettings { sheets } => sheets
             .first()
             .filter(|s| s.settings.is_hidden != Some(true))
-            .map_or(Place::Nowhere, |s| Place::sheet(&s.sheet_id)),
+            .map_or(Place::Nowhere, |s| sheet_or_gone(&s.sheet_id)),
         Op::MoveSheets { moves } => moves
             .first()
             .and_then(|m| m.sheet_ids.first())
@@ -667,7 +667,7 @@ fn of_op(before: &Workbook, after: &Workbook, op: &Op) -> Place {
         }
         Op::SetDropdowns { sheet_id, .. } | Op::SetNamedViews { sheet_id, .. } => Place::sheet(sheet_id),
         Op::SetProtections { sheet_id, .. } => Place::sheet(sheet_id),
-        Op::DeleteSheet { sheet_id } if after.sheet_index(sheet_id).is_none() => Place::Gone(sheet_id.clone()),
+        Op::DeleteSheet { sheet_id, .. } if after.sheet_index(sheet_id).is_none() => Place::Gone(sheet_id.clone()),
         Op::DeleteSheet { .. }
         | Op::SetViews { .. }
         | Op::Reseed { .. }

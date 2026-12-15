@@ -47,8 +47,9 @@ describe('design-system card', () => {
   });
 
   it('asks the agent in the agreed words', () => {
-    assert.equal(DESIGN_SYSTEM_REQUEST, 'Change the design system of this dashboard. Read reference/design-system.md first.');
+    assert.equal(DESIGN_SYSTEM_REQUEST, 'Change the design system of this dashboard.');
     assert.deepEqual(DESIGN_SYSTEM_SELECTION.chip, { about: 'system' });
-    assert.equal(DESIGN_SYSTEM_SELECTION.text, 'From the dashboard’s Design page, to change its design system. See reference/design-system.md.');
+    assert.equal(DESIGN_SYSTEM_SELECTION.text, '');
+    assert.equal(DESIGN_SYSTEM_SELECTION.writeTo, null);
   });
 });

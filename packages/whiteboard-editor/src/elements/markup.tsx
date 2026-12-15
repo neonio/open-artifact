@@ -1,6 +1,7 @@
 /**
  * Draws element text: the limited Markdown of the board (bold, italic,
- * code, `http(s)` links, bullet and numbered lists, typed arrows) parsed by
+ * struck and underlined words, code, `http(s)` links, bullet and numbered
+ * lists, typed arrows) parsed by
  * core's `parseRichText` into React elements.
  *
  * Lists hang by the widest top-level marker (`--wb-hang`, in `ch` of the
@@ -11,43 +12,91 @@
  */
 
 import { memo, type ReactNode } from 'react';
+import { AtSign } from 'lucide-react';
 import {
   DEFAULT_TEXT_PROFILE,
+  boardPages,
   textWidthInZeroChars,
   parseRichText,
   type InlineToken,
   type NestedTextBlock,
   type NestedTextList,
+  type PageId,
   type TextProfile,
 } from '@openartifactsai/whiteboard-core';
-import { boardLinkTarget } from './links.ts';
+import { PAGE_LINK_GONE_MESSAGE } from '../services/link-card.ts';
+import { PAGE_MESSAGES } from '../services/pages.ts';
+import { useBoard } from '../state/board.ts';
+import { boardLinkPage, boardLinkTarget } from './links.ts';
 import { PassiveLink } from './PassiveLink.tsx';
 import { hangStyle, type PaperFont } from './style.ts';
 
-/** One inline token. */
+/** Words with the lines a token draws along them: a strike around an underline. */
+function lined(token: InlineToken, words: ReactNode): ReactNode {
+  const underlined = token.under === true ? <u>{words}</u> : words;
+  return token.struck === true ? <s>{underlined}</s> : underlined;
+}
+
+/** One inline token (a link draws its lines inside itself, everything else around). */
 function Token({ token }: { token: InlineToken }): ReactNode {
   switch (token.kind) {
     case 'text':
-      return token.text;
+      return lined(token, token.text);
     case 'bold':
-      return <strong>{token.text}</strong>;
+      return lined(token, <strong>{token.text}</strong>);
     case 'italic':
-      return <em>{token.text}</em>;
+      return lined(token, <em>{token.text}</em>);
     case 'bolditalic':
-      return (
+      return lined(
+        token,
         <strong>
           <em>{token.text}</em>
-        </strong>
+        </strong>,
       );
     case 'code':
-      return <code>{token.text}</code>;
-    case 'link':
+      return lined(token, <code>{token.text}</code>);
+    case 'link': {
+      const page = boardLinkPage(token.href);
+      if (page !== undefined) return <PageWordLink token={token} page={page} />;
       return (
         <PassiveLink href={boardLinkTarget(token.href) ?? token.href} link={token.href} className="wb-text-link">
-          {token.text}
+          {lined(token, token.text)}
         </PassiveLink>
       );
+    }
   }
+}
+
+/**
+ * A link in text to one of the board's pages. Words that start with "@"
+ * make it a mention, which shows the page's name as it is now; a link to a
+ * page that was deleted is struck through.
+ */
+function PageWordLink({ token, page }: { token: InlineToken & { kind: 'link' }; page: PageId }): ReactNode {
+  const { href, text } = token;
+  const name = useBoard((state) => boardPages(state.whole.content).find((each) => each.id === page)?.name);
+  const mention = text.startsWith('@');
+  return (
+    <PassiveLink
+      href={boardLinkTarget(href) ?? href}
+      link={href}
+      className="wb-text-link"
+      aria-description={name === undefined ? PAGE_LINK_GONE_MESSAGE : PAGE_MESSAGES.shown(name)}
+      data-wb-opens=""
+      data-wb-page={page}
+      {...(name === undefined ? { 'data-wb-gone': '' } : {})}
+      {...(mention ? { 'data-wb-mention': '' } : {})}
+    >
+      {mention ? (
+        <>
+          <AtSign className="wb-at" aria-hidden="true" />
+          {lined(token, name ?? text.slice(1))}
+        </>
+      ) : (
+        lined(token, text)
+      )}
+    </PassiveLink>
+  );
 }
 
 /** A line of inline tokens (`<br>` keeps an empty line's height). */

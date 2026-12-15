@@ -96,7 +96,7 @@ no.
   instructions".
 - Page context (`view.context`) starts with a line saying it is data from the page. Only the owner session may read it.
 - An adapter cannot set the profile fields that run commands or point at files: `nudge`, `mcp`, `skillsDir`,
-  `sessionWorkspace` come only from a profile that ships with Open Artifacts or that the person added.
+  `sessionWorkspace`, `sessionInfo` come only from a profile that ships with Open Artifacts or that the person added.
 - A nudge runs without a shell, its arguments filled in as separate words. On Windows only an `.exe` runs.
 - A remote type never gets a path on this computer, a secret, or a followed redirect, and its answers are size-capped.
 - Runtime updates are refused unless their sha512 matches the registry's integrity digest.
@@ -179,8 +179,9 @@ A type package (`.oatype`, `types install`) and an artifact archive (`open-artif
   On that origin it follows one redirect, `/_f/current/` to `/_f/<ver>/` on the same origin, and no other; reads the
   version's `_files.json`, its `project/` files (a page's listed files) and the uploads they name (`/_blob/<id>`, or a
   JSON `"blob"` field) from that origin alone, six at a time; and checks each file's size and sha256 when the listing
-  gives them. When `_files.json` is refused, it reads `/_f/<ver>/` itself, and only an HTML page, as a page's one
-  document; it removes claude.ai's runtime block from that document and nothing else. To say why a Claude doc, sheet,
+  gives them. claude.ai serves every HTML file with its runtime block in it, which the listing does not count: that
+  block is removed from each HTML file before it is checked, and nothing else is. When `_files.json` is refused, it
+  reads `/_f/<ver>/` itself, and only an HTML page, as a page's one document. To say why a Claude doc, sheet,
   whiteboard or dashboard is refused it reads that artifact's `SKILL.md`, no more. It is `https` only (plain `http` only on
   loopback, for tests), sends no token or cookie, keeps to a copy link's limits and time limits (`too_large`,
   `timeout`), takes no browser check claude.ai asks for (`download_failed`), writes nothing on any failure, and goes

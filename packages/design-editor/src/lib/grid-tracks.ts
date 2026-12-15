@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 /**
  * Grid fields: a track list read as a count of equal tracks when it is one,
  * and an item's span across tracks.
@@ -6,8 +7,8 @@
 /** The most tracks or the longest span a number field takes. */
 export const MAX_TRACKS = 12;
 
-export const COLUMNS_TIP = 'Track count (equal columns), or any CSS track list (160px 1fr)';
-export const ROWS_TIP = 'Track count (equal rows); unset lets rows size to content';
+export const COLUMNS_TIP = uiText('Track count (equal columns), or any CSS track list (160px 1fr)');
+export const ROWS_TIP = uiText('Track count (equal rows); unset lets rows size to content');
 
 /** Splits a track list at top-level spaces (not inside brackets or parentheses). */
 function tracksOf(value: string): string[] {

@@ -11,7 +11,7 @@
 
 import { wbGeom } from '@openartifactsai/wasm-wb-geom';
 import { SIDE_ORDER, kindCode } from '../geom-codec.ts';
-import { elementTurn, type ArrowElement, type ArrowEnd, type ArrowSide, type BoardElement, type ElementId, type ShapeKind } from '../schema.ts';
+import { elementTurn, findArrowSide, type ArrowElement, type ArrowEnd, type ArrowSide, type BoardElement, type ElementId, type ShapeKind } from '../schema.ts';
 import type { ArrowEndPoint, ElementLayoutBoxResolver } from './layout.ts';
 import type { RouteBox } from './routing.ts';
 
@@ -23,7 +23,7 @@ export const BOX_DISTANCE_SHAPE_KINDS: ReadonlySet<ShapeKind> = new Set<ShapeKin
 
 /** The other end of an arrow and its side. */
 export function arrowOppositeEnd(arrow: Pick<ArrowElement, 'from' | 'to' | 'fromSide' | 'toSide'>, end: 'from' | 'to'): [ArrowEnd, ArrowSide | undefined] {
-  return end === 'from' ? [arrow.to, arrow.toSide] : [arrow.from, arrow.fromSide];
+  return end === 'from' ? [arrow.to, findArrowSide(arrow.toSide)] : [arrow.from, findArrowSide(arrow.fromSide)];
 }
 
 /** Numbers per element sent to {@link findArrowEndTarget}. */

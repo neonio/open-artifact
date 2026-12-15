@@ -106,6 +106,14 @@ describe('hosted mode: exports and snapshot pages', () => {
     call(port, method, `/whiteboard/${token}/${path}`, { host: wbHost, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers }, body === undefined ? undefined : JSON.stringify(body));
   const json = (answer: Answer): Record<string, unknown> => JSON.parse(answer.body) as Record<string, unknown>;
 
+  it('keeps local drawing screenshots off the hosted server', async () => {
+    const args = { call: { engine: 'widget', ref: { object: 'node', id: 'map' }, payload: { kind: 'screenshot' } } };
+    const answer = await call(Number(new URL(server.url).port), 'POST', '/__open-artifacts/actions/read',
+      { authorization: 'Bearer s', 'content-type': 'application/json' }, JSON.stringify({ id: 'art_d', root: roots.art_d, args }));
+    assert.equal(answer.status, 400, answer.body);
+    assert.equal(json(answer).code, 'unsupported');
+  });
+
   it("lets the Shell's broker read an export's file name and notes", async () => {
     const res = await doc('v1.owner', 'GET', '_api/doc/export?format=markdown', { origin: 'https://app.test' });
     assert.equal(res.status, 200, res.body);

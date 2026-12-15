@@ -26,19 +26,11 @@ import {
 import { READING_KIND_ICONS, SuggestedByAgentHeader, formatSuggestionLabels, KeptAsTextCountInBox, keptAsTextTooltip } from './preview-table.tsx';
 import { PaneRow, PaneSelect, PANE_SELECT_TRIGGER_CLASSES, PANE_SELECT_HEIGHT_CLASSES, PaneSelectCaret } from '../ui/side-pane/side-pane.tsx';
 import { columnsNamedInNote } from './by-hand.ts';
-import { importPlacesLeft } from './import-flow.ts';
 import { shortenImportLabel } from './preview.ts';
-import { blockRepeatedEnterOrSpace } from '../ui/repeated-key-guards.ts';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { truncateToCleanText } from './import-basics.ts';
 import type { ImportTextOnRow } from './csv-file.tsx';
-import type {
-  ImportChangeStood,
-  ImportOfAFile,
-  ImportPlan,
-  ImportQuestion,
-  ImportQuestionExample,
-  ImportStood,
-} from '../state/initial-state.ts';
+import type { ImportChangeStood, ImportOfAFile, ImportPlan, ImportQuestion, ImportQuestionExample, ImportStood } from '../state/initial-state.ts';
 /** Cells of a column that would stay text, as a row of the settings notes them. */
 export interface CellsThatStayTextInColumn {
   columnIndex: number;
@@ -196,8 +188,6 @@ export function previewColumnsOfImportNotes(open: ImportOfAFile) {
 }
 export function namesOfStoodSettings(open: ImportOfAFile, { stood, namesOfStood }: Pick<ImportStood, 'stood' | 'namesOfStood'>) {
   let isStood = (kind: ImportChangeStood['kind']) => stood.some((change) => change.kind === kind);
-  let sheetNameLabels = isStood('sheetName') ? [importSettingsLabels.name()] : [];
-  let hasPlacesLeft = importPlacesLeft(open).length > 0;
   let questionColumns = open.plan.questions.flatMap((question) => questionColumnIndexes(question));
   let columnOrder = [
     ...questionColumns,
@@ -208,11 +198,9 @@ export function namesOfStoodSettings(open: ImportOfAFile, { stood, namesOfStood 
   let orderOfColumn = (columnIndex: number) =>
     columnOrder.includes(columnIndex) ? columnOrder.indexOf(columnIndex) : columnOrder.length + columnIndex;
   let names = [
-    ...(hasPlacesLeft ? [] : sheetNameLabels),
+    ...(isStood('sheetName') ? [importSettingsLabels.name()] : []),
     ...(isStood('headings') ? [importSettingsLabels.headings()] : []),
     ...(isStood('line') ? [importSettingsLabels.leftOut()] : []),
-    ...(isStood('destination') ? [importSettingsLabels.importAs()] : []),
-    ...(hasPlacesLeft ? sheetNameLabels : []),
     ...stood
       .flatMap((change) => (change.kind === 'column' ? [change.columnIndex] : []))
       .toSorted((left, right) => orderOfColumn(left) - orderOfColumn(right))
@@ -225,11 +213,10 @@ export function LeftOutLinesMenu({ open, isOff, onSet }: LeftOutLinesMenuProps) 
   let lineTextOf = (lineNumber: number) =>
     (open.table.lines[lineNumber - 1] ?? []).filter((field) => field.trim() !== '').join(', ');
   let leftOutCountLabel = lineCountLabel(importPlanSoFar(open).preview.lineLeftOutCount);
-  return <PaneRow label={importSettingsLabels.leftOut()} isPointedAt={stoodByHandChanges(open).some(({ kind }) => kind === 'line')}><Menu.Root><Menu.Trigger render={<button type="button" disabled={isOff} aria-label={labelAndChosen(importSettingsLabels.leftOut(), leftOutCountLabel)} className={`${PANE_SELECT_TRIGGER_CLASSES.className} ${PANE_SELECT_HEIGHT_CLASSES.className}`}><span className="min-w-0 flex-1 truncate">{leftOutCountLabel}</span><PaneSelectCaret /></button>} /><Menu.Popup align="start" className="w-auto max-w-[min(26rem,var(--available-width))] min-w-[var(--anchor-width)]" onKeyDownCapture={blockRepeatedEnterOrSpace}><Menu.Group aria-label={importSettingsLabels.leftOut()}>{lines.map(
-                ({ line, isLeftOut, canComeBack }) =>
-                  <Menu.Item key={line} checked={isLeftOut} disabled={!canComeBack} disabledReason={importSettingsLabels.aboveTheHeadings()} keepOpen onClick={() => onSet(line, !isLeftOut)}><span className="flex min-w-0 flex-1 items-baseline gap-sm"><span className="shrink-0">{importLineLabel(line)}</span><span dir="auto" className="min-w-0 truncate text-footnote text-muted" title={truncateToCleanText(lineTextOf(line), LEFT_OUT_LINE_TITLE_CHARS)}>{truncateToCleanText(lineTextOf(line), LEFT_OUT_LINE_PREVIEW_CHARS)}</span></span></Menu.Item>,
+  return <PaneRow label={importSettingsLabels.leftOut()} isPointedAt={stoodByHandChanges(open).some(({ kind }) => kind === 'line')}><Menu.Root><Menu.Trigger render={<button type="button" disabled={isOff} aria-label={labelAndChosen(importSettingsLabels.leftOut(), leftOutCountLabel)} className={`${PANE_SELECT_TRIGGER_CLASSES.className} ${PANE_SELECT_HEIGHT_CLASSES.className}`}><span className="min-w-0 flex-1 truncate">{leftOutCountLabel}</span><PaneSelectCaret /></button>} /><Layers.Menu align="start" className="w-auto max-w-[min(26rem,var(--available-width))] min-w-[var(--anchor-width)]"><Menu.Group aria-label={importSettingsLabels.leftOut()}>{lines.map(({ line, isLeftOut, canComeBack }) =>
+                <Menu.Item key={line} checked={isLeftOut} disabled={!canComeBack} disabledReason={importSettingsLabels.aboveTheHeadings()} keepOpen onClick={() => onSet(line, !isLeftOut)}><span className="flex min-w-0 flex-1 items-baseline gap-sm"><span className="shrink-0">{importLineLabel(line)}</span><span dir="auto" className="min-w-0 truncate text-footnote text-muted" title={truncateToCleanText(lineTextOf(line), LEFT_OUT_LINE_TITLE_CHARS)}>{truncateToCleanText(lineTextOf(line), LEFT_OUT_LINE_PREVIEW_CHARS)}</span></span></Menu.Item>,
               )}{moreCount > 0 &&
-                <Menu.Item disabled>{moreLinesLeftOutLabel(moreCount)}</Menu.Item>}</Menu.Group></Menu.Popup></Menu.Root></PaneRow>;
+                <Menu.Item disabled>{moreLinesLeftOutLabel(moreCount)}</Menu.Item>}</Menu.Group></Layers.Menu></Menu.Root></PaneRow>;
 }
 export const IMPORT_ANSWER_OTHERWISE = 'otherwise';
 export const importColumnsInSettings = (open: ImportOfAFile) => [

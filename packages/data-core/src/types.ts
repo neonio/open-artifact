@@ -33,8 +33,14 @@ export interface Table {
   certified?: ResultCertification;
 }
 
-/** One argument's constraints in a query source's `rules`; a list argument has `type: "array"` and `items`. */
+/** A list has an items rule and may specify type "array". Annotations do not constrain a value. */
 export interface QueryRule {
+  title?: string;
+  description?: string;
+  $comment?: string;
+  examples?: unknown[];
+  default?: unknown;
+  format?: string;
   type?: 'string' | 'number' | 'integer' | 'boolean' | 'array';
   items?: QueryRule;
   minItems?: number;
@@ -45,6 +51,8 @@ export interface QueryRule {
   maxLength?: number;
   minimum?: number;
   maximum?: number;
+  exclusiveMinimum?: number;
+  exclusiveMaximum?: number;
 }
 
 export type UnfilledCode =
@@ -206,6 +214,8 @@ export interface OkRun {
   reused?: true;
   /** How many text items the answer had, when it had several and a bare payload. */
   items?: number;
+  /** A calculation that reads no dated source (only constants): its data has no age to show. */
+  undated?: true;
 }
 
 export interface RunningRun {
@@ -227,10 +237,12 @@ export type LoadWording =
         | 'unchosen'
         | 'stillUnchosen'
         | 'toolUnavailable'
+        | 'missingQueryTool'
         | 'turnedOff'
         | 'notData';
       connector: string;
     }
+  | { code: 'missingSharedTool'; connector: string; name: string }
   | {
       code:
         | 'noLiveData'

@@ -45,10 +45,11 @@ export function scheduleBand(bus: VoiceBus, patch: BandPatch, sound: Sound, at: 
   const now = context.currentTime;
   const late = Math.max(0, now - begins);
   const start = begins + late;
-  const level = bandGain(patch, sound.vel);
+  const level = bandGain(patch, sound.vel) * (sound.level ?? 1);
 
   const source = context.createBufferSource();
   source.buffer = buffer;
+  if (sound.shift) source.detune.value = sound.shift * 100;
   const gain = context.createGain();
   source.connect(gain);
   const pan = bandPan(patch.track, render.midi);

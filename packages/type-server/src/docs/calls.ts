@@ -38,9 +38,12 @@ import {
   findChar,
   githubSlug,
   isAtom,
+  isBreak,
   isText,
   newBlock,
   proposalIds,
+  proposalTags,
+  readSettingChanges,
   sameProposal,
   shownWords,
   suggestionAsOf,
@@ -49,6 +52,9 @@ import {
   walk,
 } from '@openartifactsai/docs-core';
 import { CommentStore } from '@openartifactsai/server-sdk/comments';
+import { VisualError, createVisual, decideVisuals, drawingIds, proposeVisuals, readVisual, updateVisual, visualOf } from './visuals.ts';
+import { docBlobType } from './blobs.ts';
+import { publishedVisuals } from './export-visuals.ts';
 import { type DeletedTabInfo, DocStore, type EnumDef, FIRST_TAB_NAME, LOCKED_WORDS, MANIFEST_FILE, RESTORED_TAB_NAME, SESSIONS_FILE, StoreError, TABS_DIR, type UndeleteResult } from './store.ts';
 
 /** Who a call is made by: the owner (and the agent acting for them) or a guest. */
@@ -113,34 +119,8 @@ function atomTag(item: Atom): string {
   if (item.atom === 'mention') return `<mention${attrs({ user: a.principal ?? undefined, ref: a.ref ?? undefined, label: a.name ?? a.label ?? undefined })}/>`;
   if (item.atom === 'date') return `<date${attrs({ value: a.ts })}/>`;
   if (item.atom === 'dropdown') return `<dropdown${attrs({ enum: a.enum, index: a.index })}/>`;
+  if (item.atom === 'footnote') return `<footnote${attrs({ footnote: a.footnote })}/>`;
   return `<media${attrs(a)}/>`;
-}
-
-/** A text block's words for the outline: chips as tags, suggested words in `<ins s>`/`<del s>`, cut at OUTLINE_TEXT characters. */
-function outlineText(block: Block): string {
-  let out = '';
-  let count = 0;
-  let open: Proposal | undefined;
-  const close = () => {
-    if (open) out += `</${open.op}>`;
-    open = undefined;
-  };
-  for (const item of block.inline ?? []) {
-    if (count >= OUTLINE_TEXT) {
-      close();
-      return `${out}…`;
-    }
-    const suggest = sameProposal(item.suggest, block.suggest) ? undefined : item.suggest;
-    if (!sameProposal(suggest, open)) {
-      close();
-      if (suggest) out += `<${suggest.op} s='${suggest.id}'>`;
-      open = suggest;
-    }
-    out += isAtom(item) ? atomTag(item) : escapeText(item.ch);
-    count++;
-  }
-  close();
-  return out;
 }
 
 /** One block as the outline shows it: id, hash, attrs; text in full (cut when long); containers folded to a gap. */
@@ -152,9 +132,6 @@ function outlineBlock(block: Block): string {
   return `${head}/>`;
 }
 
-/** The outline leaves out blocks a suggestion adds (the view shows them); words a suggestion adds or strikes are marked. */
-const outlineXml = (doc: DocState, me: string) =>
-  `<doc rev='${doc.rev}'>\n${doc.blocks.filter(block => block.suggest?.op !== 'ins').map(outlineBlock).join('\n')}${suggestionsXml(doc, proposalIds(doc.blocks), me)}\n</doc>`;
 /** Who made a version: `agent` (a CLI call), `human` (the page; with the person) or `system` (from before the history began). */
 /** A rev a read names: a whole number from 1. */
 function positiveRev(value: unknown): number {
@@ -212,7 +189,7 @@ function writtenXml(doc: DocState, minted: string[] | undefined, index: number):
     }
   };
   if (ids.size) collect(doc.blocks);
-  return out.length ? `<doc op='${index}'>${out.map(outlineBlock).join('')}</doc>` : `<doc op='${index}'/>`;
+  return out.length ? `<doc op='${index}'>${out.map(outlineLine).join('')}</doc>` : `<doc op='${index}'/>`;
 }
 
 // ---- the runner --------------------------------------------------------------------------------------------------
@@ -236,13 +213,16 @@ class Runner {
   private writer: Writer;
   /** The caller may lock and unlock the doc: an owner, or the agent acting for one. */
   private mayLock: boolean;
+  private editor: boolean;
+  private drawings = new Map<string, Json>();
 
-  constructor(store: DocStore, user: DocPerson, session: Session, guards = true, mayLock = true) {
+  constructor(store: DocStore, user: DocPerson, session: Session, guards = true, mayLock = true, editor = true) {
     this.store = store;
     this.user = user;
     this.session = session;
     this.guards = guards;
     this.mayLock = mayLock;
+    this.editor = editor;
     // Only the page's calls go without guards.
     this.fromPage = !guards;
     this.writer =
@@ -298,7 +278,8 @@ class Runner {
         ack = { value: this.fileValue(this.tabId(id)) };
         break;
       case 'read node':
-        ack = this.readNode(id, payload);
+        if (member.engine === 'widget' && payload.kind === 'screenshot') throw new CallRefusal('batch-shape', 'Read the screenshot in its own call.');
+        ack = member.engine === 'widget' ? readVisual(this.store, id, this.mayLock, this.editor, payload) : this.readNode(id, payload);
         break;
       case 'create file':
         ack = this.createFile(payload);
@@ -322,7 +303,19 @@ class Runner {
         ack = this.updateFile(this.tabId(id), payload);
         break;
       case 'update node':
-        ack = this.updateNode(id, payload);
+        if (member.engine === 'widget') {
+          if (!this.editor) throw new CallRefusal('not_writer', 'This link cannot change a drawing.');
+          const prior = { ...visualOf(this.store, id) };
+          ack = updateVisual(this.store, id, payload, this.mayLock);
+          if (ack.outcome === 'published' && this.store.tabIds().includes(prior.tab)) {
+            const before = this.store.doc(prior.tab);
+            if (drawingIds(before.blocks).has(id)) {
+              this.store.putDoc(prior.tab, { ...before, rev: before.rev + 1 }, this.writer, { ...this.store.manifest.visuals, [id]: prior });
+              this.changedTabs.add(prior.tab);
+            }
+          }
+          this.changedProject = true;
+        } else ack = this.updateNode(id, payload);
         break;
       case 'delete file':
         ack = this.deleteFile(this.tabId(id), payload);
@@ -479,7 +472,10 @@ class Runner {
       throw new CallRefusal('no_history', `the tab keeps no version at rev ${rev}${kept.length ? `; kept: ${kept.slice(-20).join(', ')}` : ''}`, { op: 0, latest: doc.rev, kept: kept.slice(-20) });
     }
     const result = this.store.restoreTab(tabId, rev, this.writer);
-    if (result.restored) this.changedTabs.add(tabId);
+    if (result.restored) {
+      this.changedTabs.add(tabId);
+      if (this.store.manifest.visuals) this.changedProject = true;
+    }
     return { rev: result.rev, session: this.session.sess, restored: result.restored, ...(result.restored ? {} : { noop: true }) };
   }
 
@@ -487,7 +483,7 @@ class Runner {
   markdownContext(): ExportContext {
     const enums = Object.fromEntries(Object.entries(this.store.manifest.enums).map(([id, def]) => [id, def.options.map(option => option.name)]));
     const refs = Object.fromEntries(this.store.tabIds().map(id => [`file/${id}`, this.store.tab(id).name]));
-    return { enums, names: { [this.user.id]: this.user.name }, refs };
+    return { enums, names: { [this.user.id]: this.user.name }, refs, visual: publishedVisuals(this.store) };
   }
 
   /**
@@ -582,7 +578,16 @@ class Runner {
   }
 
   createNode(payload: Json, engine: unknown): Json {
-    if (engine !== undefined && engine !== 'prose') throw new CallRefusal('not_here', `${String(engine)} nodes (charts, drawings) are not in the local doc yet`, {}, 400);
+    if (engine === 'widget') {
+      if (!this.mayLock) throw new CallRefusal('not_writer', 'Only the document owner can create a drawing.');
+      if (!isRecord(payload.parent) || payload.parent.object !== 'file' || !isId(payload.parent.id))
+        throw new CallRefusal('bad_parent', 'Create a drawing under a tab, with parent {object: "file", id}.');
+      const ack = createVisual(this.store, this.tabId(payload.parent.id), payload);
+      this.drawings.set(String(ack.minted), ack);
+      this.changedProject = true;
+      return ack;
+    }
+    if (engine !== undefined && engine !== 'prose') throw new CallRefusal('not_here', 'A node uses the prose or widget engine.', {}, 400);
     const parent = isRecord(payload.parent) ? payload.parent : null;
     if (!parent || parent.object !== 'file' || !isId(parent.id)) throw new CallRefusal('bad_parent', 'a prose node is made under a tab: parent {object:"file", id}', {}, 400);
     const tabId = this.tabId(parent.id);
@@ -849,6 +854,8 @@ class Runner {
     try {
       result = applyOps(doc, ops, this.session, {
         guards: this.guards,
+        author: this.user.id,
+        mediaType: ref => docBlobType(path.dirname(this.store.root), ref),
         ...(ifRev !== undefined ? { ifRev: Number(ifRev) } : {}),
         markdown: { me: { id: this.user.id, name: this.user.name }, keys },
         ...(suggest ? { suggest } : {}),
@@ -858,7 +865,10 @@ class Runner {
       if (error instanceof MarkdownError) throw new CallRefusal(error.code, error.message);
       throw error;
     }
+    let proposed: string[] = [];
     if (result.changed) {
+      if (suggest && this.drawings.size) proposed = proposeVisuals(this.store, tabId, result.doc.blocks, suggest.id, this.drawings);
+      if (decideVisuals(this.store.manifest.visuals, tabId, result.results, result.doc.blocks)) this.changedProject = true;
       this.store.putDoc(tabId, result.doc, this.writer);
       this.changedTabs.add(tabId);
     }
@@ -868,6 +878,7 @@ class Runner {
       session: this.session.sess,
       xml: result.results.map((op, index) => writtenXml(result.doc, op.minted, index)).join('\n'),
       ...(Object.keys(keys).length ? { keys } : {}),
+      ...(proposed.length ? { widgets: proposed.map(id => ({ id, renderChecked: false, renderWhy: 'proposal' })) } : {}),
       ...(result.notices.length ? { notices: result.notices } : {}),
       ...(decided ? { decided } : {}),
       ...(result.changed ? {} : { noop: true }),
@@ -887,6 +898,7 @@ const refusalBody = (error: CallRefusal, at?: number): Json => ({
 
 function asRefusal(error: unknown): CallRefusal {
   if (error instanceof CallRefusal) return error;
+  if (error instanceof VisualError) return new CallRefusal(error.code, error.message);
   if (error instanceof StoreError) return new CallRefusal(error.code.toLowerCase(), error.message, { ...error.data }, error.code === 'NO_TAB' ? 404 : 409);
   throw error;
 }
@@ -925,7 +937,7 @@ export function runCall(store: DocStore, call: unknown, user: DocPerson): CallOu
     switch (tool) {
       case 'read': {
         const ref = isRecord(call.ref) ? call.ref : { object: 'project' };
-        const { acks } = runMembers(store, runner, [{ verb: 'read', ref, payload: call.payload }]);
+        const { acks } = runMembers(store, runner, [{ verb: 'read', ref, payload: call.payload, engine: call.engine }]);
         body = { ok: true, ...(ref.object === 'node' ? acks[0] : acks[0]!.value as Json) };
         break;
       }
@@ -990,8 +1002,8 @@ function enumDef(value: Json): EnumDef {
 }
 
 /** A page's call on tabs, dropdown lists or the doc (not its prose: the doc host writes that itself). */
-export function runPageMember(store: DocStore, member: Json, user: DocPerson, session: Session, options: { owner?: boolean } = {}): CallOutcome {
-  const runner = new Runner(store, user, session, false, options.owner === true);
+export function runPageMember(store: DocStore, member: Json, user: DocPerson, session: Session, options: { owner?: boolean; editor?: boolean } = {}): CallOutcome {
+  const runner = new Runner(store, user, session, false, options.owner === true, options.editor === true || options.owner === true);
   runner.lids.set('p', store.id);
   try {
     const { acks } = runMembers(store, runner, [member]);
@@ -1074,7 +1086,7 @@ export function birth(root: string, call: unknown, user: DocPerson): CallOutcome
  */
 export function isBlankDoc(store: DocStore): boolean {
   const ids = store.tabIds();
-  if (ids.length !== 1 || Object.keys(store.manifest.enums).length > 0) return false;
+  if (ids.length !== 1 || Object.keys(store.manifest.enums).length > 0 || Object.keys(store.manifest.visuals ?? {}).length > 0) return false;
   const doc = store.doc(ids[0]!);
   const [only] = doc.blocks;
   return doc.blocks.length === 1 && only!.type === 'paragraph' && !only!.inline?.length && !only!.children?.length && Object.keys(doc.suggestions ?? {}).length === 0;
@@ -1105,7 +1117,8 @@ function fillBirth(store: DocStore, { name, markdown, chips, members }: BirthReq
   runner.lids.set('p', store.id);
   runner.lids.set('f', tabId);
   runner.lids.set('n', store.tab(tabId).node);
-  const early = (member: unknown) => isRecord(member) && member.verb === 'create' && (member.object === 'enum' || member.object === 'file');
+  const early = (member: unknown) => isRecord(member) && member.verb === 'create' &&
+    (member.object === 'enum' || member.object === 'file' || (member.object === 'node' && member.engine === 'widget'));
   const first = members.flatMap((member, index) => (early(member) ? [index] : []));
   const later = members.flatMap((member, index) => (early(member) ? [] : [index]));
   try {
@@ -1197,4 +1210,48 @@ export function exportMarkdown(store: DocStore, user: DocPerson, tabKey?: string
   );
   if (tabs.length === 1) return `${body[0]}\n`;
   return `${tabs.map((tab, index) => `<!-- tab: ${store.tab(tab.id).name} -->\n\n${body[index]}`).join('\n\n')}\n`;
+}
+
+// -- the outline --
+
+/**
+ * The outline: the top blocks and the open suggestions. It leaves out blocks a suggestion adds (the view shows them),
+ * but not a paragraph break's: its words were in the doc. Words a suggestion adds, strikes or restyles are marked.
+ */
+function outlineXml(doc: DocState, me: string): string {
+  const shown = doc.blocks.filter(block => isBreak(block) || block.suggest?.op !== 'ins');
+  return `<doc rev='${doc.rev}'>\n${shown.map(outlineLine).join('\n')}${suggestionsXml(doc, proposalIds(doc.blocks), me)}\n</doc>`;
+}
+
+/**
+ * A text block's words for the outline, cut at OUTLINE_TEXT characters: chips as tags, and words of a suggestion other
+ * than the block's own in its element (`<ins s>`, `<del s>`, `<fmt s change>`), one element for neighbours of one.
+ */
+function outlineText(block: Block): string {
+  const words = block.inline ?? [];
+  const runs: Array<{ suggest: Proposal | undefined; text: string }> = [];
+  for (const item of words.slice(0, OUTLINE_TEXT)) {
+    const suggest = sameProposal(item.suggest, block.suggest) ? undefined : item.suggest;
+    const text = isAtom(item) ? atomTag(item) : escapeText(item.ch);
+    const last = runs.at(-1);
+    if (last && sameProposal(last.suggest, suggest)) last.text += text;
+    else runs.push({ suggest, text });
+  }
+  const shown = runs.map(({ suggest, text }) => {
+    if (!suggest) return text;
+    const [open, close] = proposalTags(suggest);
+    return `${open}${text}${close}`;
+  });
+  return shown.join('') + (words.length > OUTLINE_TEXT ? '…' : '');
+}
+
+/**
+ * An outline line for a block, where a setting someone proposed on it reads as the agent reads it in full:
+ * `suggest='attr'` with the new values in `proposed`.
+ */
+function outlineLine(block: Block): string {
+  const setting = block.suggest && readSettingChanges(block.suggest.op);
+  if (!setting) return outlineBlock(block);
+  const shown: Block = { ...block, suggest: { id: block.suggest!.id, op: 'attr' as Proposal['op'] }, attrs: { ...(block.attrs ?? {}), proposed: JSON.stringify(setting) } };
+  return outlineBlock(shown);
 }

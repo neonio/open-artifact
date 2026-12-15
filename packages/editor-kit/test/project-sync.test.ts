@@ -424,6 +424,40 @@ describe('createProjectSync', () => {
     assert.equal(host.reads.length, reads);
   });
 
+  it('keeps the last good file after a failed pushed read and accepts an explicit deletion', async () => {
+    const host = fakeHost({ 'project/a.txt': 'working copy' });
+    const editor = toyEditor(host);
+    host.unreadable('project/a.txt');
+    host.theirs('project/a.txt', 'not readable');
+    await settle();
+    assert.equal(editor.docs.get('project/a.txt')?.text, 'working copy');
+    await editor.sync.applyRemote({ 'project/a.txt': null });
+    assert.deepEqual(editor.docs.get('project/a.txt'), { text: '', saved: '', hash: null });
+  });
+
+  it('ignores an older response even when it arrives after a multi-file update', async () => {
+    const host = fakeHost({ 'project/a.txt': 'A', 'project/b.txt': 'B' });
+    const editor = toyEditor(host);
+    const read = host.artifact.readText;
+    let release = () => {};
+    const delayed = new Promise<void>(resolve => { release = resolve; });
+    host.artifact.readText = async path => {
+      const value = read(path);
+      if (path === 'project/a.txt') await delayed;
+      return value;
+    };
+    const older = editor.sync.applyRemote({
+      'project/a.txt': host.theirs('project/a.txt', 'old A', false),
+      'project/b.txt': host.theirs('project/b.txt', 'old B', false),
+    });
+    const hash = host.theirs('project/b.txt', 'new B', false);
+    await editor.sync.applyRemote({ 'project/a.txt': null, 'project/b.txt': hash });
+    release();
+    await older;
+    assert.deepEqual(editor.docs.get('project/a.txt'), { text: '', saved: '', hash: null });
+    assert.deepEqual(editor.docs.get('project/b.txt'), { text: 'new B', saved: 'new B', hash });
+  });
+
   it('defers a remote change to a file held by a text edit until the edit ends', async () => {
     const host = fakeHost({ 'project/a.txt': 'a', 'project/b.txt': 'b' });
     const editor = toyEditor(host);
@@ -482,6 +516,23 @@ describe('catching up after the change stream was down', () => {
 
   // 2026-11-27: a catch-up while a save had written but not returned took the save for someone else's change and
   // merged the unsaved edit on top of it again, so the next save wrote it twice.
+  it('keeps a new edit pushed after our write but before its acknowledgement', async () => {
+    const host = fakeHost({ 'project/a.txt': 'a' });
+    const editor = toyEditor(host);
+    const release = host.holdReply();
+    editor.edit('project/a.txt', '+1');
+    editor.timers.advance(700);
+    await settle();
+    const hash = host.theirs('project/a.txt', 'a+1+elsewhere');
+    await settle();
+    release();
+    await settle();
+    editor.timers.advance(700);
+    await settle();
+    assert.deepEqual(editor.docs.get('project/a.txt'), { text: 'a+1+elsewhere', saved: 'a+1+elsewhere', hash });
+    assert.equal(host.published.length, 1);
+  });
+
   it('waits out a save that has written but not returned, instead of taking it for theirs', async () => {
     const host = fakeHost({ 'project/a.txt': 'a' });
     const editor = toyEditor(host);

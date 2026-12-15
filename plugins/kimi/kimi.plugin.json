@@ -1,6 +1,6 @@
 {
   "name": "open-artifacts",
-  "version": "0.26.3",
+  "version": "0.28.5",
   "description": "Make slide decks, design canvases, whiteboards, spreadsheets, data dashboards, docs, animated films, design systems and free HTML pages as local files that open in one page where you view, edit and comment. /open-artifacts <type> <what to make>. Comments you send from the page come back to Kimi.",
   "keywords": ["artifacts", "slides", "design", "whiteboard", "page", "sheets", "spreadsheet", "data", "dashboard", "docs", "document", "motion", "animation", "video", "mcp"],
   "author": { "name": "Open Artifacts" },

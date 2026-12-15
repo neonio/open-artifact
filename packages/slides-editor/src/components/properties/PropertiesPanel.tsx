@@ -13,18 +13,23 @@
  * left edge; the width and the tab are remembered per browser.
  */
 
+import { uiText } from '../../i18n/locale.ts';
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { isTextual, setTransition, TRANSITIONS, type SlideNode, type Transition } from '@openartifactsai/slides-core';
 import { Note, Row, Section, Segmented, SelectInput } from './kit.tsx';
 import { ThemePanel } from '../ThemePanel.tsx';
 import { useSelectedNodes } from '../../state/selection.ts';
-import { changeCurrent } from '../../services/commands.ts';
+import { useDeck } from '../../state/deck.ts';
+import { X } from 'lucide-react';
+import { ChromeButton } from '@openartifactsai/editor-kit/react';
+import { useView } from '../../state/view.ts';
+import { LinkSection } from './LinkSection.tsx';
 import { AdvancedSection } from './AdvancedSection.tsx';
 import { ConnectorSection, EmbedSection, IconSection, ImageSection, LineSection, TableSection } from './ContentSections.tsx';
 import { LayoutSection, SizeSection } from './LayoutSections.tsx';
 import { AppearanceSection, EffectsSection } from './StyleSections.tsx';
 import { TextSection } from './TextSection.tsx';
-import type { Target } from './shared.tsx';
+import { changeTarget, type Target } from './shared.tsx';
 import { landAfterRowPress } from '../../lib/focus-landing.ts';
 import { holdHandle, isHandlePress, moveHandle, PANEL_PRESS_DELAY, pressedWidth, type HandlePointer } from '../../lib/panel-width.ts';
 import { dragCover, type DragCover } from '@openartifactsai/ui/drag-cover';
@@ -151,12 +156,12 @@ function usePanelWidth(): { width: number; handle: ReactNode } {
     <div
       role="separator"
       aria-orientation="vertical"
-      aria-label="Resize the properties panel"
+      aria-label={uiText('Resize the properties panel')}
       aria-valuenow={width}
       aria-valuemin={MIN_WIDTH}
       aria-valuemax={maxWidth()}
       tabIndex={0}
-      title="Drag to resize. Click to step through sizes, double-click to reset."
+      title={uiText('Drag to resize. Click to step through sizes, double-click to reset.')}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -179,12 +184,12 @@ function usePanelWidth(): { width: number; handle: ReactNode } {
 /* Panel                                                                       */
 /* -------------------------------------------------------------------------- */
 
-const TRANSITION_LABELS: Record<Transition | 'none', string> = { none: 'None', fade: 'Fade', push: 'Push', magic: 'Magic move' };
+const TRANSITION_LABELS: Record<Transition | 'none', string> = { none: uiText('None'), fade: uiText('Fade'), push: uiText('Push'), magic: uiText('Magic move') };
 
-const TRANSITION_TIP = 'How this slide leaves for the next one in Present';
+const TRANSITION_TIP = uiText('How this slide leaves for the next one in Present');
 
 const MAGIC_MOVE_NOTE =
-  'Magic move animates elements this slide shares with the next one into their new place. Duplicate the slide, then move or resize — duplicates keep the element identity that pairs them up.';
+  uiText('Magic move animates elements this slide shares with the next one into their new place. Duplicate the slide, then move or resize \u2014 duplicates keep the element identity that pairs them up.');
 
 /* -------------------------------------------------------------------------- */
 /* Tab                                                                         */
@@ -220,12 +225,22 @@ function usePanelTab(): [PanelTab, (tab: PanelTab) => void] {
 export function PropertiesPanel(): ReactNode {
   const { slide, slideId, readOnly, paths, nodes } = useSelectedNodes();
   const { width, handle } = usePanelWidth();
+  const compact = useView((s) => s.compact);
   const [tab, setTab] = usePanelTab();
-  const target: Target | null = useMemo(() => (slide ? { slide, paths: nodes.length ? paths : [[]], nodes } : null), [slide, paths, nodes]);
+  // Several slides selected: the slide sections change all of them.
+  const slideSelection = useView((s) => s.slideSelection);
+  const entries = useDeck((s) => s.slides);
+  const deckReadOnly = useDeck((s) => s.readOnly);
+  const multi = nodes.length === 0 && slideId !== null && slideSelection.length > 1 && slideSelection.includes(slideId);
+  const target: Target | null = useMemo(() => {
+    if (!slide) return null;
+    const base = { slide, paths: nodes.length ? paths : [[]], nodes };
+    return multi ? { ...base, slides: slideSelection.flatMap((id) => (entries[id] ? [{ id, slide: entries[id].slide }] : [])) } : base;
+  }, [slide, paths, nodes, multi, slideSelection, entries]);
 
   let body: ReactNode = null;
-  if (readOnly) {
-    body = <Note className="py-4">This presentation is read-only here, so its properties can’t be edited.</Note>;
+  if (multi ? deckReadOnly : readOnly) {
+    body = <Note className="py-4">{uiText('This presentation is read-only here, so its properties can\u2019t be edited.')}</Note>;
   } else if (slide && target && slideId) {
     body =
       nodes.length === 0 ? (
@@ -241,45 +256,57 @@ export function PropertiesPanel(): ReactNode {
   return (
     <aside
       data-open-artifacts-properties
-      aria-label="Properties"
-      style={{ width }}
+      aria-label={uiText('Properties')}
+      style={{ width: compact ? undefined : width }}
       className="relative flex h-full shrink-0 flex-col border-l border-chrome-sep bg-chrome text-chrome-fg"
       onClickCapture={(event) => landAfterRowPress(event.nativeEvent, event.currentTarget)}
     >
-      {handle}
-      <div className="shrink-0 border-b border-chrome-sep px-3 py-2">
+      {compact ? null : handle}
+      <div className="flex shrink-0 items-center gap-2 border-b border-chrome-sep px-3 py-2">
+        <div className="min-w-0 flex-1">
         <Segmented<PanelTab>
-          aria-label="Panel"
+          aria-label={uiText('Panel')}
           value={tab}
           options={[
-            { value: 'properties', label: 'Properties' },
-            { value: 'theme', label: 'Theme' },
+            { value: 'properties', label: uiText('Properties') },
+            { value: 'theme', label: uiText('Theme') },
           ]}
           onChange={setTab}
         />
+        </div>
+        {compact ? (
+          <ChromeButton square aria-label={uiText('Close properties')} onClick={() => {
+            useView.getState().toggle('showProperties', false);
+            document.querySelector<HTMLElement>('[data-open-artifacts-end-row] [data-properties-toggle]')?.focus({ preventScroll: true });
+          }}>
+            <X className="size-4" />
+          </ChromeButton>
+        ) : null}
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain pb-1">{tab === 'theme' ? <ThemePanel /> : body}</div>
     </aside>
   );
 }
 
-/** Sections shown for the slide itself: its transition and its background. */
+/** Sections shown for the slide itself (or every selected slide): transition and background. */
 function SlideSections({ target }: { target: Target }): ReactNode {
   const { slide } = target;
+  const transitions = new Set((target.slides ?? [{ slide }]).map((s) => s.slide.transition ?? 'none'));
   return (
     <>
-      <Section title="Slide">
-        <Row label="Transition" tip={TRANSITION_TIP}>
+      <Section title={uiText('Slide')}>
+        <Row label={uiText('Transition')} tip={TRANSITION_TIP}>
           <SelectInput<Transition | 'none'>
-            aria-label="Transition"
+            aria-label={uiText('Transition')}
             title={TRANSITION_TIP}
-            value={slide.transition ?? 'none'}
+            value={transitions.size === 1 ? [...transitions][0]! : null}
+            placeholder={uiText('Mixed')}
             options={(['none', ...TRANSITIONS] as const).map((t) => ({ value: t, label: TRANSITION_LABELS[t] }))}
-            onChange={(value) => changeCurrent('Transition', (s) => setTransition(s, value === 'none' ? undefined : value))}
+            onChange={(value) => changeTarget(target, uiText('Transition'), (s) => setTransition(s, value === 'none' ? undefined : value))}
           />
         </Row>
       </Section>
-      <AppearanceSection target={target} fillLabel="Background" opacity={false} radius={false} border={false} />
+      <AppearanceSection target={target} fillLabel={uiText('Background')} opacity={false} radius={false} border={false} />
       <Note className="pt-3">{MAGIC_MOVE_NOTE}</Note>
     </>
   );
@@ -306,6 +333,7 @@ function ElementSections({ target, nodes }: { target: Target; nodes: SlideNode[]
     );
   return (
     <>
+      <LinkSection target={target} />
       <SizeSection target={target} />
       <LayoutSection target={target} />
       <ImageSection target={target} />

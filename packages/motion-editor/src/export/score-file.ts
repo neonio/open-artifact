@@ -1,6 +1,6 @@
 /** The film's score as the code export's score.mid: kept from the last sound the engine loaded. */
 
-import type { ScoreData } from '@openartifactsai/motion-core';
+import { heardScore, type ScoreData } from '@openartifactsai/motion-core';
 import { toMidi } from '@openartifactsai/motion-audio';
 import { filmEngine } from '../engine/engine-context.ts';
 import { videoFlags } from '../host/flags.ts';
@@ -19,8 +19,9 @@ export function watchScore(): () => void {
   };
 }
 
-/** The score as a MIDI file; null when the film has none or the feature is off. */
+/** The score as a MIDI file, without what the mix silences; null when the film has none or the feature is off. */
 export function scoreMidi(title: string): Uint8Array | null {
-  if (!videoFlags().midiExport || latestScore === null || latestScore.events.length === 0) return null;
-  return toMidi(latestScore, { title });
+  if (!videoFlags().midiExport || latestScore === null) return null;
+  const heard = heardScore(latestScore);
+  return heard.events.length === 0 ? null : toMidi(heard, { title });
 }

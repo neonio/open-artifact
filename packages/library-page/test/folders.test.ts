@@ -177,6 +177,7 @@ function fakeStore(options: { folders?: Partial<FolderApi> | null; artifacts?: P
   let folderRecords = options.list ?? [];
   const calls: unknown[][] = [];
   const created: unknown[][] = [];
+  const opened: unknown[][] = [];
   const folderApi: FolderApi = {
     list: async () => ({ folders: folderRecords, limits: FOLDER_LIMITS }),
     create: async (name, parentId) => {
@@ -193,7 +194,7 @@ function fakeStore(options: { folders?: Partial<FolderApi> | null; artifacts?: P
   };
   const api: PageApi = {
     list: async () => ({ artifacts, types: [{ id: 'docs', title: 'Docs', description: '' }] }),
-    open: async () => ({ url: '', sessionId: '', title: '' }),
+    open: async (id) => ({ url: `/a/${id}`, sessionId: '', title: '' }),
     preview: async () => null,
     update: async (id) => artifacts.find((a) => a.id === id)!,
     remove: async () => ({ trash: '', path: '' }),
@@ -208,7 +209,10 @@ function fakeStore(options: { folders?: Partial<FolderApi> | null; artifacts?: P
     create: (...args) => void created.push(args),
     away: () => false,
     pendingWindow: () => null,
-    show: async () => ({ sessionGone: false }),
+    show: async (answer, _, from) => {
+      opened.push([answer.url, from]);
+      return { sessionGone: false };
+    },
     copy: async () => {},
     visible: () => true,
     folderLink: (id) => `http://127.0.0.1:1/#folder/${id}`,
@@ -218,12 +222,33 @@ function fakeStore(options: { folders?: Partial<FolderApi> | null; artifacts?: P
     store,
     calls,
     created,
+    opened,
     setArtifacts: (next: PageArtifact[]) => (artifacts = next),
     setFolders: (next: PageFolder[]) => (folderRecords = next),
   };
 }
 
 describe('the store and folders', () => {
+  it('Share keeps the folder where the card was found, including nested results, and works with relative URLs', async () => {
+    const top = fold('fld_a000000000', 'A');
+    const sub = fold('fld_b000000000', 'B', top.id);
+    const item = art('art_1', { folderId: sub.id });
+    const { store, opened } = fakeStore({ list: [top, sub], artifacts: [item] });
+    await store.getState().reload();
+    await store.getState().share(item);
+    store.getState().openFolder(top.id);
+    await store.getState().share(item);
+    store.getState().openFolder(sub.id);
+    await store.getState().open(item);
+    await store.getState().open({ ...item, folderId: top.id });
+    assert.deepEqual(opened, [
+      ['/a/art_1?panel=share', undefined],
+      ['/a/art_1?panel=share', top.id],
+      ['/a/art_1', sub.id],
+      ['/a/art_1', undefined],
+    ]);
+  });
+
   it('without the host’s folders: nothing of folders, and a new artifact goes where it always did', async () => {
     const { store, created } = fakeStore({ folders: null, artifacts: [art('a', { folderId: 'fld_x123456789' })] });
     await store.getState().reload();

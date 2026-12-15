@@ -107,7 +107,8 @@ export function captionCues(lines: readonly CaptionLine[]): CaptionCue[] {
 }
 
 export interface CaptionLayer {
-  draw(t: PlaySeconds, stage: HTMLElement): void;
+  readonly cues: CaptionCue[];
+  draw(t: PlaySeconds, stage: HTMLElement, visible?: boolean): void;
 }
 
 /** `shortSide`, the stage's shorter side, sizes the type. What draw shows depends only on t. */
@@ -128,12 +129,13 @@ export function captionLayer(lines: readonly CaptionLine[], style: string | unde
     (style ? ';' + style : '');
   box.appendChild(words);
   return {
-    draw(t, stage) {
+    cues,
+    draw(t, stage, visible = true) {
       let cue: CaptionCue | null = null;
       for (const each of cues) if (t >= each.from && t < each.to) cue = each;
       // Last in the stage, so it stays above what the cut adds.
       if (stage.lastChild !== box) stage.appendChild(box);
-      box.style.visibility = cue ? 'visible' : 'hidden';
+      box.style.visibility = visible && cue ? 'visible' : 'hidden';
       if (cue && words.textContent !== cue.text) words.textContent = cue.text;
       if (cue && (words.getAttribute('lang') ?? '') !== (cue.lang ?? '')) {
         if (cue.lang === undefined) words.removeAttribute('lang');

@@ -9,6 +9,7 @@
  * store has it.
  */
 
+import { uiFormat, uiLocale, uiText } from '../i18n/locale.ts';
 import {
   DASH_SETTINGS_PATH,
   composeDashboardDocuments,
@@ -39,9 +40,10 @@ import { createDataLiveCodec, dataCollections, ownCollection, type DataDocuments
 import { applyStorePatch } from './patch.ts';
 
 /** Why a viewer without edit rights cannot write. */
-export const READ_ONLY_REASON = 'Read-only. You can view live changes.';
+export const READ_ONLY_REASON = uiText('Read-only. You can view live changes.');
 /** Shown when the page could not reach its store at all. */
-export const LIVE_SYNC_UNAVAILABLE = 'Live sync is unavailable here. Reload to retry.';
+export const LIVE_SYNC_UNAVAILABLE = uiText('Live sync is unavailable here. Reload to retry.');
+export const WRITE_RETRY_NOTICE = uiText('Not saved yet: the server could not be reached. Keep this page open while it tries again.');
 
 /** Options of {@link DataLiveDocument.writeFile}. */
 export interface WriteFileOptions {
@@ -98,17 +100,42 @@ function quiet(promise: Promise<void>): Promise<void> {
   return promise;
 }
 
+const syncMessages = {
+  loading: uiText(LIVE_MESSAGES.loading),
+  loadingSlow: uiText(LIVE_MESSAGES.loadingSlow),
+  loadFailed: uiText(LIVE_MESSAGES.loadFailed),
+  cached: uiText(LIVE_MESSAGES.cached),
+  cachedEdits: uiText(LIVE_MESSAGES.cachedEdits),
+  cachedReadOnly: uiText(LIVE_MESSAGES.cachedReadOnly),
+  readOnly: uiText(LIVE_MESSAGES.readOnly),
+  accessEnded: uiText(LIVE_MESSAGES.accessEnded),
+  parkedSuffix: uiText(LIVE_MESSAGES.parkedSuffix),
+  refusedHint: uiText(LIVE_MESSAGES.refusedHint),
+  retryHint: uiText(LIVE_MESSAGES.retryHint),
+  unreachableNow: uiText(LIVE_MESSAGES.unreachableNow),
+  unreachableLater: uiText(LIVE_MESSAGES.unreachableLater),
+  busy: uiText(LIVE_MESSAGES.busy),
+  saving: uiText(LIVE_MESSAGES.saving),
+  syncedHint: uiText(LIVE_MESSAGES.syncedHint),
+  itemGone: uiText(LIVE_MESSAGES.itemGone),
+  synced: uiText(LIVE_MESSAGES.synced),
+  cannotStore: (why: string) => uiFormat`This change can\u2019t be stored (${why}).`,
+  waiting: (count: number) => count === 1 ? uiText('1 change waiting to sync.') : uiFormat`${count} changes waiting to sync.`,
+  syncedAt: (time: string) => uiFormat`All changes synced \u00b7 ${time}.`,
+};
+
 export function createDataLiveDocument(options: DataLiveDocumentOptions): DataLiveDocument {
   const { viewerId } = options;
   const collections = new Set(dataCollections(viewerId));
   const store = createLiveStore<DataDocuments>({
     transport: options.transport,
+    messages: syncMessages,
     codec: createDataLiveCodec(viewerId),
     initial: new Map(),
     ...(options.cache !== undefined ? { cache: options.cache } : {}),
     ...(options.readOnly !== undefined ? { readOnly: options.readOnly } : {}),
     ...(options.timers !== undefined ? { timers: options.timers } : {}),
-    ...(options.formatTime !== undefined ? { formatTime: options.formatTime } : {}),
+    formatTime: options.formatTime ?? ((at) => new Date(at).toLocaleTimeString(uiLocale(globalThis.navigator?.language), { hour: 'numeric', minute: '2-digit' })),
   });
   const now = (): number => (options.timers ?? { now: Date.now }).now();
   const stamp = (): DocumentEditStamp => ({ by: viewerId, byAt: now() });
@@ -242,6 +269,8 @@ function saveState(snapshot: LiveSnapshot<DataDocuments>): DocumentView['save'] 
  */
 export function createDocumentViewer(viewerId: string, roleCanEdit: boolean): (snapshot: LiveSnapshot<DataDocuments>) => DocumentView {
   let lastValue: DataDocuments | undefined;
+  let previousError: LiveSnapshot<DataDocuments>['lastError'];
+  let repeated = false;
   let shared: ReadonlyMap<string, UnknownRecord> = new Map();
   let own: ReadonlyMap<string, UnknownRecord> = new Map();
   let title = '';
@@ -262,6 +291,15 @@ export function createDocumentViewer(viewerId: string, roleCanEdit: boolean): (s
     const status = documentStatus(snapshot);
     const save = saveState(snapshot);
     const failing = snapshot.status === 'error' || snapshot.status === 'offline';
+    // A retry in flight can emit multiple snapshots for the same failure.
+    const offline = snapshot.status === 'offline' && snapshot.pending > 0 && snapshot.lastError?.code === 'unavailable';
+    if (!offline) {
+      previousError = undefined;
+      repeated = false;
+    } else if (snapshot.lastError !== previousError) {
+      repeated = previousError !== undefined;
+      previousError = snapshot.lastError;
+    }
     return {
       status,
       documents: shared,
@@ -269,11 +307,11 @@ export function createDocumentViewer(viewerId: string, roleCanEdit: boolean): (s
       title,
       content,
       canWrite: roleCanEdit && !snapshot.readOnly && status !== 'unavailable',
-      readOnlyReason: !roleCanEdit ? READ_ONLY_REASON : stopped ? LIVE_MESSAGES.accessEnded : null,
+      readOnlyReason: !roleCanEdit ? READ_ONLY_REASON : stopped ? syncMessages.accessEnded : null,
       save,
       saveError: failing && snapshot.loadState !== 'failed' ? snapshot.message : null,
       saveMessage: snapshot.message,
-      saveHint: snapshot.hint ?? null,
+      saveHint: repeated ? WRITE_RETRY_NOTICE : snapshot.hint ?? null,
       retryable: snapshot.retryable,
       pending: snapshot.pending,
       refusal: snapshot.refusal ?? null,

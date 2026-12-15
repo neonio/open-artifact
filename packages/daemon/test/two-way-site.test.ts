@@ -401,7 +401,7 @@ test('a library folder shared to the live site: its artifacts published first, t
   // Unset: the first the site offers (live).
   assert.equal((await call<FolderShareFacts>(R.foldersShareFacts, undefined, { id: top.id, site: 'official' })).sync, 'live');
   assert.equal((await call(R.foldersShare, { id: top.id, site: 'official' }, undefined, AGENT)).code, 'not_granted');
-  let view = await call<FolderShareStatus>(R.foldersShare, { id: top.id, site: 'official', sync: 'live', access: 'link', role: 'viewer' });
+  let view = await call<FolderShareStatus>(R.foldersShare, { id: top.id, site: 'official', sync: 'live', role: 'viewer' });
   assert.equal(view.code, undefined, JSON.stringify(view));
   assert.ok(host.artifacts.has(fresh_), 'published first');
   const share = view.folder.shares!.official!;
@@ -414,6 +414,17 @@ test('a library folder shared to the live site: its artifacts published first, t
   assert.deepEqual(new Set(there.items.map((i) => `${i.artifact}:${i.folder}`)), new Set([`${live}:null`, `${fresh_}:${sub.id}`]));
   assert.equal(host.sharing.get(share.id)?.access, 'link');
   assert.equal(view.live?.official?.manage, 'here');
+  // Disabling a site leaves the folder address to manage, but never reads invitations, even on refresh.
+  await call(SITES_ROUTES.settings, { site: 'official', enabled: false });
+  try {
+    const before = host.folderShareReads;
+    const off = await call<FolderShareStatus>(R.foldersShareStatus, undefined, { id: top.id, fresh: '1' });
+    assert.equal(off.folder.shares?.official?.url, share.url);
+    assert.equal(off.live?.official, undefined);
+    assert.equal(host.folderShareReads, before);
+  } finally {
+    await call(SITES_ROUTES.settings, { site: 'official', enabled: true });
+  }
   // Sent again: the same folder there.
   view = await call<FolderShareStatus>(R.foldersShare, { id: top.id, site: 'official', update: true });
   assert.equal(view.code, undefined, JSON.stringify(view));

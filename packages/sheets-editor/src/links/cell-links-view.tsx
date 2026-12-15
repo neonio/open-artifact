@@ -43,16 +43,9 @@ interface LinkPress {
   isOnlyToShowCard: boolean;
   at: PagePoint;
 }
-export let lastOpenedLink: { url: string; atMs: number };
 export function openLinkInNewTab(url: string): void {
   let safeUrl = safeLinkUrl(url);
   if (safeUrl === null) return;
-  let nowMs = performance.now();
-  if (safeUrl === lastOpenedLink.url && nowMs - lastOpenedLink.atMs < REPEAT_LINK_OPEN_MS) return;
-  lastOpenedLink = {
-    url: safeUrl,
-    atMs: nowMs,
-  };
   let anchor = document.createElement('a');
   anchor.href = safeUrl;
   anchor.target = '_blank';
@@ -264,11 +257,6 @@ export const isOpenLinkClick = (
   { metaKey, ctrlKey, shiftKey, altKey }: HeldModifierKeys,
   isApplePlatform: boolean,
 ): boolean => (metaKey || (ctrlKey && !isApplePlatform)) && !shiftKey && !altKey;
-export const REPEAT_LINK_OPEN_MS = 500;
-lastOpenedLink = {
-  url: '',
-  atMs: Number.NEGATIVE_INFINITY,
-};
 export const linkPlaceOfUrl = (linkExplained: PageView['linkExplained'], url: string): LinkPlace | null => {
   if (linkExplained?.urls.includes(url) !== true) return null;
   return linkExplained.isInWords

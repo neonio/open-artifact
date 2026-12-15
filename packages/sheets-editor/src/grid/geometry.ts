@@ -1,7 +1,7 @@
 import type { LineSpan } from '../model/line-ids.ts';
 import type { LineSizes } from '../model/line-sizes.ts';
 import type { CellArea, CellPosition } from '../selection/model.ts';
-import type { BoxAtFoot, PageState } from '../state/initial-state.ts';
+import type { PageState } from '../state/initial-state.ts';
 import type { GridLayout, LineResize, ReachOfWhatFloats } from './layout.ts';
 import {
   isLineShown,
@@ -34,8 +34,10 @@ export interface GridAxis {
 export type RowLines = Pick<GridLayout, 'rowEdges' | 'rowCount' | 'frozenRowCount'>;
 /** The columns of a layout, enough to make an axis of them. */
 export type ColumnLines = Pick<GridLayout, 'columnEdges' | 'columnCount' | 'frozenColumnCount'>;
-/** The room the grid has on the page, and how much of it floats over the cells at the foot. */
-export type GridRoom = Pick<PageState, 'gridWidth' | 'gridHeight' | 'heightUnderWhatFloats'>;
+/** The width a side card covers at the right of the grid, and where down the grid it ends (`Infinity` with none). */
+export type SideCardRoom = Pick<PageState, 'widthUnderSideCard' | 'footOfSideCard'>;
+/** The room the grid has on the page, how much of it floats over the cells at the foot, and where a side card ends (none when left out). */
+export type GridRoom = Pick<PageState, 'gridWidth' | 'gridHeight' | 'heightUnderWhatFloats'> & Partial<Pick<PageState, 'footOfSideCard'>>;
 /** Which lines a pointer started among, when some are frozen. */
 export type FrozenPart = 'someFrozenLine' | 'onlyLinesThatScroll';
 /** Which lines are being dragged or dropped among. */
@@ -168,7 +170,8 @@ export function pointPastColumnEnd<P extends GridPoint>(
   let [offset, axis] = [point.x - ROW_HEADER_WIDTH, columnAxisOf(layout)];
   let index = axis.edges.indexAt(contentOffsetAt(offset, scrollLeft, axis));
   let pastEnd = (offset < 0 ? 0 : lineEndOnScreen(index, scrollLeft, axis)) + 1;
-  return pastEnd < cellsAreaWidth(view)
+  let widthAtPointer = cellsAreaWidth(gridAtRowBelowSideCard(view, point.y - COLUMN_HEADER_HEIGHT));
+  return pastEnd < widthAtPointer
     ? {
         ...point,
         x: ROW_HEADER_WIDTH + pastEnd,
@@ -261,17 +264,8 @@ export function scrollToShowCell(
   withRoomPastEnd: boolean = false,
   box?: BoxAlongLine,
 ): GridScroll {
-  let scrollLeft = scrollToShowLine(
-    scroll.scrollLeft,
-    cell.columnIndex,
-    cellsAreaWidth(view),
-    columnAxisOf(layout),
-    undefined,
-    withRoomPastEnd ? ROOM_RIGHT_OF_LAST_COLUMN : 0,
-  );
-  return {
-    scrollLeft,
-    scrollTop: scrollToShowLine(
+  let scrollTopFor = (scrollLeft: number): number =>
+    scrollToShowLine(
       scroll.scrollTop,
       cell.rowIndex,
       foundBy === 'key' ? cellsHeightAboveFloats(withRoomBesideFootNotices(view, cell.columnIndex, scrollLeft, layout)) : cellsAreaHeight(view),
@@ -279,7 +273,23 @@ export function scrollToShowCell(
       box,
       withRoomPastEnd ? ROOM_BELOW_LAST_ROW : 0,
       cell.heightCovered,
-    ),
+    );
+  let [rowEdgeOnScreen, pastEdge] = foundBy === 'key' ? [lineStartOnScreen, 0] : [lineEndOnScreen, 1];
+  let rowOnScreen =
+    (view.footOfSideCard ?? 1 / 0) === 1 / 0
+      ? 0
+      : rowEdgeOnScreen(cell.rowIndex, scrollTopFor(scroll.scrollLeft), rowAxisOf(layout)) - pastEdge;
+  let scrollLeft = scrollToShowLine(
+    scroll.scrollLeft,
+    cell.columnIndex,
+    cellsAreaWidth(gridAtRowBelowSideCard(view, rowOnScreen)),
+    columnAxisOf(layout),
+    undefined,
+    withRoomPastEnd ? ROOM_RIGHT_OF_LAST_COLUMN : 0,
+  );
+  return {
+    scrollLeft,
+    scrollTop: scrollTopFor(scrollLeft),
   };
 }
 export function scrollToShowBoxInCell(
@@ -533,10 +543,11 @@ export function autoscrollPointPastEdge<P extends GridPoint>(
       x: point.x - AUTOSCROLL_HORIZONTAL_OVERSHOOT,
     };
   let edgeZone = direction === 'right' ? (hasEdgeZones ? AUTOSCROLL_EDGE_ZONE : RIGHT_EDGE_SLOP) : 0;
-  return point.x >= view.gridWidth - edgeZone
+  let { gridWidth } = gridAtRowBelowSideCard(view, point.y - COLUMN_HEADER_HEIGHT);
+  return point.x >= gridWidth - edgeZone
     ? {
         ...point,
-        x: Math.max(point.x, view.gridWidth) + AUTOSCROLL_HORIZONTAL_OVERSHOOT,
+        x: Math.max(point.x, gridWidth) + AUTOSCROLL_HORIZONTAL_OVERSHOOT,
       }
     : null;
 }
@@ -588,7 +599,6 @@ export function isRangeInSight(range: CellArea, scroll: GridScroll, layout: Grid
   let { across, down } = rangeSpansOnScreen(range, scroll, layout, view);
   return isSpanInSight(across) && isSpanInSight(down);
 }
-export const NO_BOXES_AT_FOOT: BoxAtFoot[] = [];
 export const cellsAreaWidth = ({ gridWidth }: Pick<PageState, 'gridWidth'>): number => Math.max(0, gridWidth - ROW_HEADER_WIDTH);
 export const cellsAreaHeight = ({ gridHeight }: Pick<PageState, 'gridHeight'>): number => Math.max(0, gridHeight - COLUMN_HEADER_HEIGHT);
 export const cellsHeightAboveFloats = (view: Pick<PageState, 'gridHeight' | 'heightUnderWhatFloats'>): number =>
@@ -639,6 +649,18 @@ export const lineStartOnScreen = (index: number, scroll: number, { edges, frozen
   edges.startOf(index) - (index < frozenCount ? 0 : scroll);
 export const lineEndOnScreen = (index: number, scroll: number, axis: Pick<GridAxis, 'edges' | 'frozenCount'>): number =>
   lineStartOnScreen(index, scroll, axis) + axis.edges.sizeOf(index);
+/** The grid with the width under the side card given back to it, as rows below the side card have. */
+export const withSideCardWidthGiven = <View extends Pick<PageState, 'gridWidth'> & Partial<SideCardRoom>>(view: View): View =>
+  (view.widthUnderSideCard ?? 0) === 0
+    ? view
+    : {
+        ...view,
+        gridWidth: view.gridWidth + (view.widthUnderSideCard ?? 0),
+        widthUnderSideCard: 0,
+      };
+/** The grid as a row this far down the cells has it: wider when the row is below the side card. */
+export const gridAtRowBelowSideCard = <View extends Pick<PageState, 'gridWidth'> & Partial<SideCardRoom>>(view: View, rowTop: number): View =>
+  rowTop >= (view.footOfSideCard ?? 1 / 0) ? withSideCardWidthGiven(view) : view;
 export const scrollPositionInLines = (scroll: GridScroll, layout: GridLayout): { rows: LinesUnderFrozen; columns: LinesUnderFrozen } => ({
   rows: scrolledLinesUnderFrozen(scroll.scrollTop, rowAxisOf(layout)),
   columns: scrolledLinesUnderFrozen(scroll.scrollLeft, columnAxisOf(layout)),
@@ -670,6 +692,15 @@ export const maxScrollWithFloats = (layout: GridLayout, view: GridRoom): GridScr
     scrollTop: maxScrollTop(layout, view) + Math.max(0, down - layout.rowEdges.totalSize),
   };
 };
+export const isColumnUnderSideCard = (
+  columnIndex: number,
+  { scrollLeft }: Pick<GridScroll, 'scrollLeft'>,
+  layout: ColumnLines,
+  view: Pick<PageState, 'gridWidth'> & Partial<SideCardRoom>,
+): boolean =>
+  (view.footOfSideCard ?? 1 / 0) < 1 / 0 &&
+  lineEndOnScreen(columnIndex, scrollLeft, columnAxisOf(layout)) > cellsAreaWidth(view) &&
+  lineStartOnScreen(columnIndex, scrollLeft, columnAxisOf(layout)) < cellsAreaWidth(withSideCardWidthGiven(view));
 export const contentPointAt = (point: GridPoint, scroll: GridScroll, layout: GridLayout): GridPoint => ({
   x: contentOffsetAt(point.x - ROW_HEADER_WIDTH, scroll.scrollLeft, columnAxisOf(layout)),
   y: contentOffsetAt(point.y - COLUMN_HEADER_HEIGHT, scroll.scrollTop, rowAxisOf(layout)),
@@ -691,7 +722,7 @@ export const columnFreezeGripSpan = (layout: ColumnLines): StartAndEnd => freeze
 export const clampColumnWidth = (width: number): number => clampBetween(Math.round(width), MIN_COLUMN_WIDTH, MAX_COLUMN_WIDTH);
 export const clampRowHeight = (height: number): number => clampBetween(Math.round(height), MIN_ROW_HEIGHT, MAX_ROW_HEIGHT);
 export const clampPointToCells = ({ x, y }: GridPoint, view: Pick<PageState, 'gridWidth' | 'gridHeight'>): GridPoint => ({
-  x: clampBetween(x, ROW_HEADER_WIDTH, ROW_HEADER_WIDTH + cellsAreaWidth(view) - 1),
+  x: clampBetween(x, ROW_HEADER_WIDTH, ROW_HEADER_WIDTH + cellsAreaWidth(gridAtRowBelowSideCard(view, y - COLUMN_HEADER_HEIGHT)) - 1),
   y: clampBetween(y, COLUMN_HEADER_HEIGHT, COLUMN_HEADER_HEIGHT + cellsAreaHeight(view) - 1),
 });
 export const lineIndexInSight = (index: number, scroll: number, axis: GridAxis): number =>
@@ -723,7 +754,7 @@ export const cellUnderPointer = (
   columnIndex: lineIndexUnderPointer(
     point.x - ROW_HEADER_WIDTH,
     scroll.scrollLeft,
-    cellsAreaWidth(view),
+    cellsAreaWidth(gridAtRowBelowSideCard(view, point.y - COLUMN_HEADER_HEIGHT)),
     columnAxisOf(layout),
     anchor === null ? null : frozenPartOf(anchor.leftColumnIndex, columnAxisOf(layout)),
   ),
@@ -811,10 +842,19 @@ export const rangeSpansOnScreen = (
   scroll: GridScroll,
   layout: GridLayout,
   view: Pick<PageState, 'gridWidth' | 'gridHeight'>,
-): AreaSpansOnScreen => ({
-  across: lineSpanOnScreen(range.leftColumnIndex, range.columnCount, scroll.scrollLeft, cellsAreaWidth(view), columnAxisOf(layout)),
-  down: lineSpanOnScreen(range.topRowIndex, range.rowCount, scroll.scrollTop, cellsAreaHeight(view), rowAxisOf(layout)),
-});
+): AreaSpansOnScreen => {
+  let down = lineSpanOnScreen(range.topRowIndex, range.rowCount, scroll.scrollTop, cellsAreaHeight(view), rowAxisOf(layout));
+  return {
+    across: lineSpanOnScreen(
+      range.leftColumnIndex,
+      range.columnCount,
+      scroll.scrollLeft,
+      cellsAreaWidth(gridAtRowBelowSideCard(view, Math.min(down.end, down.showTo) - 1)),
+      columnAxisOf(layout),
+    ),
+    down,
+  };
+};
 export const isSpanInSight = ({ start, end, showFrom, showTo }: StartAndEnd & ShownStretch): boolean =>
   end > start && end > showFrom && start < showTo;
 export const isSpanFullyInSight = ({

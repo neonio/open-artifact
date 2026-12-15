@@ -29,7 +29,8 @@ or base64 (all errors). Nothing fetches URLs: save the image as a file and uploa
 - Any other format (`bmp`, `tiff`, `heic`, a PDF page): convert it to png or webp first.
 - Cannot upload? Never write the picture into the slide another way. Leave an empty frame where it
   belongs, `<img alt="what goes here" style="width:…;height:…">` with no `src`: it keeps its box and
-  people can fill it on the page. Tell the person which pictures are missing.
+  people can fill it on the page. The editor shows a checkerboard in a frame with neither a picture
+  nor a background. That pattern disappears during the show. Tell the person which pictures are missing.
 
 In short. Pictures: png, jpg, gif, webp, avif or svg (SVG rules: SVG, below); clips: mp4 (H.264) or
 webm; fonts: woff2, woff, ttf or otf; 25 MB each at most. Any other format: convert it first. A
@@ -41,6 +42,8 @@ face instead; say which files.
 When you read a slide, its `src` values are uploads (`/_blob/<id>`) or a design system's files
 (`project/ds/<folder>/…`). Keep every `src` exactly as it is when you edit the slide, and keep
 `data-crop` (a person's crop, `ZOOM X% Y%`) unless the `src` changes.
+Preserve `data-alt` and `data-alt-kept` on the same picture. On replacement, follow `revising.md` so
+a later change to the decorative setting cannot bring back the previous picture's description.
 
 ## Video
 
@@ -51,10 +54,11 @@ a still frame of it (a picture), then write the picture as an `<img>` and name t
 <img src="/_blob/<still>" data-video="/_blob/<clip>" alt="what it shows" style="width:960px;height:540px;object-fit:cover">
 ```
 
-The clip plays, looping, while its slide is presented (with a play button while it is paused, and restart, play
-and sound controls at its bottom-left), and on the page while its frame is selected
-(a click selects it, and pauses or plays it). Everywhere else (thumbnails, the overview, exports) the
-picture shows, so always give it one; without a still the frame is dark. `<video src="/_blob/<clip>"
+With no options set, the clip plays, looping, while its slide is presented (with a play button while it is paused,
+and restart, play and sound controls at its bottom-left) and in a web page someone downloads. In the editor it
+shows its picture (the video's cover image) under a centred play button until it is started; clicking a clip that
+is playing pauses it. Thumbnails, the overview and every other download use that picture alone, which is why a clip
+always needs one: without a still the frame is dark. `<video src="/_blob/<clip>"
 poster="/_blob/<still>" aria-label="what it shows">` is read as the same thing and saved as the
 `<img>`. `data-video` takes only an uploaded `/_blob/<id>` (anything else is dropped; the picture
 stays).
@@ -62,12 +66,16 @@ stays).
 Options on an uploaded clip:
 
 - `data-video-sound="on"`: plays its sound (muted without it).
-- `data-video-loop="off"`: plays once (it loops by default).
-- `data-video-start="click"`: when presenting, the picture stays up until the frame is clicked
-  (default: it starts with the slide).
+- `data-video-loop="off"`: plays once and stops on its last frame (it loops by default).
+- `data-video-start="click"`: when presenting, the picture stays up until the frame is clicked or the
+  presenter steps forward (default: it starts with the slide).
 - `data-video-delay="1.5"`: seconds (0–60) a clip that starts by itself waits.
 
-At most four clips play at once on one slide.
+A clip a person adds in the editor gets sound on (when it has a sound track), loop off and start on a
+click. `data-video-still="clip"` marks a still the editor took from the clip itself: don't put it on a
+picture you chose, and drop it when you change the picture.
+
+A presented slide runs no more than four clips at the same time.
 
 **A hosted video** (YouTube, Vimeo, Loom, Google Drive) is named by its id, never its URL, on an `<img>`
 with a size. Its `src`, an uploaded still, is optional: without one the page shows YouTube's own

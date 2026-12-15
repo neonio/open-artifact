@@ -5,7 +5,9 @@
  *
  * - Local edits arrive through the board store's sink ({@link changeBoard}).
  *   Each becomes one step that records what changed field by field, so
- *   undoing a move never takes back someone else's text edit. Edits with
+ *   undoing a move never takes back someone else's text edit, and an undo
+ *   that would take back text edited elsewhere since leaves that item and
+ *   says so. Edits with
  *   the same gesture key merge into one step, including across pauses.
  *   Repeated keyboard edits and follow-up corrections merge in quick succession.
  * - The engine's snapshots flow back into the board store: the board, the
@@ -23,18 +25,25 @@
  *   the board still shows, and edits wait until it can.
  */
 
-import { toast } from '@openartifactsai/ui';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { errorToast, toast } from '@openartifactsai/ui';
 import type { ChromeCommand } from '@openartifactsai/runtime';
 import {
   AGENT_STEP_LABEL,
   applyBoardDiff,
+  BOARD_OUT_OF_STORAGE,
+  MAX_BOARD_ELEMENTS,
+  boardPages,
   createBoardStepCommitter,
+  TEXT_KEPT_MESSAGES,
   createCommandHistory,
   createFontFitContent,
   createLiveBoardDocument,
   createStepSaysUndo,
   createTableEditor,
   diffBoardContents,
+  pageContent,
+  withPageContent,
   planSectionGrowth,
   sectionStillNeedsGrowth,
   type Board,
@@ -43,6 +52,7 @@ import {
   type ElementId,
   type HistoryStep,
   type LiveBoardDocument,
+  type PageId,
   type LiveSnapshot,
   type LiveCache,
   localStorageCache,
@@ -51,15 +61,20 @@ import {
   type SyncTransport,
 } from '@openartifactsai/whiteboard-core';
 import { onBoardFontsLoaded } from '../lib/fonts.ts';
-import { shellSaved } from './save-state.ts';
+import { createSaveWait, shellSaved } from './save-state.ts';
 import { setBoardSink, setBoardSnapshot, tellRemoteChange, useBoard, type ChangeOptions, type SyncStatus } from '../state/board.ts';
+import { PAGE_MESSAGES, setPageHistory, switchPage } from './pages.ts';
 import { useHistory } from '../state/history.ts';
-import { currentMeasures } from '../state/measures.ts';
+import { goToElement } from './navigation.ts';
+import { layoutTableStickers } from '@openartifactsai/whiteboard-core';
+import { currentMeasures, useMeasures } from '../state/measures.ts';
 import { useSelection } from '../state/selection.ts';
+import { focusedItemId, tellRemoteEdit } from './remote-edits.ts';
 import { isGestureKey } from '../tools/gesture.ts';
 import { askedRecently, useAgent } from './agent.ts';
 import { installUndoHandler, redo, undo } from './commands.ts';
 import { session } from './session.ts';
+import { followArtifactCards } from './linked-artifacts.ts';
 import { onShellCommand, setShellReport, useShellDraws } from './shell.ts';
 import { boardScope } from './storage-scope.ts';
 import { setLayerHistory } from './drawing-layers.ts';
@@ -84,6 +99,13 @@ let live: LiveBoardDocument | null = null;
 /** The live board document, or `null` before sync started. */
 export function liveBoard(): LiveBoardDocument | null {
   return live;
+}
+
+let localChangeRefused = false;
+
+/** Whether the last local change was turned down for going over the board's limit. */
+export function lastLocalChangeRefused(): boolean {
+  return localChangeRefused;
 }
 
 /**
@@ -140,10 +162,35 @@ interface OpenStep {
 
 /** The agent's answer being gathered into one step. */
 interface AgentAnswer {
-  /** The content before the agent's first write. */
+  /** The page the answer is recorded on. */
+  page: PageId;
+  /** That page's content before the agent's first write. */
   before: BoardContent;
   ids: Set<ElementId>;
   timer: ReturnType<typeof setTimeout> | undefined;
+}
+
+const views = new WeakMap<BoardContent, Map<PageId, BoardContent>>();
+
+/** One page of the board's content, the same object while the content is. */
+function viewOf(content: BoardContent, page: PageId): BoardContent {
+  let byPage = views.get(content);
+  if (byPage === undefined) views.set(content, (byPage = new Map()));
+  let view = byPage.get(page);
+  if (view === undefined) byPage.set(page, (view = pageContent(content, page)));
+  return view;
+}
+
+/** True when two contents differ in their pinned style or snap to grid alone (neither is an undo step). */
+function onlyBoardWideChanged(previous: BoardContent, next: BoardContent): boolean {
+  return (
+    next.elements === previous.elements &&
+    next.timer === previous.timer &&
+    next.inks === previous.inks &&
+    next.claimed === previous.claimed &&
+    next.pages === previous.pages &&
+    next.paged === previous.paged
+  );
 }
 
 /**
@@ -154,13 +201,24 @@ interface AgentAnswer {
 export function startSync(options: SyncOptions = {}): () => void {
   const { db, canEdit } = session();
   const announce = options.announce ?? (() => {});
-  const stops: Array<() => void> = [];
+  const stops: Array<() => void> = [followArtifactCards()];
 
   // ---- the agent's answers --------------------------------------------------------------------------------------
 
   // ---- the board as shown (fitted to the loaded fonts) -----------------------------------------------------------
 
   let fitContent = createFontFitContent();
+  let localWrite = false;
+  function writeContent(content: BoardContent): boolean {
+    localWrite = true;
+    try {
+      const accepted = doc.setContent(content);
+      if (accepted) shown();
+      return accepted;
+    } finally {
+      localWrite = false;
+    }
+  }
   let fontsReady = document.fonts?.status === 'loaded';
   let lastRaw: Board | undefined;
   let lastShown: Board | undefined;
@@ -169,7 +227,7 @@ export function startSync(options: SyncOptions = {}): () => void {
     const raw = doc.value();
     if (!fontsReady) return raw;
     if (raw === lastRaw && lastShown !== undefined) return lastShown;
-    const content = fitContent(raw.content);
+    const content = fitContent(raw.content, localWrite);
     lastRaw = raw;
     lastShown = content === raw.content ? raw : { title: raw.title, content };
     return lastShown;
@@ -183,8 +241,11 @@ export function startSync(options: SyncOptions = {}): () => void {
     if (!current || !commit) return;
     answer = null;
     if (current.timer !== undefined) clearTimeout(current.timer);
-    const now = shown().content;
-    if (current.ids.size > 0 && now !== current.before) commit(AGENT_STEP_LABEL, current.before, now, current.ids);
+    const record = commit;
+    onStepPage(current.page, () => {
+      const now = stepDoc.content();
+      if (current.ids.size > 0 && now !== current.before) record(AGENT_STEP_LABEL, current.before, now, current.ids);
+    });
   };
 
   const armAnswerEnd = (): void => {
@@ -201,7 +262,7 @@ export function startSync(options: SyncOptions = {}): () => void {
     if (!canEdit || !askedRecently(AGENT_ANSWER_WINDOW_MS)) return;
     const ids = Object.keys(event.changes).flatMap((path) => elementIdOfPath(path) ?? []);
     if (ids.length === 0) return;
-    answer ??= { before: shown().content, ids: new Set(), timer: undefined };
+    answer ??= { page: useBoard.getState().page, before: viewOf(shown().content, useBoard.getState().page), ids: new Set(), timer: undefined };
     for (const id of ids) answer.ids.add(id);
     armAnswerEnd();
   };
@@ -231,7 +292,7 @@ export function startSync(options: SyncOptions = {}): () => void {
     cache: savedCopyCache(),
     readOnly: !canEdit,
     measures: currentMeasures,
-    initial: useBoard.getState().board,
+    initial: useBoard.getState().whole,
     formatTime: (epochMs) => new Date(epochMs).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
   });
   live = doc;
@@ -239,22 +300,70 @@ export function startSync(options: SyncOptions = {}): () => void {
   // ---- history ----------------------------------------------------------------------------------------------------
 
   const raw = createCommandHistory();
-  const { undo: history } = createStepSaysUndo(raw, announce);
+  const { undo: history, stepSays } = createStepSaysUndo(raw, announce);
   let lastSeeded: HistoryStep | undefined;
   let refused = false;
-  // Steps read and write the board as shown, so an edit's `before` is what the person saw.
-  const stepDoc: StepDocument = { content: () => shown().content, setContent: (content) => doc.setContent(content) };
+  // Steps read and write the board as shown, so an edit's `before` is what the person saw. A step works on the page it was
+  // made on: `stepPage` while it runs, the open page otherwise.
+  let stepPage: PageId | undefined;
+  const currentStepPage = (): PageId => stepPage ?? useBoard.getState().page;
+  const stepDoc: StepDocument = {
+    content: () => viewOf(shown().content, currentStepPage()),
+    setContent(view) {
+      const page = currentStepPage();
+      const whole = shown().content;
+      return writeContent(withPageContent(whole, page, viewOf(whole, page), view));
+    },
+  };
+  /** Runs `action` with the steps' document on `page`. */
+  function onStepPage<T>(page: PageId, action: () => T): T {
+    const outer = stepPage;
+    stepPage = page;
+    try {
+      return action();
+    } finally {
+      stepPage = outer;
+    }
+  }
+  /** Opens the page of a step made on another page instead of applying it; true when it did. */
+  const showStepPage = (page: PageId, direction: 'undo' | 'redo'): boolean => {
+    const { whole, page: open } = useBoard.getState();
+    if (page === open) return false;
+    const listed = boardPages(whole.content).find((each) => each.id === page);
+    if (listed === undefined) return false;
+    switchPage(page);
+    const message = PAGE_MESSAGES.stepIsOn(direction, listed.name);
+    toast.add({ title: message });
+    announce(message);
+    return true;
+  };
+  /** `step`, tied to the page open now. */
+  const onPage = (step: HistoryStep): HistoryStep => {
+    const page = useBoard.getState().page;
+    return {
+      ...(step.label !== undefined ? { label: step.label } : {}),
+      do: () => onStepPage(page, () => step.do()),
+      undo: () => onStepPage(page, () => step.undo()),
+      canDo: () => !showStepPage(page, 'redo') && onStepPage(page, () => step.canDo?.() ?? true),
+      canUndo: () => !showStepPage(page, 'undo') && onStepPage(page, () => step.canUndo?.() ?? true),
+    };
+  };
+  const pagedHistory = { seed: (step: HistoryStep) => history.seed(onPage(step)) };
+  setPageHistory({ seed: (step) => history.seed(step), stepSays });
+  stops.push(() => setPageHistory(null));
   commit = createBoardStepCommitter(
     stepDoc,
     {
       seed(step) {
-        lastSeeded = step;
-        history.seed(step);
+        const tied = onPage(step);
+        lastSeeded = tied;
+        history.seed(tied);
       },
     },
     {
       onRefused(message) {
         refused = true;
+        localChangeRefused = true;
         toast.add({ title: message });
         announce(message);
       },
@@ -262,14 +371,21 @@ export function startSync(options: SyncOptions = {}): () => void {
         plan: (elements, changed) => planSectionGrowth(elements, changed, currentMeasures()),
         stillNeedsGrowth: (elements, section, height, moved) => sectionStillNeedsGrowth(elements, section, height, currentMeasures(), moved),
       },
+      onTextKept(direction) {
+        const message = TEXT_KEPT_MESSAGES[direction];
+        stepSays(message);
+        toast.add({ title: message });
+      },
     },
   );
   const commitStep = commit;
 
   let open: OpenStep | null = null;
+  /** Steps that select items again when they are undone. */
+  const reselectAfterUndo = new WeakMap<HistoryStep, readonly ElementId[]>();
 
   // Table content records steps of its own (board steps leave cells, rows and columns as the document has them).
-  const tables = createTableEditor(stepDoc, history, {
+  const tables = createTableEditor(stepDoc, pagedHistory, {
     onRefused(message) {
       toast.add({ title: message });
       announce(message);
@@ -284,6 +400,7 @@ export function startSync(options: SyncOptions = {}): () => void {
     has: tables.has,
     typeCell: (...args) => (beforeTableEdit(), tables.typeCell(...args)),
     setCell: (...args) => (beforeTableEdit(), tables.setCell(...args)),
+    setCells: (...args) => (beforeTableEdit(), tables.setCells(...args)),
     addRow: (...args) => (beforeTableEdit(), tables.addRow(...args)),
     addCol: (...args) => (beforeTableEdit(), tables.addCol(...args)),
     removeRow: (...args) => (beforeTableEdit(), tables.removeRow(...args)),
@@ -292,13 +409,19 @@ export function startSync(options: SyncOptions = {}): () => void {
     fill: (...args) => (beforeTableEdit(), tables.fill(...args)),
     setFills: (...args) => (beforeTableEdit(), tables.setFills(...args)),
     setHeat: (...args) => (beforeTableEdit(), tables.setHeat(...args)),
+    removeLines: (...args) => (beforeTableEdit(), tables.removeLines(...args)),
+    moveLine: (...args) => (beforeTableEdit(), tables.moveLine(...args)),
+    moveLines: (...args) => (beforeTableEdit(), tables.moveLines(...args)),
+    setHead: (...args) => (beforeTableEdit(), tables.setHead(...args)),
+    setAlign: (...args) => (beforeTableEdit(), tables.setAlign(...args)),
+    setAligns: (...args) => (beforeTableEdit(), tables.setAligns(...args)),
   });
   stops.push(() => {
     flushTableCell();
     setTableEditor(null);
   });
   // Layer edits record steps of their own too (undoing one takes back only that layer).
-  setLayerHistory({ begin: beforeTableEdit, seed: (step) => history.seed(step) });
+  setLayerHistory({ begin: beforeTableEdit, seed: (step) => pagedHistory.seed(step) });
   stops.push(() => setLayerHistory(null));
 
   /**
@@ -321,12 +444,13 @@ export function startSync(options: SyncOptions = {}): () => void {
       (now - open.at <= COALESCE_WINDOW_MS && (sameKey || change.follows === true))
     );
     const run = joins ? open : null;
-    const label = change.follows === true && run ? run.label : (change.label ?? 'Edit');
+    const label = change.follows === true && run ? run.label : (change.label ?? uiText('Edit'));
     const key = change.follows === true && run ? run.key : change.coalesce;
     lastSeeded = undefined;
     refused = false;
+    localChangeRefused = false;
     if (!commitStep(label, before, after)) {
-      if (!refused) doc.setContent(after);
+      if (!refused) writeContent(after);
       return;
     }
     open = null;
@@ -342,6 +466,7 @@ export function startSync(options: SyncOptions = {}): () => void {
       step = commitStep(label, start, stepDoc.content()) ? lastSeeded : undefined;
     }
     if (step !== undefined) open = { key, label, start, end: stepDoc.content(), step, at: now };
+    if (step !== undefined && change.reselectOnUndo !== undefined && change.reselectOnUndo.length > 0) reselectAfterUndo.set(step, change.reselectOnUndo);
   };
 
   const publishHistory = (): void => {
@@ -354,14 +479,27 @@ export function startSync(options: SyncOptions = {}): () => void {
       ],
     });
   };
-  stops.push(history.subscribe(publishHistory));
+  stops.push(
+    history.subscribe(() => {
+      publishHistory();
+      useHistory.setState((state) => ({ changes: state.changes + 1 }));
+    }),
+  );
   stops.push(
     installUndoHandler({
       undo() {
         open = null;
         closeAnswer();
         flushTableCell();
+        const depth = raw.redoDepth();
         history.undo();
+        const undone = raw.redoDepth() === depth + 1 ? raw.waiting().at(-1) : undefined;
+        const back = undone === undefined ? undefined : reselectAfterUndo.get(undone);
+        if (back !== undefined) {
+          const { byId } = useBoard.getState();
+          const present = back.filter((id) => byId.has(id));
+          if (present.length > 0) useSelection.getState().select(present);
+        }
       },
       redo() {
         open = null;
@@ -374,32 +512,94 @@ export function startSync(options: SyncOptions = {}): () => void {
   // ---- board store ⇄ document -------------------------------------------------------------------------------------
 
   let lastNotice = 0;
+  // Out of storage: an error that stays until saving works again. A board holding more items than it shows: said
+  // once, a moment after it loads.
+  let storageToast: string | undefined;
+  let moreTold = false;
+  let moreTimer: ReturnType<typeof setTimeout> | undefined;
+  let moreToast: string | undefined;
+  const tellStorage = (snapshot: LiveSnapshot<Board>): void => {
+    const full = canEdit && snapshot.refusal === BOARD_OUT_OF_STORAGE;
+    if (full && storageToast === undefined) storageToast = errorToast(SYNC_MESSAGES.outOfStorage, 0);
+    else if (!full && storageToast !== undefined) {
+      toast.close(storageToast);
+      storageToast = undefined;
+    }
+    if (moreTold || snapshot.loadState !== 'live' || !doc.holdsMore()) return;
+    moreTold = true;
+    moreTimer = setTimeout(() => {
+      moreToast = toast.add({ title: canEdit ? SYNC_MESSAGES.holdsMore : SYNC_MESSAGES.holdsMoreRead, timeout: 0 });
+    }, HOLDS_MORE_SAY_MS);
+  };
+  stops.push(() => {
+    clearTimeout(moreTimer);
+    for (const id of [storageToast, moreToast]) if (id !== undefined) toast.close(id);
+  });
+  // Edits kept on this page while the store is out of reach: say why, and count down to calling them not saved.
+  const saveWait = createSaveWait();
+  let meetingRevision: string | undefined;
+  let lastMeetingNotice = -Infinity;
+  let takingNotes = false;
+  const noteMeeting = (content: BoardContent): void => {
+    const revision = content.meeting;
+    if (!revision || revision.digest === meetingRevision) return;
+    meetingRevision = revision.digest;
+    const now = Date.now();
+    const recent = !revision.finished && revision.at !== undefined && Math.abs(now - revision.at) < 300000;
+    if (recent && !takingNotes) announce(uiText('The agent is taking notes'));
+    takingNotes = recent;
+    const section = content.elements.find(item => item.id === revision.latest);
+    if (!recent || section?.type !== 'container' || now - lastMeetingNotice < 30000) return;
+    lastMeetingNotice = now;
+    const title = section.text ? uiFormat`The agent now updates a new \u201c${section.text}\u201d section.` : uiText('The agent now updates a new section.');
+    toast.add({ title, actionProps: { children: uiText('Go to section'), onClick: () => { goToElement(section.id); } } });
+  };
+  let overdueTimer: ReturnType<typeof setTimeout> | undefined;
   const publish = (): void => {
     const snapshot = doc.getSnapshot();
+    tellStorage(snapshot);
+    if (snapshot.loadState === 'live') noteMeeting(snapshot.value.content);
+    const now = Date.now();
+    const wait = saveWait(snapshot, navigator.onLine !== false, now);
+    clearTimeout(overdueTimer);
+    overdueTimer = wait.overdueAt === undefined ? undefined : setTimeout(publish, Math.max(0, wait.overdueAt - now));
     setBoardSnapshot(shown(), {
       status: storeStatus(snapshot),
       refusal: snapshot.refusal ?? null,
       pending: snapshot.pending,
       error: snapshot.loadState === 'failed' ? snapshot.message : null,
+      saveWhy: wait.why ?? null,
+      saveOverdue: wait.overdue,
     });
     if (snapshot.notice && snapshot.notice.id !== lastNotice) {
       lastNotice = snapshot.notice.id;
       toast.add({ title: snapshot.notice.message });
     }
     setShellReport({
-      saved: shellSaved(snapshot),
+      saved: shellSaved(snapshot, wait),
+      savedWhy: wait.why,
       leaveLosesWork: snapshot.pending > 0,
       hasContent: snapshot.value.content.elements.length > 0,
     });
     publishHistory();
   };
+  // Going offline or online changes what the board says about waiting edits.
+  window.addEventListener('online', publish);
+  window.addEventListener('offline', publish);
+  stops.push(() => {
+    clearTimeout(overdueTimer);
+    window.removeEventListener('online', publish);
+    window.removeEventListener('offline', publish);
+  });
   stops.push(
     doc.subscribe((change) => {
-      const previous = useBoard.getState().board;
+      const { board: previous, byId: byIdBefore } = useBoard.getState();
+      const place = change.remote && change.valueChanged ? { editing: useSelection.getState().editing, on: focusedItemId() } : undefined;
       publish();
       if (change.remote && change.valueChanged) {
         const { board, byId } = useBoard.getState();
         useSelection.getState().prune((id) => byId.has(id));
+        if (place !== undefined) tellRemoteEdit(place, byIdBefore, byId, announce);
         tellRemoteChange(board, previous);
       }
     }),
@@ -415,20 +615,42 @@ export function startSync(options: SyncOptions = {}): () => void {
 
   setBoardSink((next, previous, change) => {
     if (next.title !== previous.title) doc.setTitle(next.title);
-    if (next.content !== previous.content) {
-      if (change.history === false) doc.setContent(next.content);
-      else commitLocal(previous.content, next.content, change);
+    if (next.content.pinnedStyle !== previous.content.pinnedStyle) doc.setPinnedStyle(next.content.pinnedStyle ?? false);
+    if (next.content.snap !== previous.content.snap) doc.setSnap(next.content.snap === true);
+    if (next.content !== previous.content && !onlyBoardWideChanged(previous.content, next.content)) {
+      const { page } = useBoard.getState();
+      if (change.history === false) writeContent(next.content);
+      else commitLocal(viewOf(previous.content, page), viewOf(next.content, page), change);
     }
     // The document may have refused (loading, read-only, full) or normalized the edit.
-    if (useBoard.getState().board !== shown()) publish();
+    if (useBoard.getState().whole !== shown()) publish();
   });
   stops.push(() => setBoardSink(null));
+  // The first layout can use estimated line counts. Once the actual row
+  // heights arrive, resolve votes again without creating an undo step.
+  stops.push(useMeasures.subscribe(({ measures }, previous) => {
+    if (measures === previous.measures) return;
+    const { board, whole, page, status } = useBoard.getState();
+    if (status !== 'ready' || !board.content.elements.some((s) => s.type === 'sticker' && s.cell)) return;
+    const elements = layoutTableStickers(board.content.elements, measures, false);
+    if (elements === board.content.elements) return;
+    const next = withPageContent(whole.content, page, board.content, { ...board.content, elements: [...elements] });
+    if (canEdit) writeContent(next);
+    else setBoardSnapshot({ ...whole, content: next });
+  }));
   publish();
 
   // ---- the Shell and leaving --------------------------------------------------------------------------------------
 
   stops.push(
     onShellCommand((command: ChromeCommand) => {
+      if (command.cmd === 'rename') {
+        // Edit details: the board's own title (board/meta), which the artifact's name follows.
+        const title = command.title.trim();
+        const state = !canEdit ? 'refused' : title !== '' && doc.setTitle(title) ? 'done' : 'failed';
+        if (command.request !== undefined) session().shell?.renameState(command.request, state);
+        return;
+      }
       if (command.cmd !== 'action') return;
       if (command.id === 'undo') undo();
       else if (command.id === 'redo') redo();
@@ -462,6 +684,16 @@ export function startSync(options: SyncOptions = {}): () => void {
     if (live === doc) live = null;
   };
 }
+
+/** How long after loading a board that holds more items than it shows says so, ms. */
+const HOLDS_MORE_SAY_MS = 3000;
+
+/** What saving says beyond the status badge. */
+export const SYNC_MESSAGES = {
+  outOfStorage: uiText('Couldn\u2019t save because this board is out of storage. Keep this tab open and delete some items, like long pen strokes, drawings, or web embeds.'),
+  holdsMore: uiFormat`Some items aren\u2019t shown, because a board shows up to ${MAX_BOARD_ELEMENTS.toLocaleString('en-US')}. To see them, delete some items and reload the page.`,
+  holdsMoreRead: uiFormat`Some items aren\u2019t shown, because a board shows up to ${MAX_BOARD_ELEMENTS.toLocaleString('en-US')}.`,
+} as const;
 
 /** Retries a failed load or parked writes now (the status badge's retry). */
 export function retrySync(): void {

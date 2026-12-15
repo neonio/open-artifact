@@ -4,6 +4,7 @@
  * the piece under the pointer, outlining it, and naming it.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { isApplePlatform } from '@openartifactsai/editor-kit';
 import { DRAW_ATTRIBUTE } from '../page/draw.ts';
 import { describeElementSelection } from '../page/selection.ts';
@@ -46,22 +47,22 @@ export const MAX_PIECE_LABEL_LENGTH = 48;
 export const LINED_RULE_ATTRIBUTE = 'data-dash-rule';
 
 const PIECE_ROLE_LABELS: readonly (readonly [string, string])[] = [
-  ['summary', 'Heading'],
-  ['button[aria-pressed]', 'Button'],
-  [TAB_ROLE_SELECTOR, 'Tab'],
-  ['thead th, thead th *', 'Column heading'],
-  ['button', 'Button'],
-  ['label', 'Label'],
+  ['summary', uiText('Heading')],
+  ['button[aria-pressed]', uiText('Button')],
+  [TAB_ROLE_SELECTOR, uiText('Tab')],
+  ['thead th, thead th *', uiText('Column heading')],
+  ['button', uiText('Button')],
+  ['label', uiText('Label')],
 ];
 const PIECE_KIND_LABELS: Readonly<Record<string, string>> = {
-  Heading: 'Heading',
-  'Table cell': 'Table cell',
-  Caption: 'Caption',
-  'List item': 'List item',
-  Table: 'Table',
-  Paragraph: 'Paragraph',
-  Text: 'Text',
-  Chart: 'Chart',
+  Heading: uiText('Heading'),
+  'Table cell': uiText('Table cell'),
+  Caption: uiText('Caption'),
+  'List item': uiText('List item'),
+  Table: uiText('Table'),
+  Paragraph: uiText('Paragraph'),
+  Text: uiText('Text'),
+  Chart: uiText('Chart'),
 };
 
 export const isActiveTab = (element: Element): boolean => element.matches(ACTIVE_TAB_SELECTOR) && !element.matches(READ_STAGE_CONTROL_SELECTOR);
@@ -322,19 +323,24 @@ export const quotePiece = (label: string, words: string): string => (words === '
 export function describePiece(piece: PagePiece, root: Element): string {
   const { el } = piece;
   const { kind, text, title, under } = describeElementSelection(el, root);
-  if (el.matches('label') ? piece.kind === 'block' : piece.kind === 'drawing' && !el.matches('table') && hasPieceControl(el)) {
+  const drawing = piece.kind === 'drawing';
+  const control = el.matches('label') ? piece.kind === 'block' : drawing && !el.matches('table') && hasPieceControl(el);
+  if (control) {
     const label = el.closest('label');
-    return quotePiece('Control', (label === null ? '' : readPieceText(label)) || (el.getAttribute('aria-label') ?? ''));
+    const caption = label ? readPieceText(label) : '';
+    return quotePiece(uiText('Control'), caption || el.getAttribute('aria-label') || '');
   }
-  if (piece.kind === 'words' || (piece.kind === 'drawing' && !el.matches(PIECE_MEDIA_SELECTOR) && el.querySelector(PIECE_MEDIA_SELECTOR) === null))
-    return quotePiece(
-      PIECE_ROLE_LABELS.find(([selector]) => el.matches(selector))?.[1] ?? (kind === 'Card' || kind === 'Chart' ? 'Text' : (PIECE_KIND_LABELS[kind] ?? kind)),
-      text,
-    );
+  const plain = drawing && !el.matches(PIECE_MEDIA_SELECTOR) && !el.querySelector(PIECE_MEDIA_SELECTOR);
+  const kindLabel = PIECE_KIND_LABELS[kind] ?? kind;
+  if (piece.kind === 'words' || plain) {
+    const role = PIECE_ROLE_LABELS.find(([selector]) => el.matches(selector));
+    const fallback = kind === 'Card' || kind === 'Chart' ? uiText('Text') : kindLabel;
+    return quotePiece(role?.[1] ?? fallback, text);
+  }
   const firstWords = collectPieces(el, root).find((inner) => inner.kind === 'words');
   const wordsText = firstWords === undefined ? '' : describeElementSelection(firstWords.el, root).text;
   return quotePiece(
-    piece.kind === 'block' ? 'Card' : kind === 'Card' ? 'Figure' : (PIECE_KIND_LABELS[kind] ?? kind),
+    piece.kind === 'block' ? uiText('Card') : kind === 'Card' ? uiText('Figure') : kindLabel,
     title || (wordsText.length <= MAX_PIECE_LABEL_LENGTH ? wordsText : '') || under,
   );
 }

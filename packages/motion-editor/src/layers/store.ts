@@ -8,6 +8,7 @@ import { EMPTY_LAYER_MOTION_CHOICE, type LayerMotionChoice, type RetouchProperty
 import type { AskedLook, LayersReport } from '@openartifactsai/motion-stage/protocol';
 import type { SeenTarget } from './entry.ts';
 import type { LayerStretch } from './stretch.ts';
+import type { PointsAt } from './points.ts';
 
 /**
  * off: the section is not reading (the Tweaks panel is shut, the film is not ready); playing: the film plays;
@@ -32,6 +33,8 @@ export interface LayersState {
   /** The film revision the report was read at. */
   revision: number;
   pickedId: string | null;
+  /** The pick as a new reading found it again, not picked by hand: nothing is said for it. */
+  carried: string | null;
   /** The row under the pointer (on the picture or in the list). */
   nearId: string | null;
   /** Cmd or Ctrl is held: a press picks the innermost layer. */
@@ -46,6 +49,10 @@ export interface LayersState {
   touched: ReadonlySet<string>;
   /** Entries this page made for things of the current reading. */
   seen: readonly SeenTarget[];
+  /** A duplicate just made, picked once a reading lists it, if the row it was made from is still picked. */
+  made: { entry: string; from: string } | null;
+  /** Edit points is on: the row, which of its outlines and which point is current. */
+  points: PointsAt | null;
 }
 
 export const INITIAL_LAYERS: Omit<LayersState, never> = {
@@ -54,6 +61,7 @@ export const INITIAL_LAYERS: Omit<LayersState, never> = {
   stretch: null,
   revision: -1,
   pickedId: null,
+  carried: null,
   nearId: null,
   deep: false,
   open: new Set(),
@@ -62,6 +70,8 @@ export const INITIAL_LAYERS: Omit<LayersState, never> = {
   live: new Map(),
   touched: new Set(),
   seen: [],
+  made: null,
+  points: null,
 };
 
 export const useLayers = create<LayersState>()(() => ({ ...INITIAL_LAYERS }));

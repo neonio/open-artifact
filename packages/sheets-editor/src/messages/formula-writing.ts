@@ -1,5 +1,7 @@
 import { graphemesOf } from '../chips/people-list.ts';
 import { translateMessage } from '../i18n/messages.ts';
+import { likelyHasKeyboard } from '../kit/platform.ts';
+import type { LinesAxisName } from '../grid/geometry.ts';
 
 /** A formula and the value it comes to, as shown. */
 export type FormulaAndValue = readonly [formula: string, shownValue: string];
@@ -16,36 +18,6 @@ export function truncateShownValue(text: string): string {
   }
   return text;
 }
-export function twoFormulaReadingsHint([formula, value]: FormulaAndValue, [otherFormula, otherValue]: FormulaAndValue, canAskAgent: boolean): string {
-  let [shownValue, otherShownValue] = [truncateShownValue(value), truncateShownValue(otherValue)];
-  return canAskAgent
-    ? translateMessage(
-        {
-          defaultMessage:
-            'This may read as {formula}, which comes to {value}, or as {otherFormula}, which comes to {otherValue}. Press the up arrow to choose one, Enter to have Agent write one, or Tab to keep typing.',
-          id: 'y9FjgpINoc',
-        },
-        {
-          formula,
-          value: shownValue,
-          otherFormula,
-          otherValue: otherShownValue,
-        },
-      )
-    : translateMessage(
-        {
-          defaultMessage:
-            'This may read as {formula}, which comes to {value}, or as {otherFormula}, which comes to {otherValue}. Press the up arrow to choose one, or Tab to keep typing.',
-          id: 'BQnMZqWtza',
-        },
-        {
-          formula,
-          value: shownValue,
-          otherFormula,
-          otherValue: otherShownValue,
-        },
-      );
-}
 export const formulaOptionsLabel = () =>
   translateMessage({
     defaultMessage: 'Formula options',
@@ -54,7 +26,7 @@ export const formulaOptionsLabel = () =>
 export const writeThisFormulaLabel = () =>
   translateMessage({
     defaultMessage: 'Write this formula',
-    id: 'bcmFE/0Voj',
+    id: 'iwEX6lped9',
   });
 export const keepTypingLabel = () =>
   translateMessage({
@@ -69,7 +41,7 @@ export const escapeKeyHint = () =>
 export const writingFormulaWords = () =>
   translateMessage({
     defaultMessage: 'Writing a formula…',
-    id: '6X8YFtJs5V',
+    id: 'NaLy1Bxz9d',
   });
 export const stopWritingFormulaLabel = () =>
   translateMessage({
@@ -114,77 +86,113 @@ export const formulaNotWrittenWords = () =>
     defaultMessage: 'Couldn’t write a formula. Try again.',
     id: 'Kwp8TcMZyZ',
   });
-export const formulaAgentUnavailableWords = () =>
-  translateMessage({
-    defaultMessage: 'Agent isn’t available in this Sheet. You can type the formula yourself.',
-    id: 'tmy+W4NpPE',
-  });
-export const formulaSheetTooLargeWords = () =>
-  translateMessage({
-    defaultMessage: 'This sheet is too large for Agent to read. You can type the formula yourself.',
-    id: 'A43oCof2fM',
-  });
 export const formulaMakesAddressWords = () =>
   translateMessage({
     defaultMessage: 'Agent can’t write formulas that make web addresses. You can type the formula yourself.',
     id: 'vMv7I7F2kK',
   });
+/** The agent is not to be had in this sheet. */
 export const formulaRanOutOfTimeWords = () =>
+  translateMessage({
+    defaultMessage: 'Agent isn’t available in this Sheet. You can type the formula yourself.',
+    id: 'tmy+W4NpPE',
+  });
+/** The sheet is too large for the agent to read. */
+export const formulaNotReadWords = () =>
+  translateMessage({
+    defaultMessage: 'This sheet is too large for Agent to read. You can type the formula yourself.',
+    id: 'A43oCof2fM',
+  });
+export const formulaNotWrittenReason = (failure: FormulaNotWrittenWhy): string =>
+  ({
+    noFormula: notTurnedIntoFormulaWords,
+    makesAnAddress: formulaMakesAddressWords,
+    ranOutOfTime: formulaReadingHint,
+    notAvailable: formulaRanOutOfTimeWords,
+    sheetTooLarge: formulaNotReadWords,
+  })[failure]();
+/** Without a keyboard, the hint names the rows of the list beside the field rather than keys. */
+export const notAFormulaHint = function notAFormulaHint(hasKeyboard = likelyHasKeyboard()): string {
+  if (!hasKeyboard)
+    return translateMessage(
+      {
+        defaultMessage:
+          'This isn’t a formula. In the list next to the text box, choose “{write}” to have Agent write one, or “{keepTyping}”.',
+        id: 'SBvJgGitrb',
+      },
+      {
+        write: writeThisFormulaLabel(),
+        keepTyping: keepTypingLabel(),
+      },
+    );
+  return translateMessage({
+    defaultMessage: 'This isn’t a formula. Press Enter to have Agent write one, or Tab to keep typing.',
+    id: '/GqwOJuhfW',
+  });
+};
+/** The formulas took too long, so the agent's formula was not added. */
+export const formulaReadingHint = () =>
   translateMessage({
     defaultMessage: 'Formulas took too long, so Agent’s formula wasn’t added. You can type the formula yourself.',
     id: 'i3BIwujuPX',
   });
-export const formulaNotReadWords = () =>
+export const notTurnedIntoFormulaWords = () =>
   translateMessage({
     defaultMessage: 'Couldn’t turn that into a formula. Try saying it another way.',
     id: 'slp+LQYT2d',
   });
-export const formulaNotWrittenReason = (failure: FormulaNotWrittenWhy): string =>
-  ({
-    noFormula: formulaNotReadWords,
-    makesAnAddress: formulaMakesAddressWords,
-    ranOutOfTime: formulaRanOutOfTimeWords,
-    notAvailable: formulaAgentUnavailableWords,
-    sheetTooLarge: formulaSheetTooLargeWords,
-  })[failure]();
-export const notAFormulaHint = () =>
-  translateMessage({
-    defaultMessage: 'This isn’t a formula. Press Enter to have Agent write one, or Tab to keep typing.',
-    id: '/GqwOJuhfW',
-  });
-export const formulaReadingHint = (formula: string, value: string): string =>
-  value === ''
-    ? translateMessage(
-        {
-          defaultMessage: 'This reads as {formula}. Press Enter to use it, or Tab to keep typing.',
-          id: 'cKNR/p1emB',
-        },
-        {
-          formula,
-        },
-      )
-    : translateMessage(
-        {
-          defaultMessage: 'This reads as {formula}. It comes to {value}. Press Enter to use it, or Tab to keep typing.',
-          id: 'WNsDeIughX',
-        },
-        {
-          formula,
-          value: truncateShownValue(value),
-        },
-      );
 export const formulaOfferGoneWords = () =>
   translateMessage({
     defaultMessage: 'The offer to write a formula is gone.',
     id: 'azRxl7z6fF',
   });
-export const agentWritingFormulaWords = () =>
-  translateMessage({
+export const agentWritingFormulaWords = function agentWritingFormulaWords(hasKeyboard = likelyHasKeyboard()): string {
+  if (!hasKeyboard)
+    return translateMessage(
+      {
+        defaultMessage: 'Agent is writing a formula. To stop, choose “{stop}” in the list next to the text box.',
+        id: 'gd7pW33G4h',
+      },
+      {
+        stop: stopWritingFormulaLabel(),
+      },
+    );
+  return translateMessage({
     defaultMessage: 'Agent is writing a formula. Press Escape to stop.',
     id: 'J4yZ1kZIYm',
   });
-export const agentWroteFormulaWords = (count: number, formula: string, value: string): string =>
+};
+/** The fixes the agent wrote, told with the rows of the list beside the field to choose them by. */
+export const fixesWrittenWords = (count: number, formula: string, value: string): string =>
   value === ''
+    ? translateMessage(
+        {
+          defaultMessage:
+            '{count, plural, one {Agent wrote # fix to choose from.} other {Agent wrote # fixes to choose from.}} The first is {formula}. In the list next to the text box, choose one to keep it, or choose “{discard}” to drop them all.',
+          id: 'bSFmjE9xw0',
+        },
+        {
+          count,
+          formula,
+          discard: discardFormulaLabel(),
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage:
+            '{count, plural, one {Agent wrote # fix to choose from.} other {Agent wrote # fixes to choose from.}} The first is {formula}. It comes to {value}. In the list next to the text box, choose one to keep it, or choose “{discard}” to drop them all.',
+          id: 'fcBqhJbx45',
+        },
+        {
+          count,
+          formula,
+          value: truncateShownValue(value),
+          discard: discardFormulaLabel(),
+        },
+      );
+export const agentWroteFormulaWords = function agentWroteFormulaWords(count: number, formula: string, value: string, hasKeyboard = likelyHasKeyboard()): string {
+  if (!hasKeyboard) return fixesWrittenWords(count, formula, value);
+  return value === ''
     ? translateMessage(
         {
           defaultMessage:
@@ -208,8 +216,37 @@ export const agentWroteFormulaWords = (count: number, formula: string, value: st
           value: truncateShownValue(value),
         },
       );
-export const agentWroteOneFormulaWords = (formula: string, value: string): string =>
+};
+/** The formula the agent wrote, told with the rows of the list beside the field to keep or discard it by. */
+export const formulaWrittenWords = (formula: string, value: string): string =>
   value === ''
+    ? translateMessage(
+        {
+          defaultMessage: 'Agent wrote {formula}. In the list next to the text box, choose “{keep}” or “{discard}”.',
+          id: 'gIcRVuTDhY',
+        },
+        {
+          formula,
+          keep: keepFormulaLabel(),
+          discard: discardFormulaLabel(),
+        },
+      )
+    : translateMessage(
+        {
+          defaultMessage:
+            'Agent wrote {formula}. It comes to {value}. In the list next to the text box, choose “{keep}” or “{discard}”.',
+          id: 'Xdi/o/Np8E',
+        },
+        {
+          formula,
+          value: truncateShownValue(value),
+          keep: keepFormulaLabel(),
+          discard: discardFormulaLabel(),
+        },
+      );
+export const agentWroteOneFormulaWords = function agentWroteOneFormulaWords(formula: string, value: string, hasKeyboard = likelyHasKeyboard()): string {
+  if (!hasKeyboard) return formulaWrittenWords(formula, value);
+  return value === ''
     ? translateMessage(
         {
           defaultMessage: 'Agent wrote {formula}. Press Enter to keep it, or Escape to discard it.',
@@ -229,3 +266,34 @@ export const agentWroteOneFormulaWords = (formula: string, value: string): strin
           value: truncateShownValue(value),
         },
       );
+};
+export const collapseGroupsLabel = (count: number): string =>
+  translateMessage(
+    {
+      defaultMessage: '{count, plural, =1 {Collapse group} one {Collapse # group} other {Collapse # groups}}',
+      id: 'Fqk4mNwL9M',
+    },
+    {
+      count,
+    },
+  );
+export const expandGroupsLabel = (count: number): string =>
+  translateMessage(
+    {
+      defaultMessage: '{count, plural, =1 {Expand group} one {Expand # group} other {Expand # groups}}',
+      id: 'mDBXyMgEgn',
+    },
+    {
+      count,
+    },
+  );
+export const unhideLinesLabel = (lines: LinesAxisName): string =>
+  lines === 'rows'
+    ? translateMessage({
+        defaultMessage: 'Unhide rows',
+        id: '8tTnNzRbPn',
+      })
+    : translateMessage({
+        defaultMessage: 'Unhide columns',
+        id: '5tpHMGzoxk',
+      });

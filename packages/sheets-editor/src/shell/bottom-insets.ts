@@ -1,6 +1,10 @@
 import * as React from 'react';
 import type { Popover } from '@base-ui/react/popover';
 import { QUICK_FOCUS_RETURN_MS } from '../app/press-tracker.ts';
+import { Calendar } from '../kit/calendar.tsx';
+import { DateInput } from '../kit/date-input.tsx';
+import { ChatComposer } from '../kit/chat-composer.tsx';
+import { usesBaseMessageLocale, withBaseMessageLocale } from '../i18n/messages.ts';
 import { POPUP_EDGE_GAP } from '../ui/popup-placement.ts';
 /** Reads the time and runs a callback later; a test can stand in its own. */
 export interface InsetClock {
@@ -178,6 +182,60 @@ export function usePopupRoomAtFoot(
     },
   };
 }
+
+/** What is drawn of a function's words, and the parts that only show once the cells are up. */
+export interface FunctionWords {
+  /** Each function's description, read in the page's language; read in English it names the one to show. */
+  DESCRIPTIONS: readonly (() => string)[];
+  /** Each name of a function's argument, the same way. */
+  ARGUMENT_NAMES: readonly (() => string)[];
+  Calendar: typeof Calendar;
+  DateInput: typeof DateInput;
+  PlainChatComposer: typeof ChatComposer;
+}
+/**
+ * The page has no function words of its own in other languages, so descriptions and argument names show as the
+ * catalog writes them.
+ */
+const FUNCTION_WORDS: FunctionWords = {
+  DESCRIPTIONS: [],
+  ARGUMENT_NAMES: [],
+  Calendar,
+  DateInput,
+  PlainChatComposer: ChatComposer,
+};
+let functionWordsLoaded: FunctionWords | null = null;
+const FUNCTION_WORDS_LISTENERS = new Set<() => void>();
+export function listenToFunctionWords(listener: () => void): () => void {
+  FUNCTION_WORDS_LISTENERS.add(listener);
+  return () => void FUNCTION_WORDS_LISTENERS.delete(listener);
+}
+/** Makes the function words and the parts that come with them ready, once; the first cells drawn ask for them. */
+export async function loadFunctionWords(): Promise<void> {
+  if (functionWordsLoaded !== null) return;
+  functionWordsLoaded = await Promise.resolve(FUNCTION_WORDS);
+  for (let listener of FUNCTION_WORDS_LISTENERS) listener();
+}
+export const functionWordsNow = (): FunctionWords | null => functionWordsLoaded;
+/** The function words, loading them when `isWanted`; null until they are ready. */
+export function useFunctionWords(isWanted: boolean = true): FunctionWords | null {
+  React.useEffect(() => {
+    if (isWanted) loadFunctionWords().catch(reportError);
+  }, [isWanted]);
+  return React.useSyncExternalStore(listenToFunctionWords, functionWordsNow, functionWordsNow);
+}
+/** Reads words of one kind in the page's language, given them as the catalog writes them in English. */
+export function functionWordsInLocale(kind: 'DESCRIPTIONS' | 'ARGUMENT_NAMES'): (inEnglish: string) => string {
+  let inLocaleByEnglish: Map<string, () => string> | null = null;
+  return (inEnglish) => {
+    let words = functionWordsNow()?.[kind];
+    if (usesBaseMessageLocale() || words === undefined) return inEnglish;
+    inLocaleByEnglish ??= new Map(words.map((read) => [withBaseMessageLocale(read), read]));
+    return inLocaleByEnglish.get(inEnglish)?.() ?? inEnglish;
+  };
+}
+export const functionDescriptionOf = functionWordsInLocale('DESCRIPTIONS');
+export const functionArgumentNamesOf = functionWordsInLocale('ARGUMENT_NAMES');
 keyboardInset = 0;
 bottomSafeAreaInset = 0;
 isBottomSafeAreaTold = false;
@@ -211,3 +269,8 @@ export const popupCollisionPadding = (bottomInset: number): PopupCollisionPaddin
   left: POPUP_EDGE_GAP,
 });
 export const POPUP_SIDE_OFFSET = 6;
+
+/** How far a list of functions opens from what opened it. */
+export const FUNCTION_LIST_POPUP_OFFSET = {
+  sideOffset: 3,
+};

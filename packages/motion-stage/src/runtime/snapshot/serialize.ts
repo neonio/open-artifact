@@ -1,6 +1,8 @@
 import { clearUnder } from './lift.ts';
 import { dropSlightDisplacement, sayWholeStyle, sayWholeStyles } from './styles.ts';
 import { xmlOf } from './xml.ts';
+import { animationPicture } from '../anim/pictures.ts';
+import { leaveAlone } from './solo.ts';
 
 /** A stand-in with no picture: an <img> without a source draws with a broken-image border. */
 export const CLEAR_PIXEL =
@@ -47,6 +49,8 @@ export interface SerializeOptions {
   lift?: HTMLCanvasElement | null;
   /** A canvas known to hold no pixels: it is not read. */
   blank?: HTMLCanvasElement | null;
+  /** Draw this layer by itself (see solo.ts); `painted` is the backdrop canvas a painted thing is on, with it alone. */
+  alone?: { layer: Element | null; bare: boolean; painted: { canvas: HTMLCanvasElement; alone: HTMLCanvasElement | null } | null };
 }
 
 /**
@@ -58,6 +62,7 @@ export function serializeForRaster(node: HTMLElement, options: SerializeOptions)
   if (!(clone instanceof HTMLElement)) return '';
   sayWholeStyles(node, clone);
   if (options.smoothAt > 0) dropSlightDisplacement(clone, options.smoothAt);
+  if (options.alone !== undefined) leaveAlone(node, clone, options.alone.layer, options.alone.bare);
   const urls: string[] = [];
   const mark = 'data-raster-canvas-' + Math.random().toString(36).slice(2);
   const standIn = (image: HTMLImageElement, url: string): void => {
@@ -69,7 +74,7 @@ export function serializeForRaster(node: HTMLElement, options: SerializeOptions)
   const fx = options.fx && node.querySelector('video') ? null : options.fx;
   const lift = options.lift ?? null;
   if (lift !== null) clearUnder(node, clone, lift);
-  replaceCanvases(node, clone, options.mediaScale, fx, standIn, lift, options.blank ?? null);
+  replaceCanvases(node, clone, options.mediaScale, fx, standIn, lift, options.blank ?? null, options.alone?.painted ?? null);
   replaceVideos(node, clone, options, standIn);
   keepInputs(node, clone);
   decodeFirst(clone);
@@ -128,6 +133,7 @@ function replaceCanvases(
   standIn: (image: HTMLImageElement, url: string) => void,
   lift: HTMLCanvasElement | null,
   blank: HTMLCanvasElement | null,
+  painted: { canvas: HTMLCanvasElement; alone: HTMLCanvasElement | null } | null,
 ): void {
   const sources = node.querySelectorAll('canvas');
   const copies = clone.querySelectorAll('canvas');
@@ -150,8 +156,9 @@ function replaceCanvases(
       // A backdrop is painted at the pull's own scale already.
       const small = scale < 1 && !source.hasAttribute('data-film-backdrop');
       // A canvas known to be blank is not read: its stand-in gets the clear pixel and keeps the canvas's style.
-      if (source !== blank)
-        url = small ? copyAt(source, source.width, source.height, scale).toDataURL('image/png') : fx && fx.canvas === source ? fx.png() : source.toDataURL('image/png');
+      if (painted !== null && source === painted.canvas) url = painted.alone?.toDataURL('image/png') ?? '';
+      else if (source !== blank)
+        url = small ? copyAt(source, source.width, source.height, scale).toDataURL('image/png') : fx && fx.canvas === source ? fx.png() : (animationPicture(source) ?? source.toDataURL('image/png'));
     } catch {
       image.alt = '';
     }

@@ -6,6 +6,7 @@
  * and design-core `locks.ts`; this module reads them against the stores.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useMemo } from 'react';
 import { isLockedObject, setObjectLocks, type Canvas } from '@openartifactsai/design-core';
 import { resolveElement, type HtmlElement } from '@openartifactsai/dc';
@@ -17,7 +18,7 @@ import { useView, type Selection } from '../state/view.ts';
 import { boardTakesPart, elementGroupsOf, selectedBoardsOf, selectedNotesOf } from '../lib/selection.ts';
 import { templateOf } from './agent.ts';
 import { announce } from './announce.ts';
-import { boardApi } from './frames.ts';
+import { commitTextEdit } from './text-commit.ts';
 
 /** How locked the selection is. */
 export interface SelectionLock {
@@ -150,7 +151,7 @@ export function toggleSelectionLock(): void {
   const resolved = resolvedElements(doc.boards, selection);
   // Words being typed are written first: the edit re-renders the board.
   const typing = useView.getState().textEdit?.board;
-  if (typing && resolved.some((group) => group.board === typing)) boardApi(typing)?.endTextEdit(true);
+  if (typing && resolved.some((group) => group.board === typing) && !commitTextEdit()) return;
   let changed = false;
   doc.transact(() => {
     const next = setObjectLocks(doc.canvas, selectedBoardsOf(selection), selectedNotesOf(selection), locked);
@@ -163,14 +164,14 @@ export function toggleSelectionLock(): void {
       if (targets.length && useDocument.getState().editBoard(group.board, { kind: 'lock', targets, locked })) changed = true;
     }
   });
-  if (changed) announce(locked ? 'Locked' : 'Unlocked');
+  if (changed) announce(locked ? uiText('Locked') : uiText('Unlocked'));
 }
 
 /** Unlocks one element (the outline's lock button). */
 export function unlockElement(board: string, target: Address): void {
   const doc = useDocument.getState();
   if (doc.readOnly) return;
-  if (doc.editBoard(board, { kind: 'lock', targets: [target], locked: false })) announce('Unlocked');
+  if (doc.editBoard(board, { kind: 'lock', targets: [target], locked: false })) announce(uiText('Unlocked'));
 }
 
 /** Unlocks artboards and notes (the outline's lock button). */
@@ -180,5 +181,5 @@ export function unlockObjects(boards: readonly string[], notes: readonly string[
   const next = setObjectLocks(doc.canvas, boards, notes, false);
   if (next === doc.canvas) return;
   doc.updateCanvas(() => next);
-  announce('Unlocked');
+  announce(uiText('Unlocked'));
 }

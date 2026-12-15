@@ -40,10 +40,10 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { Buffer } from 'node:buffer';
 import { readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve, sep } from 'node:path';
-import { ConfigError, type ArtifactRole, type HostConfig, type PrincipalRef } from '@openartifactsai/host';
+import { ConfigError, type ArtifactRole, type CurrentAccess, type HostConfig, type PrincipalRef } from '@openartifactsai/host';
 import { installedTypeCsp, titleInHtml } from '@openartifactsai/protocol';
 import { FrameCore, frameActions, pageDeclaration, replyBytes } from '@openartifactsai/server-sdk/frame/core';
-import type { FrameClientFiles, FrameEnv, FrameFile, FrameLevel, FramePerson, FrameReply, FrameRequest, FrameTypeSource, FrameViewer } from '@openartifactsai/server-sdk/frame/env';
+import type { FrameClientFiles, FrameEnv, FrameFile, FramePerson, FrameReply, FrameRequest, FrameTypeSource, FrameViewer } from '@openartifactsai/server-sdk/frame/env';
 import type { TypeApiLike } from '@openartifactsai/type-server';
 import type { HostedSocket, WebSocketPairFactory } from './bridge/ws.ts';
 import { ATTACHMENT_VERSION, urlFits, RESUME_FAILED_CODE, type RoomSocket, type RoomSockets, type SocketAttachment } from './sockets.ts';
@@ -96,27 +96,7 @@ export function pageNetworkPolicy(network: PageNetwork, cdn: readonly string[] =
   return { contentSecurityPolicy: installedTypeCsp(sources, cdn), allowedNetworkOrigins: sources };
 }
 
-/** A level of the frame core for a role on the site. */
-export function frameLevelOf(role: ArtifactRole): { level: FrameLevel; canComment: boolean } {
-  switch (role) {
-    case 'owner':
-      return { level: 'owner', canComment: true };
-    case 'editor':
-      return { level: 'admin', canComment: true };
-    case 'commenter':
-      return { level: 'view', canComment: true };
-    default:
-      return { level: 'view', canComment: false };
-  }
-}
-
-const COLORS = ['#e5484d', '#f76b15', '#ffc53d', '#46a758', '#12a594', '#0090ff', '#3e63dd', '#8e4ec6', '#d6409f', '#ab6400'];
-/** A person's colour, by id (as on Node). */
-export function colorOf(id: string): string {
-  let h = 0;
-  for (const c of id) h = (h * 31 + c.charCodeAt(0)) >>> 0;
-  return COLORS[h % COLORS.length]!;
-}
+export { frameColorOf as colorOf, frameLevelOf } from '@openartifactsai/host';
 
 /** A page artifact's title: its index.html's `<title>`, or undefined. */
 export function pageTitleOf(root: string): string | undefined {
@@ -263,14 +243,11 @@ export function bundledFrameTypes(build: FrameBuild, fetcher: (request: Request)
 // ---- who a request is: the host's side ------------------------------------------------------------------------------
 
 /** One request, placed: the viewer the core sees, and who they are on the site. */
-export interface PlacedPage {
+export interface PlacedPage extends CurrentAccess {
   viewer: FrameViewer;
   ref: PrincipalRef;
-  role: ArtifactRole;
   /** The viewer's page host's opaque part. */
   opaque: string;
-  /** The artifact as the catalog has it now. */
-  artifact: { title: string; type: string };
 }
 
 /** The object's page hosts: what was made here, kept across evictions. */
@@ -290,12 +267,13 @@ export interface RoomPages {
   pageOrigin(artifactId: string, opaque: string): string;
   /** The artifact as the catalog has it (null: none, or in the trash). */
   artifact(artifactId: string): Promise<{ title: string; type: string } | null>;
+  threadReceipts?(artifactId: string, ids: string[]): ReturnType<NonNullable<FrameEnv['threadReceipts']>>;
   /** A page token's viewer (`use` as the token is checked), or null: refused. */
   placeShell(artifactId: string, token: string, use: 'document' | 'socket' | 'api', index: PageHostIndex, options?: { at?: number }): Promise<PlacedPage | null>;
   /** A page host's reader (the principal its opaque part was made for, with their live role), or null. */
   placeReader(artifactId: string, host: string | null, index: PageHostIndex): Promise<PlacedPage | null>;
-  /** The people who can reach the artifact (`user.profiles`, `user.search`). */
-  people(artifactId: string): Promise<FramePerson[]>;
+  /** The people the viewer may see on this artifact. */
+  people(access: CurrentAccess): Promise<FramePerson[]>;
   /** A core of a published type opened: the hub is to tell this room when the type changes. */
   watchType?(artifactId: string, type: string): void;
   /** `OA_SAMPLE=viewer-key`: the viewer's Shell answers `sample` in the browser with their own key (`FrameEnv.sampleBy`). */
@@ -845,7 +823,10 @@ export class RoomFrames {
         if (!placed) throw Object.assign(new Error('No page host for this viewer.'), { code: 'forbidden', status: 403 });
         return pages.pageOrigin(id, placed.opaque);
       },
-      people: () => pages.people(id),
+      people: (viewer) => {
+        const placed = (viewer as TaggedViewer)[PLACED];
+        return placed ? pages.people(placed) : [];
+      },
       withholdIdentity: true,
       admit: (req) => !!viewerOf(req),
       type: type.source,
@@ -860,6 +841,7 @@ export class RoomFrames {
       guard: PLAIN,
       debug: () => false,
       daemon: { available: true, touch: (aid, body) => typeApi.touch(aid, body), presence: (aid) => typeApi.presence(aid) },
+      ...(pages.threadReceipts ? { threadReceipts: (ids: string[]) => pages.threadReceipts!(id, ids) } : {}),
       agentHook: {
         // Who asked rides along when it was not the owner; the outbox refuses it unless editors may ask.
         thread: (view) => {
@@ -904,6 +886,7 @@ export class RoomFrames {
   /** Ends the connections `keep` answers false for. */
   disconnectWhere(keep: (ref: PrincipalRef, role: ArtifactRole) => boolean): void {
     for (const c of [...this.#connections]) if (!keep(c.ref, c.role)) c.end();
+    this.#core?.permissionsChanged();
   }
 
   /** Hands the core changes the host wrote itself (open pages hear of them); nothing while no core is open. */
@@ -970,10 +953,11 @@ export class RoomFrames {
     }
     if (this.#checkTimer) clearInterval(this.#checkTimer);
     this.#checkTimer = null;
-    for (const c of [...this.#connections]) c.end();
-    this.#connections.clear();
+    // Ending a live permissions listener calls #settle. It must not rearm the idle timer during close.
     const core = this.#core;
     this.#core = null;
+    for (const c of [...this.#connections]) c.end();
+    this.#connections.clear();
     this.#env = null;
     this.#type = null;
     core?.close();

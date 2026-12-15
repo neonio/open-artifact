@@ -45,6 +45,7 @@ use crate::typing::reading::{self, Locales, Reading};
 use crate::value::{self, Value};
 use crate::workbook::formats::{blocks, Leaf};
 use crate::workbook::layout::CellIds;
+use crate::workbook::objects::PickedOption;
 use crate::workbook::{rich, Input, Sheet, Workbook};
 
 pub const KINDS: &[&str] = &["readCellsToCopy", "readCellsToCopyInTheOrderOfTheirRows"];
@@ -467,6 +468,22 @@ fn copied_input(
             // An option its sheet no longer has is copied as the text it shows.
             None => (CopiedInput::Text { value: label.clone() }, Some(Value::text(label.as_str())), label.clone()),
         },
+        // Several options are copied in the dropdown's order with their labels now; with one the sheet no
+        // longer has, as the text they show.
+        Input::DropdownOptions { options } => {
+            let picked = sheet.picked_in_order(options);
+            let text = sheet.picked_text(options);
+            let copied = match picked.iter().all(|p| p.option.is_some()) {
+                true => CopiedInput::DropdownOptions {
+                    options: picked
+                        .iter()
+                        .map(|p| PickedOption { option_id: p.option_id.to_owned(), label: p.label.to_owned() })
+                        .collect(),
+                },
+                false => CopiedInput::Text { value: text.clone() },
+            };
+            (copied, Some(Value::text(text.as_str())), text)
+        }
         // People are their own value, as a text is; text with looks is copied with its text.
         Input::User { user_id, label } => (
             CopiedInput::User { user_id: user_id.clone(), label: label.clone() },

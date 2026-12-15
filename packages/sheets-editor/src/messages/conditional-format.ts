@@ -945,8 +945,9 @@ export function ruleMatchCountWords(isWholeRow: boolean, matched: Matches, total
         })
       : translateMessage(
           {
-            defaultMessage: '{total, plural, one {Matches {count, number} of # row} other {Matches {count, number} of {total, number} rows}}',
-            id: 'rcnzUbg7BS',
+            defaultMessage:
+              '{total, plural, one {Matches {count, number} of # row} other {Matches {count, number} of # rows}}',
+            id: 'TWmGlBw0qp',
           },
           {
             count: matched.rows,
@@ -960,8 +961,9 @@ export function ruleMatchCountWords(isWholeRow: boolean, matched: Matches, total
       })
     : translateMessage(
         {
-          defaultMessage: '{total, plural, one {Matches {count, number} of # cell} other {Matches {count, number} of {total, number} cells}}',
-          id: 'slGO+MLAOp',
+          defaultMessage:
+            '{total, plural, one {Matches {count, number} of # cell} other {Matches {count, number} of # cells}}',
+          id: 'bSxt0Sg4DE',
         },
         {
           count: matched.cells,
@@ -1013,8 +1015,8 @@ export function conditionalFormatDoneWords(done: ConditionalFormatDone): string 
     case 'rulesAdded':
       return translateMessage(
         {
-          defaultMessage: '{ruleCount, plural, one {Rule added} other {# rules added}}',
-          id: 'ewRTYcXWSu',
+          defaultMessage: '{ruleCount, plural, =1 {Rule added} one {# rule added} other {# rules added}}',
+          id: 'Bw3mqYAeH2',
         },
         {
           ruleCount: done.ruleCount,
@@ -1131,7 +1133,7 @@ export const CONDITIONAL_FORMATTING_WORDS = {
   writeRules: () =>
     translateMessage({
       defaultMessage: 'Write rules',
-      id: 'Xuzcvb1XQn',
+      id: 'ASkfkyuVZH',
     }),
   writingRules: () =>
     translateMessage({
@@ -1151,7 +1153,7 @@ export const CONDITIONAL_FORMATTING_WORDS = {
   rulesAloneCantDoIt: () =>
     translateMessage({
       defaultMessage: 'Rules alone can’t do this.',
-      id: 'Va18jpGe+l',
+      id: 'Ek50mRqcgd',
     }),
   keep: () =>
     translateMessage({
@@ -1436,8 +1438,8 @@ export const matchCountWords = (isWholeRow: boolean, { cells, rows }: Matches): 
   isWholeRow
     ? translateMessage(
         {
-          defaultMessage: '{rows, plural, one {# row} other {{rows, number} rows}}',
-          id: '28wJQ+OaEn',
+          defaultMessage: '{rows, plural, one {# row} other {# rows}}',
+          id: 'sv0gctN1em',
         },
         {
           rows,
@@ -1445,8 +1447,8 @@ export const matchCountWords = (isWholeRow: boolean, { cells, rows }: Matches): 
       )
     : translateMessage(
         {
-          defaultMessage: '{cells, plural, one {# cell} other {{cells, number} cells}}',
-          id: 'YM/IyGGWdL',
+          defaultMessage: '{cells, plural, one {# cell} other {# cells}}',
+          id: 'GrsOoOhl4h',
         },
         {
           cells,

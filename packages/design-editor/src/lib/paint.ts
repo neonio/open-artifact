@@ -3,6 +3,7 @@
  * swapping fill with stroke (⇧X) on boxes, shapes and shape notes.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { attributeValue, parseStyle, styleMap, type HtmlElement, type StylePatch } from '@openartifactsai/dc';
 import type { CanvasNote, NoteCss } from '@openartifactsai/design-core';
 import { hasCssBorder } from './note-look.ts';
@@ -28,12 +29,12 @@ export const SHAPE_UNFILL_PATCH: StylePatch = { fill: 'none' };
 export type SwapRefusal = 'unfit' | 'component' | 'not-solid' | 'in-code' | 'hidden' | 'nothing';
 
 const REFUSALS = new Map<SwapRefusal, string>([
-  ['unfit', 'Lines, pictures, notes, and artboards can’t swap fill and stroke'],
-  ['component', 'Open the component to swap its fill and stroke'],
-  ['not-solid', 'Only a single solid color can be swapped'],
-  ['in-code', 'Colors set in code can’t be swapped here. Ask the agent in chat to swap them.'],
-  ['hidden', 'This isn’t shown on the page right now. Show it first.'],
-  ['nothing', 'Swapping wouldn’t change it'],
+  ['unfit', uiText('Lines, images, notes, and artboards can\u2019t swap fill and border')],
+  ['component', uiText('Open the component to swap its fill and border')],
+  ['not-solid', uiText('Only a single solid color can be swapped')],
+  ['in-code', uiText('Colors set in code can\u2019t be swapped here. Ask the agent in chat to swap them.')],
+  ['hidden', uiText('This isn\u2019t shown on the page right now. Show it first.')],
+  ['nothing', uiText('Swapping wouldn\u2019t change it')],
 ]);
 
 export const swapRefusalMessage = (reason: SwapRefusal): string => REFUSALS.get(reason)!;
@@ -42,15 +43,15 @@ export const swapRefusalMessage = (reason: SwapRefusal): string => REFUSALS.get(
 const sentence = (text: string): string => (/[.!?]$/.test(text) ? text : `${text}.`);
 
 export const SWAP_MESSAGES = {
-  done: 'Fill and stroke swapped',
-  rest: 'The rest swapped.',
-  busy: 'Finish cropping or editing points first',
-  failed: 'Couldn’t swap the fill and stroke. Try again.',
-  partial: 'Part of the selection couldn’t be swapped. Undo if you want it all to match.',
+  done: uiText('Fill and border swapped'),
+  rest: uiText('The rest swapped.'),
+  busy: uiText('Finish cropping or editing points first'),
+  failed: uiText('Couldn\u2019t swap the fill and border. Try again.'),
+  partial: uiText('Part of the selection couldn\u2019t be swapped. Undo if you want it all to match.'),
 } as const;
 
 /** X with nothing to take the fill from. */
-export const NOTHING_TO_UNFILL = 'Nothing selected has a fill that can be removed.';
+export const NOTHING_TO_UNFILL = uiText('Nothing selected has a fill that can be removed.');
 
 /**
  * How a swap is told. A write that failed: "couldn't swap", or "part of the

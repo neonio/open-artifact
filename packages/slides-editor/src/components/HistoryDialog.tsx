@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { compileSlide, DECK_SIZE_WIDTHS, isFlatSlideHtml, LIMITS, readSourceSlide, SLIDE_HEIGHT, slidePath, type Slide } from '@openartifactsai/slides-core';
 import { Dialog, HistoryPanel } from '@openartifactsai/ui';
@@ -26,11 +27,11 @@ function PreviousSlides({ preview }: { preview: Preview }): ReactNode {
     if (!id) return;
     const path = slidePath(id);
     async function read(): Promise<void> {
-      if ((preview.files[path]?.size ?? 0) > LIMITS.slideFileBytes) throw new Error('This slide is too large to preview.');
+      if ((preview.files[path]?.size ?? 0) > LIMITS.slideFileBytes) throw new Error(uiText('This slide is too large to preview.'));
       const text = await slideHistory.capability()!.read(preview.version, path);
       const opts = { id, index: at, faces: deckFaces(preview.index), lints: false };
       const result = preview.source && !isFlatSlideHtml(text) ? readSourceSlide(text, preview.source, opts) : compileSlide(text, opts);
-      if (result.held) throw new Error(result.diagnostics.find(item => item.level === 'error')?.message ?? 'This slide could not be read.');
+      if (result.held) throw new Error(result.diagnostics.find(item => item.level === 'error')?.message ?? uiText('This slide could not be read.'));
       // Uploads have immutable addresses. Copied design-system files can change between versions.
       await Promise.all(result.assets.filter(src => src.startsWith('project/')).map(async src => {
         const bytes = await slideHistory.capability()!.readBytes(preview.version, src);
@@ -47,8 +48,8 @@ function PreviousSlides({ preview }: { preview: Preview }): ReactNode {
     };
   }, [preview, id, at]);
 
-  return <section className="flex min-w-0 flex-1 flex-col gap-3" aria-label="Read-only slide preview">
-    <label className="flex items-center gap-2 text-sm">Slide
+  return <section className="flex min-w-0 flex-1 flex-col gap-3" aria-label={uiText('Read-only slide preview')}>
+    <label className="flex items-center gap-2 text-sm">{uiText('Slide')}
       <select className="max-w-full rounded border border-line p-1" value={at} onChange={event => select(Number(event.target.value))}>
         {preview.order.map((item, i) => <option key={item} value={i}>{i + 1}. {item}</option>)}
       </select>
@@ -56,7 +57,7 @@ function PreviousSlides({ preview }: { preview: Preview }): ReactNode {
     <div ref={container} className="flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-stage">
       {slide && scale > 0 ? <div className="relative" style={{ width: width * scale, height: SLIDE_HEIGHT * scale }}>
         <SlideView slide={slide} options={{ mode: 'thumb', resolveSrc: src => rendered.assets.get(src) ?? resolveSrc(src) }} style={{ width, transformOrigin: 'top left', transform: `scale(${scale})` }} />
-      </div> : <span role="status">{error || (id ? 'Loading slide…' : 'No slides in this version')}</span>}
+      </div> : <span role="status">{error || (id ? uiText('Loading slide\u2026') : uiText('No slides in this version'))}</span>}
     </div>
     {slide?.notes && <p className="max-h-24 overflow-auto whitespace-pre-wrap text-sm">{slide.notes}</p>}
   </section>;
@@ -67,11 +68,11 @@ export function HistoryDialog(): ReactNode {
   const { open, previewing, preview, error, loading } = slideHistory.store();
   const history = slideHistory.capability();
   if (!history || !open) return null;
-  return <Dialog open onOpenChange={value => slideHistory.toggle(value)} title="Version history" className="w-[min(64rem,calc(100vw-2rem))]">
+  return <Dialog open onOpenChange={value => slideHistory.toggle(value)} title={uiText('Version history')} className="w-[min(64rem,calc(100vw-2rem))]">
     <div className="flex h-[min(65vh,36rem)] gap-4 max-sm:flex-col">
       <HistoryPanel history={history} viewerId={session().viewer.id} previewing={previewing}
         onPreview={n => void slideHistory.preview(n)} className={previewing === null ? 'min-w-0 flex-1' : 'min-h-0 w-72 max-w-full shrink overflow-auto'} />
-      {previewing !== null && (loading || error ? <p role="status">{error || 'Loading version…'}</p> :
+      {previewing !== null && (loading || error ? <p role="status">{error || uiText('Loading version\u2026')}</p> :
         preview && <PreviousSlides key={preview.version} preview={preview} />)}
     </div>
   </Dialog>;

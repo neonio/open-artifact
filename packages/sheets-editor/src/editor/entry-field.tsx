@@ -164,14 +164,14 @@ export function RichEntryEditor({
   let editorRef = React.useRef<MountedEntryEditor | null>(null);
   let initialValueRef = React.useRef(value);
   let initialCaretRef = React.useRef(caretToPut);
-  let onMarkAskedRef = React.useRef(onMarkAsked);
-  let marksOfCellRef = React.useRef(marksOfCell);
-  let onBoxPressedRef = React.useRef(onBoxPressed);
-  React.useLayoutEffect(() => {
-    onMarkAskedRef.current = onMarkAsked;
-    marksOfCellRef.current = marksOfCell;
-    onBoxPressedRef.current = onBoxPressed;
+  let askMark = React.useEffectEvent((mark: FontMark) => onMarkAsked?.(mark));
+  let showLooksOnce = React.useEffectEvent(() => {
+    let editor = editorRef.current;
+    if (editor === null || editor.hasShownLooks) return;
+    editor.hasShownLooks = true;
+    showPlainLooksInEntry(editor.view, textOfEntryDoc(editor.view.state.doc), marksOfCell);
   });
+  let pressBox = React.useEffectEvent((line: number) => onBoxPressed?.(line));
   let [, rerender] = React.useReducer((count: number) => count + 1, 0);
   React.useLayoutEffect(() => {
     let current = mountRef.current;
@@ -179,14 +179,9 @@ export function RichEntryEditor({
     let entryView = createEntryEditorView(
       current,
       initialValueRef.current,
-      (mark) => onMarkAskedRef.current?.(mark),
-      () => {
-        let editor = editorRef.current;
-        if (editor === null || editor.hasShownLooks) return;
-        editor.hasShownLooks = true;
-        showPlainLooksInEntry(entryView.view, textOfEntryDoc(entryView.view.state.doc), marksOfCellRef.current);
-      },
-      (line) => onBoxPressedRef.current?.(line),
+      (mark) => askMark(mark),
+      () => showLooksOnce(),
+      (line) => pressBox(line),
     );
     editorRef.current = {
       ...entryView,

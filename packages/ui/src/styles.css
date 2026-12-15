@@ -94,3 +94,22 @@
     cursor: default;
   }
 }
+
+/*
+ * The toasts' column placed by the page (`Toaster`): while `--toast-top` is set on it, it hangs from there instead of
+ * sitting in the bottom corner, its end side `--toast-end` from the window's end edge, `--toast-width` wide, and its
+ * toasts stack down, as wide as the column.
+ */
+[data-toast-viewport][style*="--toast-top"] {
+  top: var(--toast-top);
+  bottom: auto;
+  inset-inline: auto var(--toast-end, 1rem);
+  width: var(--toast-width, 20rem);
+  gap: 12px;
+}
+[data-toast-viewport][style*="--toast-top"] > [data-toast] {
+  width: auto;
+}
+[data-toast-viewport][style*="--toast-top"] > [data-toast][data-starting-style] {
+  translate: 0 -100%;
+}

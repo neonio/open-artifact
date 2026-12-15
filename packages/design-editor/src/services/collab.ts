@@ -6,7 +6,7 @@
 
 import type { ChromeCommand, ChromeReport } from '@openartifactsai/runtime';
 import { createCollab, type CollabAsideKind, type CollabKey } from '@openartifactsai/editor-kit';
-import { canComment, commentOnSelection, designComments, startComments, useComments } from './comments.ts';
+import { canComment, commentOnSelection, designComments, pinChoice, pinsHeld, startComments, useComments } from './comments.ts';
 import { designHistory, startHistory } from './history.ts';
 import { startCollabPresence } from './presence.ts';
 import { useDocument } from '../state/document.ts';
@@ -39,6 +39,7 @@ let started = false;
 export function startCollab(): void {
   if (started) return;
   started = true;
+  pinChoice.loadPinsChoice();
   void startComments();
   void startHistory();
   void startCollabPresence().catch(() => undefined);
@@ -58,6 +59,11 @@ export function toggleCommentMode(): void {
   else state.setOn(!state.on);
 }
 
+/** Comment mode can be turned on or off from the keyboard: comments work here and the canvas is up (not Prototype view). */
+export function commentModeOffered(): boolean {
+  return useComments.getState().available && canComment() && useView.getState().mode === 'canvas';
+}
+
 /** Ends comment mode (V, or the Select tool picked again). */
 export function leaveCommentMode(): void {
   const comments = useComments.getState();
@@ -65,11 +71,27 @@ export function leaveCommentMode(): void {
 }
 
 /** What the Shell draws for comments and history. */
-export const collabChromeReport = (): Pick<ChromeReport, 'comments' | 'history'> => designCollab.chromeReport();
+export function collabChromeReport(): Pick<ChromeReport, 'comments' | 'history'> {
+  const report = designCollab.chromeReport();
+  if (!report.comments) return report;
+  const held = pinsHeld();
+  return { ...report, comments: { ...report.comments, pins: pinChoice.pinsChoiceWord(), ...(held && { pinsHeld: held }) } };
+}
 /** Calls `report` whenever {@link collabChromeReport} may have changed. */
-export const subscribeCollab = (report: () => void): void => void designCollab.subscribe(report);
+export function subscribeCollab(report: () => void): void {
+  designCollab.subscribe(report);
+  pinChoice.usePinsChoice.subscribe(report);
+}
 /** Runs a Shell command that belongs to comments or history; returns whether it did. */
-export const handleCollabCommand = (command: ChromeCommand): boolean => designCollab.handleCommand(command);
+export function handleCollabCommand(command: ChromeCommand): boolean {
+  if (command.cmd !== 'comment_pins') return designCollab.handleCommand(command);
+  const state = useComments.getState();
+  if (state.available && !state.on && !pinsHeld()) {
+    if (!command.show && state.active) state.setActive(null);
+    pinChoice.setPinsHidden(!command.show);
+  }
+  return true;
+}
 /** Opens or closes the history panel (closing the comment list). */
 export const toggleHistoryPanel = (open?: boolean): void => designCollab.toggleHistoryPanel(open);
 /** Which collaboration panel is open on the right (a React hook). */

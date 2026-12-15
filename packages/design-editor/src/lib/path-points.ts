@@ -7,6 +7,7 @@
  * artboard's pixels (the path's screen matrix inside the artboard page).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { BezierNode } from './bezier.ts';
 
 /** One subpath: its nodes, and whether it closes back to the first. */
@@ -18,18 +19,18 @@ export interface PathRun {
 /** An affine matrix `[a, b, c, d, e, f]`: x' = a·x + c·y + e, y' = b·x + d·y + f. */
 export type PathMatrix = readonly [number, number, number, number, number, number];
 
-export const PATH_EDIT_UNSUPPORTED = 'This path can’t be edited point by point. Ask the agent to reshape it.';
-export const PATH_EDIT_REPEATED = 'This path repeats in a list, so its points can’t be edited here. Ask the agent to reshape it.';
-export const PATH_EDIT_SCRIPTED = 'A script sets this path’s shape, so edits to its points wouldn’t last. Ask the agent to reshape it.';
+export const PATH_EDIT_UNSUPPORTED = uiText('This path can\u2019t be edited point by point. Ask the agent to reshape it.');
+export const PATH_EDIT_REPEATED = uiText('This path repeats in a list, so its points can\u2019t be edited here. Ask the agent to reshape it.');
+export const PATH_EDIT_SCRIPTED = uiText('A script sets this path\u2019s shape, so edits to its points wouldn\u2019t last. Ask the agent to reshape it.');
 
 /** Why a path's points can't be edited from the canvas. */
 export type PathRefusal = 'bad' | 'far' | 'long' | 'small';
 
 export const PATH_REFUSALS: Record<PathRefusal, string> = {
-  bad: 'This path’s data can’t be read, so it can’t be edited point by point. Ask the agent to reshape it.',
-  far: 'This path reaches too far outside its artboard to edit point by point. Move it inside first.',
-  long: 'This path has too many points to edit one by one.',
-  small: 'Zoom in to edit this path point by point.',
+  bad: uiText('This path\u2019s data can\u2019t be read, so it can\u2019t be edited point by point. Ask the agent to reshape it.'),
+  far: uiText('This path reaches too far outside its artboard to edit point by point. Move it inside first.'),
+  long: uiText('This path has too many points to edit one by one.'),
+  small: uiText('Zoom in to edit this path point by point.'),
 };
 
 /** How far past its artboard (in its pixels) a path's points may reach. */

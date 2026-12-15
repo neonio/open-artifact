@@ -14,6 +14,7 @@ const MAX_DAYS = 90;
 const MAX_LINE = 1 << 20;
 
 const found = new Map<string, string>();
+const rolloutFiles = new Map<string, string>();
 
 /** `$CODEX_HOME`, else `~/.codex`. */
 export function codexHome(): string {
@@ -50,11 +51,12 @@ function firstLine(file: string): string {
   }
 }
 
-/** The `cwd` of Codex thread `thread`, from its rollout file; `null` when there is none. */
-export function codexThreadWorkspace(thread: string | null | undefined, home = codexHome()): string | null {
+/** The rollout `.jsonl` file of Codex thread `thread`, or `null` when there is none. */
+export function codexThreadRolloutFile(thread: string | null | undefined, home = codexHome()): string | null {
   if (!thread || !/^[\w-]+$/.test(thread)) return null;
-  const known = found.get(thread);
-  if (known) return known;
+  const cacheKey = `${home}\0${thread}`;
+  const cached = rolloutFiles.get(cacheKey);
+  if (cached && existsSync(cached)) return cached;
   const sessions = join(home, 'sessions');
   if (!existsSync(sessions)) return null;
   const suffix = `-${thread}.jsonl`;
@@ -66,16 +68,28 @@ export function codexThreadWorkspace(thread: string | null | undefined, home = c
         const dir = join(sessions, year, month, day);
         const name = newestFirst(dir).find((file) => file.endsWith(suffix));
         if (!name) continue;
-        try {
-          const meta = JSON.parse(firstLine(join(dir, name))) as { type?: string; payload?: { cwd?: unknown } };
-          const cwd = meta.type === 'session_meta' && typeof meta.payload?.cwd === 'string' ? meta.payload.cwd : null;
-          if (cwd) found.set(thread, cwd);
-          return cwd;
-        } catch {
-          return null;
-        }
+        const full = join(dir, name);
+        rolloutFiles.set(cacheKey, full);
+        return full;
       }
     }
   }
   return null;
+}
+
+/** The `cwd` of Codex thread `thread`, from its rollout file; `null` when there is none. */
+export function codexThreadWorkspace(thread: string | null | undefined, home = codexHome()): string | null {
+  if (!thread || !/^[\w-]+$/.test(thread)) return null;
+  const known = found.get(thread);
+  if (known) return known;
+  const file = codexThreadRolloutFile(thread, home);
+  if (!file) return null;
+  try {
+    const meta = JSON.parse(firstLine(file)) as { type?: string; payload?: { cwd?: unknown } };
+    const cwd = meta.type === 'session_meta' && typeof meta.payload?.cwd === 'string' ? meta.payload.cwd : null;
+    if (cwd) found.set(thread, cwd);
+    return cwd;
+  } catch {
+    return null;
+  }
 }

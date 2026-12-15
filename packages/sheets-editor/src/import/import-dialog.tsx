@@ -1,23 +1,22 @@
-import { Banner } from '../kit/banner.tsx';
 import { Dialog } from '../kit/dialog.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
-import { importPlanSoFar, isImportPlanComing, whyNoAgentForImport, openImportQuestionIds, openImportQuestionCount } from './import-review.ts';
-import { importProgressMessages, describeFileLines, importReviewMessages, csvFileMessages, agentUnavailableForImportWords } from './csv-file.tsx';
-import { importPlacesLeft, importDestinationOf } from './import-flow.ts';
-import { keyColumnName, sheetToImportInto, ImportCannotShow } from './destination.tsx';
-import { importRefusalWords, importPlanSummary, importNotes, importMessages, isImportChangeless } from '../messages/import.ts';
-import { ImportChangesTable } from './preview-table.tsx';
+import { whyNoAgentForImport, isImportPlanComing, openImportQuestionIds, openImportQuestionCount } from './import-review.ts';
 import {
   hasFirstPlanFailed,
   isFirstPlanLeftUndone,
   IMPORT_FILE_NAME_MAX_CHARS,
+  noRoomForImportWords,
   createTypedKeeper,
+  ImportProposalOrError,
   AgentReadingMark,
+  importStageWords,
   isWishLeftUndone,
   WishOutcomeLine,
   WishToAgentComposer,
 } from './wish-to-agent.tsx';
+import { importReviewMessages, agentUnavailableForImportWords, csvFileMessages } from './csv-file.tsx';
 import {
   previewBeingReadLabel,
   readyToApplyWords,
@@ -27,9 +26,7 @@ import {
 } from './import-picture.tsx';
 import { truncateToCleanText } from './import-basics.ts';
 import { importRecordCount } from './bring-in.ts';
-import { refusalMessageKey } from '../model/refusals.ts';
 import { useCompactLayout } from '../app/media-queries.ts';
-import { usePlanArrivalFlash } from './plan-arrival-flash.ts';
 import { focusIfStillWanted, pendingFocusTarget } from './picture-lines-and-focus.ts';
 import { useFocusRescue } from '../ui/focus-rescue.ts';
 import {
@@ -38,19 +35,18 @@ import {
   ImportReviewInDialog,
   SettledAnnouncer,
 } from './review-in-dialog.tsx';
-import { offerKeyboardWhenReady } from '../ui/keyboard-handoff.ts';
+import { watchCompositionAfterFocus } from '../ui/toolbar-tooltip.tsx';
+import { isImportWithoutRoom } from '../chips/calendar-under-cell.tsx';
 import { ContentsBox } from '../ui/contents-box.tsx';
 import { ChooseFilePane } from './choose-file-pane.tsx';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { DiscardImportDialog } from './discard-import-dialog.tsx';
 import type { DialogPopupProps } from '../kit/dialog.tsx';
 import type { ChatComposerEditorHandle } from '../kit/chat-composer.tsx';
-import type { ImportNotes } from '../messages/import.ts';
 import type { FileAwaited, ImportFile, ImportOfAFile } from '../state/initial-state.ts';
-import type { ImportChangeByHand, ImportDestinationPick } from '../state/event-reducer.ts';
+import type { ImportChangeByHand } from '../state/event-reducer.ts';
 import type { ChooseFilePaneProps } from './choose-file-pane.tsx';
-import type { ImportOnGrid, ImportOnGridDialog } from './import-on-grid.tsx';
-import type { ImportOutcomeWords } from './review-in-dialog.tsx';
+import type { ImportOnGridDialog } from './import-on-grid.tsx';
 import type { GiveFocus } from './picture-lines-and-focus.ts';
 /** What the import dialog says of the import, so that it says it again only when the import has moved on. */
 export interface ImportSayable {
@@ -64,24 +60,9 @@ export interface ImportSaid {
   words: string | false;
   times: number;
 }
-/** A banner over the proposal: why it is refused, or what to note of the changes. */
-export interface ImportBanner {
-  words: string;
-  variant: ImportNotes['variant'] | 'danger';
-}
-export interface ImportChangesInBoxProps {
-  open: ImportOfAFile;
-  hasBanner: boolean;
-}
-export interface ImportProposalInBoxProps {
-  form: ImportOnGrid;
-  open: ImportOfAFile;
-  hasBanner: boolean;
-}
 export interface ImportDialogProps extends ImportOnGridDialog {
   importOfAFile: ImportOfAFile | null;
   fileAwaited: FileAwaited | null;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   onKept: () => void;
   onFileAsked: () => void;
   onFileDropped: ChooseFilePaneProps['onDropped'];
@@ -90,90 +71,11 @@ export interface ImportDialogProps extends ImportOnGridDialog {
   wasKeyPressedLast: () => boolean;
   onCaretOwed: GiveFocus;
   onAnswered: (questionId: string, optionIndex: number) => void;
-  onDestinationPicked: (picked: ImportDestinationPick) => void;
   onChangedByHand: (change: ImportChangeByHand) => void;
   onKindsWanted: (columnIndex: number) => void;
   onWished: (wish: string) => void;
   onAskedAgain: () => void;
   onAwaitedNoLonger: () => void;
-}
-export function agentAtWorkWords(open: ImportOfAFile, columnsReadCount: number | null = null) {
-  let { plan, isTableFound, columnsReadCount: columnsRead } = importPlanSoFar(open);
-  if (!isTableFound) return importProgressMessages.tableSought();
-  return (columnsReadCount ?? columnsRead) < plan.columns.length || importPlacesLeft(open).length === 0
-    ? importProgressMessages.columnsBeingRead()
-    : importProgressMessages.placeSought();
-}
-export function mergeKeyColumnName(open: ImportOfAFile) {
-  let destination = importDestinationOf(open);
-  return destination.kind === 'sheet' && destination.how.kind === 'mergeByKey' ? keyColumnName(open, destination.how.keyColumnIndex) : null;
-}
-export function refusalWordsOfImportProposal(open: ImportOfAFile) {
-  if (isImportWithoutRoom(open)) return noRoomWords();
-  if (isImportPlanComing(open) || open.intoSheet?.kind !== 'refused') return null;
-  return importRefusalWords(open.intoSheet.refusal, sheetToImportInto(open)?.table.name ?? '', mergeKeyColumnName(open));
-}
-export function importOutcomeWords(open: ImportOfAFile) {
-  let { intoSheet } = open;
-  return intoSheet?.kind === 'changes' ? importPlanSummary(intoSheet, sheetToImportInto(open)?.table.name ?? '') : '';
-}
-export function importChangesWarning(open: ImportOfAFile) {
-  let destinationSheet = sheetToImportInto(open);
-  return !isImportPlanComing(open) && open.intoSheet?.kind === 'changes' && destinationSheet !== undefined
-    ? importNotes(open.intoSheet, destinationSheet.table.name)
-    : null;
-}
-export function importOutcomeSaid(open: ImportOfAFile): ImportOutcomeWords | null {
-  if (isImportWithoutRoom(open))
-    return {
-      atTheFoot: '',
-      heard: noRoomWords(),
-    };
-  if (importDestinationOf(open).kind === 'newSheet') return null;
-  let outcomeWords = isImportPlanComing(open) ? describeFileLines(open.table) : importOutcomeWords(open);
-  let changesWarning = importChangesWarning(open);
-  let shownWords = importWarningWords(open) ?? outcomeWords;
-  return {
-    atTheFoot: outcomeWords,
-    heard: changesWarning === null ? shownWords : [shownWords, changesWarning.words].join(' '),
-  };
-}
-export function importConfirmLabel(open: ImportOfAFile) {
-  let destination = importDestinationOf(open);
-  if (destination.kind === 'newSheet' || isImportPlanComing(open)) return importReviewMessages.import();
-  switch (destination.how.kind) {
-    case 'addRows':
-      return importMessages.addRows();
-    case 'mergeByKey':
-      return importMessages.merge();
-    case 'replaceRows':
-      return importMessages.replace();
-  }
-}
-export function importBannerElement(open: ImportOfAFile) {
-  let banner = importBannerOf(importRefusalBannerWords(open), importChangesWarning(open));
-  return banner === null
-    ? null
-    : <Banner variant={banner.variant} role="none">{banner.words}</Banner>;
-}
-export function ImportChangesInBox(props: ImportChangesInBoxProps) {
-  let { open, hasBanner } = props;
-  let destinationSheet = sheetToImportInto(open);
-  let intoSheet = destinationSheet === undefined ? null : open.intoSheet;
-  let bannerElement = hasBanner ? importBannerElement(open) : null;
-  return <div className="sheet-import-changes-in-box">{isImportWithoutRoom(open) &&
-        <ImportCannotShow headline={csvFileMessages.noRoom()} wayOn={csvFileMessages.smallerFile()} />}{intoSheet?.kind === 'changes' &&
-        destinationSheet !== undefined &&
-        <section aria-label={importMessages.previewOfChanges()} className="sheet-import-preview scroll-fade scroll-fade-hide-top scroll-fade-hide-left flex-1" data-is-empty={intoSheet.rows.length === 0 || undefined} tabIndex={intoSheet.rows.length === 0 ? -1 : 0}><ImportChangesTable changes={intoSheet} /></section>}{bannerElement !== null &&
-        <div className="shrink-0 px-xl py-md">{bannerElement}</div>}</div>;
-}
-export function ImportProposalInBox({ form, open, hasBanner }: ImportProposalInBoxProps) {
-  if (!form.cannotBeDrawn)
-    return (
-      form.proposal ??
-      (<ImportChangesInBox open={open} hasBanner={hasBanner} />)
-    );
-  return <div className="sheet-import-changes-in-box"><ImportCannotShow headline={importReviewMessages.previewNotShown()} wayOn={null} /></div>;
 }
 export function wordOfAgentForImport(open: ImportOfAFile) {
   let wasStopped = open.agent.kind === 'wasStopped';
@@ -186,27 +88,11 @@ export function importSummaryWords(open: ImportOfAFile, isWordOfAgentShown: bool
   if (isImportPlanComing(open) || isWordOfAgentShown)
     return previewBeingReadLabel(truncateToCleanText(open.table.fileName, IMPORT_FILE_NAME_MAX_CHARS));
   let outcomeHeard =
-    importOutcomeSaid(open)?.heard ??
-    readyToApplyWords(open.newSheet?.name ?? importPlanSoFar(open).plan.sheetName, importRecordCount(open), openImportQuestionIds(open).length);
+    noRoomForImportWords(open) ??
+    readyToApplyWords(open.newSheet.name, importRecordCount(open), openImportQuestionIds(open).length);
   let wordOfAgent = wordOfAgentForImport(open);
   return wordOfAgent === null ? outcomeHeard : [wordOfAgent, outcomeHeard].join(' ');
 }
-export const isNewSheetWithoutRoom = (open: ImportOfAFile) => !isImportPlanComing(open) && open.newSheet?.hasRoom === false;
-export const isImportWithoutRoom = (open: ImportOfAFile) =>
-  isNewSheetWithoutRoom(open) ||
-  (!isImportPlanComing(open) && open.intoSheet?.kind === 'refused' && refusalMessageKey(open.intoSheet.refusal) === 'noRoomInWorkbook');
-export const noRoomWords = () => [csvFileMessages.noRoom(), csvFileMessages.smallerFile()].join(' ');
-export const importRefusalBannerWords = (open: ImportOfAFile) => (isImportWithoutRoom(open) ? null : refusalWordsOfImportProposal(open));
-export const importWarningWords = (open: ImportOfAFile) =>
-  refusalWordsOfImportProposal(open) ??
-  (!isImportPlanComing(open) && open.intoSheet?.kind === 'changes' && isImportChangeless(open.intoSheet) ? importOutcomeWords(open) : null);
-export const importBannerOf = (refusalWords: string | null, changesWarning: ImportNotes | null): ImportBanner | null =>
-  refusalWords === null
-    ? changesWarning
-    : {
-        words: refusalWords,
-        variant: 'danger',
-      };
 export const isWishComposerShown = (open: ImportOfAFile) =>
   isImportPlanComing(open) || (open.isPlanByAgent && open.agent.kind !== 'isNotToBeHad');
 export const importDialogPopupSize = (hasImport: boolean): Pick<DialogPopupProps, 'size' | 'className'> => ({
@@ -222,13 +108,10 @@ export const IMPORT_SAID_AT_START: ImportSaid = {
   times: 0,
 };
 export const canImportBeConfirmed = (open: ImportOfAFile) =>
-  !isImportPlanComing(open) &&
-  importRecordCount(open) > 0 &&
-  (open.newSheet?.hasRoom === true || (open.intoSheet?.kind === 'changes' && !isImportChangeless(open.intoSheet)));
+  !isImportPlanComing(open) && importRecordCount(open) > 0 && open.newSheet.hasRoom;
 export const ImportDialog = React.memo(function ({
   importOfAFile,
   fileAwaited,
-  whatHasCaretAfter,
   onConfirmed,
   onDropped,
   onEscaped,
@@ -263,16 +146,8 @@ export const ImportDialog = React.memo(function ({
     [onCaretOwed],
   );
   let isRevealPlaying = onGridShown !== null && onGridShown.columnsRevealed !== null;
-  let planArrivalFlash = usePlanArrivalFlash({
-    isOpen: importOfAFile !== null,
-    isAwaited: importShown !== null && (isImportPlanComing(importShown) || isRevealPlaying),
-    isWishOut: importShown?.agent.kind === 'isAsked' && importShown.agent.wish !== null,
-    plansHeardCount: importShown?.plansHeardCount ?? 0,
-  });
-  let isPlanDrawn = onGridShown === null || onGridShown.isPlanDrawn;
-  let isKeepButtonFirst = () =>
-    importOfAFile !== null && canImportBeConfirmed(importOfAFile) && isPlanDrawn && !planArrivalFlash.isOnNow();
-  let firstFocusTarget = () => (isKeepButtonFirst() ? keepButtonRef.current : popupRef.current);
+  let isKeepButtonFirst = importOfAFile !== null && canImportBeConfirmed(importOfAFile);
+  let firstFocusTarget = () => (isKeepButtonFirst ? keepButtonRef.current : popupRef.current);
   let scrollToKeepButton = () => {
     let scroller = keepButtonRef.current?.closest(`[${SCROLLS_AROUND_PICTURE_ATTRIBUTE}]`);
     scroller?.scrollTo({
@@ -296,10 +171,9 @@ export const ImportDialog = React.memo(function ({
   let wasKeepButtonFirstRef = React.useRef(false);
   let wasReadyRef = React.useRef(false);
   React.useLayoutEffect(() => {
-    let isKeepButtonFirstNow = isKeepButtonFirst();
-    let hasKeepButtonBecomeFirst = isKeepButtonFirstNow && !wasKeepButtonFirstRef.current;
-    wasKeepButtonFirstRef.current = isKeepButtonFirstNow;
-    let isReadyNow = importOfAFile !== null && !isImportPlanComing(importOfAFile) && !isRevealPlaying && isPlanDrawn;
+    let hasKeepButtonBecomeFirst = isKeepButtonFirst && !wasKeepButtonFirstRef.current;
+    wasKeepButtonFirstRef.current = isKeepButtonFirst;
+    let isReadyNow = importOfAFile !== null && !isImportPlanComing(importOfAFile);
     let hasBecomeReady = isReadyNow && !wasReadyRef.current;
     wasReadyRef.current = isReadyNow;
     let [popup, keepButtonElement] = [popupRef.current, keepButtonRef.current];
@@ -314,7 +188,7 @@ export const ImportDialog = React.memo(function ({
     let hasTableChanged = table !== null && tableRef.current !== null && table !== tableRef.current;
     tableRef.current = table;
     let keepButtonElement = keepButtonRef.current;
-    if (hasTableChanged && !isKeepButtonFirst() && keepButtonElement?.ownerDocument.activeElement === keepButtonElement)
+    if (hasTableChanged && !isKeepButtonFirst && keepButtonElement?.ownerDocument.activeElement === keepButtonElement)
       focusElement(popupRef.current);
   });
   let wasOpenRef = React.useRef(false);
@@ -374,20 +248,14 @@ export const ImportDialog = React.memo(function ({
       wishFieldRef.current?.getElement() ??
       paneButton;
     if (focusTarget === undefined) return;
-    let focusIfLost = () => {
-      let activeElement = focusTarget.ownerDocument.activeElement;
-      if (activeElement !== null && activeElement !== popupRef.current && activeElement !== focusTarget.ownerDocument.body) return;
-      focusTarget.focus({
-        preventScroll: true,
-      });
-      if (isCompact)
-        focusTarget.scrollIntoView({
-          block: 'nearest',
-        });
-    };
-    offerKeyboardWhenReady(focusTarget, focusIfLost, {
-      onGivenUp: focusIfLost,
+    focusTarget.focus({
+      preventScroll: true,
     });
+    if (isCompact)
+      focusTarget.scrollIntoView({
+        block: 'nearest',
+      });
+    watchCompositionAfterFocus(focusTarget);
   });
   React.useEffect(() => {
     if (!isOnGrid || !isOpen) return;
@@ -411,7 +279,6 @@ export const ImportDialog = React.memo(function ({
       isKeyboardLeftOutside,
       onCaretOwed,
     );
-    caretBeforeDiscardRef.current = null;
     if (caretTarget === false || caretTarget.tabIndex >= 0) return caretTarget;
     caretTarget.focus({
       preventScroll: true,
@@ -421,20 +288,18 @@ export const ImportDialog = React.memo(function ({
   let leftToCheckId = React.useId();
   let hasSettingsLeftToCheck = importShown !== null && !isImportPlanComing(importShown) && openImportQuestionCount(importShown) > 0;
   let warningId = React.useId();
-  let warning = importShown === null ? null : importWarningWords(importShown);
+  let warning = importShown === null ? null : noRoomForImportWords(importShown);
   let describedBy = [...(warning === null ? [] : [warningId]), ...(hasSettingsLeftToCheck ? [leftToCheckId] : [])];
   let keepArea = (open: ImportOfAFile) =>
     <>{hasSettingsLeftToCheck &&
           <span id={leftToCheckId} hidden>{importReviewMessages.settingsLeftToCheck(openImportQuestionCount(open))}</span>}{warning !== null &&
           <span id={warningId} hidden>{warning}</span>}{keepButton(open)}</>;
   let keepButton = (open: ImportOfAFile) =>
-    <Button ref={keepButtonRef} variant="primary" aria-disabled={!canImportBeConfirmed(open)} aria-describedby={describedBy.length > 0 ? describedBy.join(' ') : undefined} className={`min-w-28 flex-none ${canImportBeConfirmed(open) && !planArrivalFlash.isOn && isPlanDrawn ? '' : 'opacity-50'}`} onKeyDown={(event) => {
+    <Button ref={keepButtonRef} variant="primary" aria-disabled={!canImportBeConfirmed(open)} aria-describedby={describedBy.length > 0 ? describedBy.join(' ') : undefined} className={`min-w-28 flex-none ${canImportBeConfirmed(open) ? '' : 'opacity-50'}`} onKeyDown={(event) => {
         if (event.repeat && (event.key === 'Enter' || event.key === ' ')) event.preventDefault();
       }} onClick={() => {
-        if (canImportBeConfirmed(open) && !planArrivalFlash.isOnNow() && isPlanDrawn) onConfirmed(open.plansHeardCount);
-      }}>{onGridShown !== null && (onGridShown.proposal !== null || importDestinationOf(open).kind === 'newSheet')
-          ? importDialogLabels.apply()
-          : importConfirmLabel(open)}</Button>;
+        if (canImportBeConfirmed(open)) onConfirmed(open.plansHeardCount);
+      }}>{importDialogLabels.apply()}</Button>;
   let sayable: ImportSayable | null =
     importOfAFile === null || !isOnGrid
       ? null
@@ -474,7 +339,7 @@ export const ImportDialog = React.memo(function ({
       if (isOpenAfter) return;
       setLastImport(null);
       setFileAwaitedShown(null);
-    }}><Dialog.Popup ref={popupRef} {...importDialogPopupSize(importShown !== null)} onPointerDownCapture={() => void (caretOwedToPopupRef.current = false)} initialFocus={() => {
+    }}><Layers.Dialog ref={popupRef} {...importDialogPopupSize(importShown !== null)} onPointerDownCapture={() => void (caretOwedToPopupRef.current = false)} initialFocus={() => {
         if (isOpen) {
           let focusTarget = firstFocusTarget();
           if (!focusIfStillWanted(focusTarget, isKeyboardLeftOutside, giveCaretBack)) focusElement(focusTarget);
@@ -488,15 +353,15 @@ export const ImportDialog = React.memo(function ({
         chooseButton?.focus(focusOptions);
         if (chooseButton?.ownerDocument.activeElement !== chooseButton) chooseButton?.focus(focusOptions);
         return false;
-      }} finalFocus={whatHasCaretAfter}>{importShown !== null &&
+      }}>{importShown !== null &&
           onGridShown !== null &&
           (<div role="presentation" className={`flex min-h-0 flex-1 flex-col ${isCompact ? '-mx-[var(--ui-pad-xl)] -mb-[var(--ui-pad-xl)] overflow-y-auto px-xl pb-xl' : ''}`} {...{
               [SCROLLS_AROUND_PICTURE_ATTRIBUTE]: isCompact || undefined,
-            }} {...focusRescueProps}><Dialog.Header className="mb-0">{importDialogLabels.importCsv()}</Dialog.Header><ImportReviewInDialog open={importShown} isInTabs={isCompact} picture={isOpen ? onGridShown.picture : null} zoom={onGridShown.zoom} proposal={<ImportProposalInBox form={onGridShown} open={importShown} hasBanner={!isCompact} />} errorForPicture={onGridShown.cannotBeDrawn
+            }} {...focusRescueProps}><Dialog.Header className="mb-0 after:hidden">{importDialogLabels.importCsv()}</Dialog.Header><ImportReviewInDialog open={importShown} isInTabs={isCompact} picture={isOpen ? onGridShown.picture : null} zoom={onGridShown.zoom} proposal={<ImportProposalOrError form={onGridShown} />} errorForPicture={onGridShown.cannotBeDrawn
                   ? importReviewMessages.previewNotShown()
                   : onGridShown.proposal === null && isImportWithoutRoom(importShown)
                     ? csvFileMessages.noRoom()
-                    : null} underBothTabs={onGridShown.proposal === null ? importBannerElement(importShown) : null} outcome={importOutcomeSaid(importShown)} shimmer={onGridShown.shimmer} columnsRevealed={onGridShown.columnsRevealed} lastRow={onGridShown.lastRow} isPlanDrawn={onGridShown.isPlanDrawn} hasPictureLinesUnfolded={onGridShown.hasLinesUnfolded} onRoomMeasured={onGridShown.onRoomMeasured} keepButton={keepArea(importShown)} agentAtWork={<AgentReadingMark>{agentAtWorkWords(importShown, onGridShown.columnsRevealed)}</AgentReadingMark>} agentAtWorkInWords={agentAtWorkWords(importShown, onGridShown.columnsRevealed)} wishToAgent={isWishComposerShown(importShown) || isWishLeftUndone(importShown)
+                    : null} whyNot={warning} shimmer={onGridShown.shimmer} columnsRevealed={onGridShown.columnsRevealed} lastRow={onGridShown.lastRow} hasPictureLinesUnfolded={onGridShown.hasLinesUnfolded} onRoomMeasured={onGridShown.onRoomMeasured} keepButton={keepArea(importShown)} agentAtWork={<AgentReadingMark>{importStageWords(importShown)}</AgentReadingMark>} agentAtWorkInWords={importStageWords(importShown)} wishToAgent={isWishComposerShown(importShown) || isWishLeftUndone(importShown)
                     ? (<ContentsBox onFocus={(event) => {
                           let target: EventTarget = event.target;
                           isCaretInWishAreaRef.current = true;
@@ -505,8 +370,8 @@ export const ImportDialog = React.memo(function ({
                           isCaretInWishAreaRef.current = false;
                           isCaretInWishFieldRef.current = false;
                         }}><WishOutcomeLine open={importShown} leftUndoneRef={leftUndoneRef} />{isWishComposerShown(importShown) &&
-                            <div className="px-px"><WishToAgentComposer open={importShown} isPlayed={onGridShown.columnsRevealed !== null} typedKept={typedKeeper} fieldRef={wishFieldRef} buttonsRef={wishButtonsRef} onWished={dialogProps.onWished} onAwaitedNoLonger={dialogProps.onAwaitedNoLonger} /></div>}</ContentsBox>)
-                    : null} onDiscarded={onDropped} wordOfAgent={wordOfAgentForImport(importShown)} onAskedAgain={hasFirstPlanFailed(importShown) ? dialogProps.onAskedAgain : null} onKindsWanted={dialogProps.onKindsWanted} onAnswered={dialogProps.onAnswered} onDestinationPicked={dialogProps.onDestinationPicked} onChangedByHand={dialogProps.onChangedByHand} onColumnsPointedAt={onGridShown.onColumnsPointedAt} onNoRowPointedAt={onGridShown.onNoRowPointedAt} onColumnWanted={onGridShown.onColumnWanted} onRowWanted={onGridShown.onRowWanted} firstTextCells={onGridShown.firstTextCells} columnsUnfolded={onGridShown.columnsUnfolded} onLeftOutShown={onGridShown.onLeftOutShown} /></div>)}{importShown === null &&
+                            <div className="px-px"><WishToAgentComposer open={importShown} typedKept={typedKeeper} fieldRef={wishFieldRef} buttonsRef={wishButtonsRef} onWished={dialogProps.onWished} onAwaitedNoLonger={dialogProps.onAwaitedNoLonger} /></div>}</ContentsBox>)
+                    : null} onDiscarded={onDropped} wordOfAgent={wordOfAgentForImport(importShown)} onAskedAgain={hasFirstPlanFailed(importShown) ? dialogProps.onAskedAgain : null} onKindsWanted={dialogProps.onKindsWanted} onAnswered={dialogProps.onAnswered} onChangedByHand={dialogProps.onChangedByHand} onColumnsPointedAt={onGridShown.onColumnsPointedAt} onNoRowPointedAt={onGridShown.onNoRowPointedAt} onColumnWanted={onGridShown.onColumnWanted} onRowWanted={onGridShown.onRowWanted} firstTextCells={onGridShown.firstTextCells} columnsUnfolded={onGridShown.columnsUnfolded} onLeftOutShown={onGridShown.onLeftOutShown} /></div>)}{importShown === null &&
           fileAwaitedShown !== null &&
-          <><Dialog.Header>{importReviewMessages.titleWithNoFile()}</Dialog.Header><ChooseFilePane fileAwaited={fileAwaitedShown} chooseRef={chooseButtonRef} onChoose={onFileAsked} onDropped={onFileDropped} /><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /></Dialog.Footer></>}<DiscardImportDialog isAsked={importOfAFile?.isDiscardAsked === true} whatHasCaretAfter={whatHasCaretAfterDiscard} onKept={onKept} onDropped={onDropped} /><SettledAnnouncer words={saidState.words} timesSaid={saidState.times} inPageOf={popupRef} isFocusYetToMove={importOfAFile !== null && canImportBeConfirmed(importOfAFile) && !isRevealPlaying && (planArrivalFlash.isOn || !isPlanDrawn)} /></Dialog.Popup></Dialog.Root>;
+          <><Dialog.Header>{importReviewMessages.titleWithNoFile()}</Dialog.Header><ChooseFilePane fileAwaited={fileAwaitedShown} chooseRef={chooseButtonRef} onChoose={onFileAsked} onDropped={onFileDropped} /><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /></Dialog.Footer></>}<DiscardImportDialog isAsked={importOfAFile?.isDiscardAsked === true} whatHasCaretAfter={whatHasCaretAfterDiscard} onKept={onKept} onDropped={onDropped} /><SettledAnnouncer words={saidState.words} timesSaid={saidState.times} inPageOf={popupRef} /></Layers.Dialog></Dialog.Root>;
 });

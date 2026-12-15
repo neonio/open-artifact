@@ -704,3 +704,13 @@
     animation: none;
   }
 }
+
+.wb-crop-bar button[data-icon-only] {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+.wb-crop-bar button[aria-expanded='true'] {
+  background: var(--wb-select-soft);
+}

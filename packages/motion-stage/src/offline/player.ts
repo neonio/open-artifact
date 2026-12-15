@@ -53,13 +53,13 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
   ready.catch(() => undefined);
 
   const duration = (): number => meta?.duration ?? 0;
-  const show = (): void => port?.send({ type: 'render', seq: ++seq, t: played(at), playing });
+  const show = (): void => port?.send({ type: 'render', seq: ++seq, t: played(at), playing, ...(meta?.speed ? { pace: meta.speed } : {}) });
 
   const tick = (): void => {
     ticking = 0;
     if (!playing) return;
     const heard = audio?.now() ?? null;
-    at = heard ?? started.t + (performance.now() - started.real) / 1000;
+    at = heard ?? started.t + ((performance.now() - started.real) * (meta?.speed ?? 1)) / 1000;
     if (at >= duration()) {
       at = duration();
       stop();
@@ -79,7 +79,7 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
     playing = true;
     started = { real: performance.now(), t: at };
     try {
-      audio?.start(played(at));
+      audio?.start(played(at), meta?.speed);
     } catch (error) {
       console.warn('the film’s sound did not start: ' + String(error));
     }
@@ -103,15 +103,15 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
         if (message.version !== STAGE_PROTOCOL_VERSION) settle.reject(new Error('the stage speaks version ' + message.version + ', not ' + STAGE_PROTOCOL_VERSION));
         return;
       case 'ready': {
-        meta = message.meta;
         const loaded = message.meta;
-        void (audio?.prepare(message.score, message.narration, loaded.duration, message.clips ?? []) ?? Promise.resolve()).then(
-          () => undefined,
-          (error: unknown) => console.warn('the film’s sound could not be prepared, so it plays silent: ' + String(error)),
-        );
-        settle.resolve(loaded);
-        show();
-        if (wantsPlay) begin();
+        void (audio?.prepare(message.score, message.narration, loaded.duration, message.clips ?? []) ?? Promise.resolve())
+          .catch((error: unknown) => console.warn('Could not prepare audio', error))
+          .then(() => {
+            meta = loaded;
+            settle.resolve(loaded);
+            show();
+            if (wantsPlay) begin();
+          });
         return;
       }
       case 'console':
@@ -122,11 +122,12 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
         if (message.phase === 'load' && !meta) settle.reject(new Error(message.message));
         return;
       case 'link':
-        window.open(message.href, '_blank', 'noopener,noreferrer');
+        // Offline playback never opens links on behalf of the animation.
         return;
       case 'navigating':
         stop();
         return;
+      case 'pong':
       case 'presented':
       case 'frame':
       case 'frame-error':
@@ -135,6 +136,7 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
       case 'looked':
       case 'clip-sound':
       case 'titles':
+      case 'typed':
         return;
       default: {
         const never: never = message;
@@ -160,7 +162,7 @@ export function mountPlayer(options: PlayerOptions): OfflinePlayer {
       if (playing) {
         audio?.stop();
         started = { real: performance.now(), t: at };
-        audio?.start(played(at));
+        audio?.start(played(at), meta?.speed);
       }
       show();
     },

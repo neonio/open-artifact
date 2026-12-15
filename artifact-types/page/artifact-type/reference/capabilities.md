@@ -82,6 +82,8 @@ Always granted (also as `use('self')`).
 ### `downloads`: a file for the viewer to save
 
 - `save({ filename, data })`: `data` is a string, a `Blob`, bytes, or anything JSON. The browser saves it.
+  A site checks current permissions before downloading. Handle `not_writer` when the owner has disabled exports for
+  viewers. If the permission check fails, prompt the person to try again.
 
 ### `user`: who is viewing
 
@@ -100,7 +102,7 @@ Messages are not stored; use `db` for anything that must last.
   A host that keeps no such list leaves it out, so check `room.participants` before calling it.
 - `connected()`, `onConnection(fn)`: whether this view reaches the others now (true once the page has loaded).
 - `join(name)`: a sub-room, with topics of its own.
-- `sendToAgentSession(data)`, `canSendToAgentSession()`: hand something to the agent's session.
+- `canSendToAgentSession()` checks for permission and an available session. Use `sendToAgentSession(data)` when it returns true.
 
 ### `comments`: threads on the page
 
@@ -109,9 +111,19 @@ Comment threads are kept in `<root>/comments.json`; the person writes them in th
 
 - `list()`, `create({ anchor, label, text })`, `reply(threadId, text)`, `resolve(threadId, resolved?)`,
   `delete(threadId, commentId?)`.
-- `sendToAgent(…)`, `canSendToAgent()`: send a thread to the agent.
+- Offer sending when `await canSendToAgent()` returns `available`. A site's owner can enable it for editors. The
+  other results are `off`, `writers_only` and `no_session`.
+- `sendToAgent({ threadId })` sends an existing discussion. Include `text` only to add a message. The host returns
+  `threadId`, `commentId` and a status. `inbox` means the agent has yet to collect it. With `failed` the comment
+  was saved and delivery failed. With `unknown` check the discussion before deciding to resend.
+- For a call adding text, supply a fresh `operation` key (16–64 letters, digits, underscores or hyphens).
+  If the answer is lost, retry the same call with that key to recover the saved comment. For a known failure,
+  retry delivery with just `threadId`.
 - `onSendToAgent(listener)` returns an unsubscribe function. Return `{ handled: true, reply }` to finish the send locally, or `{ reply }` to let it continue to the agent. On an unhandled send, the first valid reply (500 UTF-8 bytes) is kept; the agent gets only the person's comment.
-- `openComposer(…)`, `anchorFor(element, event)`, `customAnchors(…)`: let the page place comments itself.
+- `openComposer(…)`, `anchorFor(element, event)`, `customAnchors(…)`: let the page place comments itself. A comment
+  on an `anchorFor` anchor (or the element the composer or a custom pin is on) is stored with that element as its
+  `target` (id or selector, kind, words, box in page pixels), which the agent reads; a page's own anchor object is kept
+  as it is.
 
 ### `sample`: ask a model to write
 
@@ -277,6 +289,43 @@ Always granted.
   `request()` with no names asks nothing. For browser permissions (camera, microphone, …) the browser's own state.
 - `manage()`: for a page that declares `sample`, opens the AI models panel, where the person changes the source or
   stops allowing the page; otherwise it does nothing.
+
+### `hot`: the page across a change of its files
+
+Always there, as `window.openArtifacts.hot` (and `use('hot')`), and never declared. When the artifact's files change,
+open views reload and keep the page's scroll and the scroll of boxes with an `id`. A focused `textarea` or text,
+search, URL or telephone input with a stable `id` keeps the person's draft (up to 8,192 UTF-16 code units) and
+selection when its type, name and default are unchanged. A value set by the new page takes precedence. Sensitive
+fields, including those marked `autocomplete="off"`, are excluded. Restoring a draft does not dispatch an `input`
+event. If a form derives other state from typing, use `hot.snapshot` and `hot.ready` to restore the form and
+recompute that state (for example, whether Save is enabled) without repeating writes.
+
+- `snapshot(fn)`: `fn({ timeoutMs })` runs just before the view is replaced. Return (or resolve to, within
+  `timeoutMs`) plain JSON of at most 256 KB; the next view of the same page in the same tab gets it as `data`.
+- `ready(start)`: runs `start(data)` once, after the current script. A promise it returns holds the view back until
+  it settles, for at most 5 seconds.
+- `data`: what the replaced view handed over, or `{}` on a fresh load. `from`: null on a fresh load, otherwise
+  `{ ver, handoff, note? }`, where `handoff` is `ok`, `empty` (no `snapshot`), `snapshot_error`, `snapshot_timeout`,
+  `unclonable`, `oversize` or `unavailable` (no session storage). `gen`: how many handovers led here.
+  `signal`: an `AbortSignal` aborted as the view is about to be replaced.
+- `accept(handle)`: the page decides what a change does. `handle(update)` gets `from.ver`, `to.ver` and `changed`
+  (paths, or null) and calls one of `update.adopt()` (stay; the address moves to the new version, so relative URLs
+  load the new files: fetch what changed and apply it), `update.defer()` (stay as it is until the page calls
+  `restart()`) or `update.restart({ note? })` (reload). Deciding nothing, deciding too late or throwing reloads.
+- `restart({ note?, required? })`: reload now, handing over the snapshot. `note` (lowercase letters, digits and
+  `._:-`, at most 64) comes back in the next view's `from.note`; `required: "hard-reload"` hands nothing over.
+
+```js
+const hot = window.openArtifacts?.hot;
+hot?.accept(async (update) => {
+  if (update.changed?.length === 1 && update.changed[0] === 'scores.json') {
+    update.adopt();                                    // fetch('scores.json') now reads the new file
+    render(await (await fetch('scores.json')).json());
+  } else {
+    update.restart();
+  }
+});
+```
 
 ## Declared, but not served on this computer
 

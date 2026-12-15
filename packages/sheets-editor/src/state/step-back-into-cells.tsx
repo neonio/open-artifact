@@ -1,6 +1,7 @@
 import type { SheetController } from './controller.ts';
 import * as React from 'react';
 import { doesKeyStepBackIntoCells } from './escape.ts';
+import { InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import { cellsInSightText } from '../i18n/notice-labels.ts';
 import { DEFAULT_ROW_HEIGHT } from '../grid/cell-metrics-values.ts';
@@ -33,6 +34,7 @@ export function useStepBackIntoCells({ store, gridRef, isSteppedOut }: StepBackI
 }
 export function ReadersScroller(props: ReadersScrollerProps) {
   let { store, form } = props;
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let { scroll, pagesTurnedForReader: pagesTurned } = props.grid;
   let scrollerRef = React.useRef<HTMLDivElement>(null);
   let acrossRef = React.useRef<HTMLDivElement>(null);
@@ -99,14 +101,19 @@ export function ReadersScroller(props: ReadersScrollerProps) {
     scrollerAcross.addEventListener('scroll', onScroll, {
       passive: true,
     });
-    for (let kind of READER_TOUCH_EVENTS) document.addEventListener(kind, waitToSettle, READER_TOUCH_LISTENER_OPTIONS);
+    let waitToSettleOnTouch = ({ target }: Event) => {
+      if (isPolishOn && form === 'one' && isAtRest() && target instanceof Element && isOutsideGrid(target)) return;
+      waitToSettle();
+    };
+    for (let kind of READER_TOUCH_EVENTS)
+      document.addEventListener(kind, waitToSettleOnTouch, READER_TOUCH_LISTENER_OPTIONS);
     return () => {
       scroller.removeEventListener('scroll', onScroll);
       scrollerAcross.removeEventListener('scroll', onScroll);
       for (let kind of READER_TOUCH_EVENTS)
-        document.removeEventListener(kind, waitToSettle, READER_TOUCH_LISTENER_OPTIONS);
+        document.removeEventListener(kind, waitToSettleOnTouch, READER_TOUCH_LISTENER_OPTIONS);
     };
-  }, [store, waitToSettle]);
+  }, [store, waitToSettle, isAtRest, isPolishOn, form]);
   React.useEffect(() => () => clearTimeout(settleTimer.current), []);
   if (form === 'off')
     return <>{props.children}</>;
@@ -235,6 +242,9 @@ export const readerScrollDeltas = (
 });
 export const READER_NO_ROOM_ATTRIBUTE = 'data-has-no-room';
 export const READER_SCROLLER_CLASS = 'sheet-scrolled-for-readers';
+
+/** Whether an element lies outside the grid. */
+export const isOutsideGrid = (element: Element): boolean => element.closest('.sheet-grid') === null;
 export const READER_SIGHT_SETTLE_MS = 2500;
 export const readerSightSaid = (said: SaidOfReaderPage, grid: GridForReader): SaidOfReaderPage => ({
   pagesTurned: grid.pagesTurnedForReader,

@@ -21,7 +21,7 @@ export interface Marks {
   highlight?: string;
   /** A link: its href. */
   link?: string;
-  /** A text colour: one of TEXT_COLORS, the five the page's colour menu offers. */
+  /** A text colour: one of TEXT_COLORS, the ones the page's colour menu offers. */
   textColor?: string;
   /** A point size, as text ("11", "10.5"). */
   fontSize?: string;
@@ -37,7 +37,37 @@ export type MarkName = (typeof MARK_ORDER)[number];
  * The text colours, by name, with the colour the page draws each in on a light page. Printing and
  * Word take these; the page keeps only the name, and drops a colour it doesn't know.
  */
-export const TEXT_COLORS: Record<string, string> = { red: '8e2626', yellow: '734500', green: '006300', teal: '065f49', purple: '4a3aa7' };
+export const TEXT_COLORS: Record<string, string> = {
+  red: '8e2626',
+  yellow: '734500',
+  green: '006300',
+  teal: '065f49',
+  purple: '4a3aa7',
+  grey: '5e5e5e',
+  orange: '90370f',
+  pink: '902552',
+};
+/** The highlight colours, by name, with the fill printing and Word use. No name (`''`) is yellow. */
+export const HIGHLIGHT_COLORS: Record<string, string> = {
+  yellow: 'fff2a8',
+  green: 'd3f0d0',
+  blue: 'd4e6fa',
+  pink: 'fadbe8',
+  purple: 'e4ddfb',
+  grey: 'e6e4df',
+  red: 'f9dcdc',
+  orange: 'fbe2d5',
+  teal: 'cff1e8',
+};
+/** Colours only the page's colour menu sets: an agent asking for one is refused like any colour the page lacks. */
+export const PAGE_ONLY_COLORS = { textColor: ['grey', 'orange', 'pink'], highlight: ['red', 'orange', 'teal'] } as const;
+/** `''` or a highlight colour's name as the page spells it (yellow is `''`); undefined for anything else. */
+export const highlightColorOf = (value: unknown): string | undefined => {
+  const name = value === undefined || value === null ? '' : typeof value === 'string' ? value.trim().toLowerCase() : undefined;
+  if (name === undefined) return undefined;
+  if (name === '' || name === 'yellow') return '';
+  return Object.hasOwn(HIGHLIGHT_COLORS, name) ? name : undefined;
+};
 /** `red`, `Red`: the colour's name as the page spells it; undefined for anything else. */
 export const textColorOf = (value: unknown): string | undefined => {
   const name = typeof value === 'string' ? value.trim().toLowerCase() : '';
@@ -47,11 +77,14 @@ export const textColorOf = (value: unknown): string | undefined => {
 /**
  * A part of an open suggestion: words or blocks proposed to go in (`ins`, not in the doc yet), or words or blocks in the
  * doc proposed to go (`del`). Every item of a suggested block carries it too: a block proposed whole has all its words
- * proposed with it, which is how the page tells a new paragraph from a new paragraph break.
+ * proposed with it, which is how the page tells a new paragraph from a new paragraph break. The person's own
+ * suggestions hold more kinds (see ProposalOp).
  */
 export interface Proposal {
   id: string;
-  op: 'ins' | 'del';
+  op: 'ins' | 'del' | 'join' | 'wrap' | 'unwrap' | `fmt:${string}` | `set:${string}`;
+  /** On a block struck whole: someone wrote in it since, so accepting the deletion keeps it. */
+  written?: true;
 }
 /** An open suggestion: who laid it (the person's address) and when; `via: 'agent'` = an agent laid it. */
 export interface SuggestionInfo {
@@ -69,7 +102,23 @@ export interface Char {
   marks?: Marks;
   suggest?: Proposal;
 }
-export type AtomType = 'hardBreak' | 'mention' | 'date' | 'dropdown' | 'media';
+export type AtomType = 'hardBreak' | 'mention' | 'date' | 'dropdown' | 'media' | 'footnote';
+
+/**
+ * A footnote pairs a number in the text (a `footnote` atom) with its note: paragraphs at the root's end that carry the
+ * same key in their `footnote` attribute. The key is a whole number that names the pair; the page numbers footnotes in
+ * the order their numbers first appear, whatever the keys.
+ */
+export const FOOTNOTE_KEY_MAX = 4294967295;
+/** A footnote's key from a stored or written value: a whole number in range, or digits that spell one; else null. */
+export function footnoteKeyOf(value: unknown): number | null {
+  let key = value;
+  if (typeof value === 'string') {
+    const digits = value.trim();
+    key = digits !== '' && digits[0] !== '0' && [...digits].every(ch => ch >= '0' && ch <= '9') ? Number(digits) : null;
+  }
+  return typeof key === 'number' && Number.isSafeInteger(key) && key > 0 && key <= FOOTNOTE_KEY_MAX ? key : null;
+}
 export interface Atom {
   id: string;
   atom: AtomType;
@@ -231,8 +280,9 @@ export function suggestionAsOf(blocks: Block[], id: string): string {
 
 /**
  * The tab as it reads with no suggestion taken: proposed words and blocks left out, words and blocks proposed to go
- * kept as plain ones. Exports, printing, the history's preview and the find bar read this; the page and an agent's
- * view read the suggestions themselves.
+ * kept as plain ones, words a paragraph break moved back on the text block before it, joins and format changes not
+ * made. Exports, printing, the history's preview and the find bar read this; the page and an agent's view read the
+ * suggestions themselves.
  */
 export function committed(doc: DocState): DocState {
   if (!proposalIds(doc.blocks).length) return doc;
@@ -241,11 +291,23 @@ export function committed(doc: DocState): DocState {
     const { suggest: _suggest, ...rest } = item;
     return rest as T;
   };
+  const kept = (inline: Inline[]) => inline.filter(item => item.suggest?.op !== 'ins').map(plain);
+  // The text block written last: where the words of a paragraph break go back.
+  let lastText: Block | null = null;
   const keep = (blocks: Block[]): Block[] =>
     blocks.flatMap(block => {
+      if (isBreak(block) && lastText) {
+        lastText.inline!.push(...kept(block.inline!));
+        return [];
+      }
       if (block.suggest?.op === 'ins') return [];
+      // A quote, list or caption proposed round blocks already there: they stand as they did, outside it.
+      if (block.suggest?.op === 'wrap') return keep(block.type === 'list' ? (block.children ?? []).flatMap(item => item.children ?? []) : (block.children ?? []));
       const { suggest: _suggest, ...out } = block;
-      if (block.inline) out.inline = block.inline.filter(item => item.suggest?.op !== 'ins').map(plain);
+      if (block.inline) {
+        out.inline = kept(block.inline);
+        lastText = out;
+      }
       if (block.children) {
         out.children = keep(block.children);
         // A container left with nothing: everything in it was proposed. A cell keeps an empty paragraph.
@@ -455,6 +517,8 @@ function atomXml(item: Atom): string {
       return `<dropdown${attrString({ ...attrs, enum: a.enum ?? undefined, index: a.index ?? undefined })}/>`;
     case 'media':
       return `<media${attrString({ ...attrs, ...a })}/>`;
+    case 'footnote':
+      return `<footnote${attrString({ ...attrs, footnote: a.footnote ?? undefined })}/>`;
   }
 }
 
@@ -477,8 +541,11 @@ function proposed(pieces: Piece[], form: 'page' | 'agent', around: Proposal | un
     while (end < pieces.length && sameProposal(pieces[end]!.suggest, suggest)) end++;
     const inner = wrapped(pieces.slice(index, end));
     if (!suggest || (form === 'agent' && sameProposal(suggest, around))) out += inner;
-    else if (form === 'page') out += `<suggest suggestId='${escapeAttr(suggest.id)}' op='${suggest.op}'>${inner}</suggest>`;
-    else out += `<${suggest.op} s='${escapeAttr(suggest.id)}'>${inner}</${suggest.op}>`;
+    else if (form === 'page') out += `<suggest suggestId='${escapeAttr(suggest.id)}' op='${escapeAttr(suggest.op)}'>${inner}</suggest>`;
+    else {
+      const [open, close] = proposalTags(suggest);
+      out += `${open}${inner}${close}`;
+    }
     index = end;
   }
   return out;
@@ -531,7 +598,7 @@ export function blockXml(block: Block, options: XmlOptions = {}, around?: Propos
   // A suggested block is named once, at the top of what it adds or strikes (the page counts every block that carries it
   // as one more block on the card); the words inside carry it all the way down.
   if (block.suggest && !sameProposal(block.suggest, around))
-    Object.assign(attrs, form === 'page' ? { suggestId: block.suggest.id, suggestOp: block.suggest.op } : { suggest: block.suggest.op, s: block.suggest.id });
+    Object.assign(attrs, form === 'page' ? { suggestId: block.suggest.id, suggestOp: block.suggest.op } : proposalBlockAttrs(block.suggest));
   const open = `<${block.type}${attrString(attrs)}`;
   const inside = block.suggest ?? around;
   if (block.inline) {
@@ -635,3 +702,48 @@ function blockFromDisk(block: DiskBlock): Block {
 const withSuggestions = (suggestions: Record<string, SuggestionInfo> | undefined) => (suggestions && Object.keys(suggestions).length ? { suggestions: structuredClone(suggestions) } : {});
 export const docToDisk = (doc: DocState): DiskDoc => ({ rev: doc.rev, blocks: doc.blocks.map(blockToDisk), ...withSuggestions(doc.suggestions) });
 export const docFromDisk = (disk: DiskDoc): DocState => ({ rev: disk.rev, blocks: disk.blocks.map(blockFromDisk), ...withSuggestions(disk.suggestions) });
+
+// -- what a part of a suggestion does --
+
+/**
+ * Beyond `ins` and `del`, the person's own suggestions hold more kinds of part: a block proposed to join the text block
+ * before it (`join`, a paragraph break taken out); words whose formatting is proposed to change (`fmt:+bold -italic`,
+ * see format-changes.ts); a quote, list or caption proposed round blocks already there (`wrap`, on the container: its
+ * blocks stand outside it until it is accepted) or proposed to go while its blocks stay (`unwrap`); and a picture whose
+ * settings are proposed to change (`set:{"align":"center"}`, see settings.ts).
+ */
+export type ProposalOp = Proposal['op'];
+
+/** Words whose look a suggestion changes: the op names the change. */
+export function isFormatProposal(proposal?: Proposal): boolean {
+  return proposal?.op.startsWith('fmt:') === true;
+}
+
+/**
+ * A text block a suggestion adds that holds words not its own: a paragraph break (Enter inside a paragraph). The words
+ * after the break were in the doc before it; taken back, they go onto the end of the text block before.
+ */
+export function isBreak(block: Block): boolean {
+  const own = block.suggest;
+  return own?.op === 'ins' && (block.inline ?? []).some(item => !sameProposal(item.suggest, own));
+}
+
+/**
+ * How an agent's view names a suggestion on a block: its op, except a setting change, which reads `suggest='attr'` with
+ * the new values in `proposed`.
+ */
+export function proposalBlockAttrs(suggest: Proposal): Record<string, string> {
+  if (suggest.op.startsWith('set:')) return { suggest: 'attr', s: suggest.id, proposed: suggest.op.slice('set:'.length) };
+  return { suggest: suggest.op, s: suggest.id };
+}
+
+/**
+ * The element an agent's view wraps a suggestion's words in: `<ins s='…'>`, `<del s='…'>`, or for a format change
+ * `<fmt s='…' change='+bold -italic'>`. Answers the opening and the closing tag.
+ */
+export function proposalTags(suggest: Proposal): [string, string] {
+  const s = escapeAttr(suggest.id);
+  if (isFormatProposal(suggest)) return [`<fmt s='${s}' change='${escapeAttr(suggest.op.slice('fmt:'.length))}'>`, '</fmt>'];
+  if (suggest.op.startsWith('set:')) return [`<attr s='${s}' proposed='${escapeAttr(suggest.op.slice('set:'.length))}'>`, '</attr>'];
+  return [`<${suggest.op} s='${s}'>`, `</${suggest.op}>`];
+}

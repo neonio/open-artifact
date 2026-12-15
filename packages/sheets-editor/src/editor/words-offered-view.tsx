@@ -5,6 +5,9 @@ import { entryFontStyle } from '../grid/cell-drawing.tsx';
 import { afterNextFrameOrTimeout } from '../utils/next-frame.ts';
 import { isSameCell } from '../selection/model.ts';
 import { useSuggestionLabel, suggestionGoneText, suggestionHeardAs, tabKeyLabel } from '../i18n/menu-labels.ts';
+import { isPageHiddenNow, listenToPageShown } from '../store/sheet-connection.ts';
+import { PulseDot } from '../kit/pulse-dot.tsx';
+import { translateMessage } from '../i18n/messages.ts';
 import { OFFER_ANNOUNCE_DELAY_MS } from '../formulas/from-words/offer-list.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import { TAP_HOLD_LIMIT_MS } from '../selection/finger-taps.ts';
@@ -12,19 +15,14 @@ import { type EntryEditorElement, isTextInputOrEntryEditor } from '../dom/entry-
 import type { GridOfPage, WordsOfferedShown } from '../view/page-view.ts';
 import type { WordsOffered as WordsOfferedOfPage } from '../state/initial-state.ts';
 import type { SheetController } from '../state/controller.ts';
-import type { CellEntryTyped } from '../state/event-reducer.ts';
+import type { CellEntryTyped, ChangedSheetSeen } from '../state/event-reducer.ts';
+import type { ListedSheet } from '../view/page-view.ts';
 import { IS_IOS_BROWSER } from '../grid/cell-drawing-values.ts';
 import { zeroSizedTouchPointer } from '../app/synthetic-grid-touch.ts';
 /** The grid's entry box the words offered are laid over. */
 export type GridOfWordsOffered = Pick<GridOfPage, 'body' | 'editorKeepsClear' | 'editorBox' | 'editorScale' | 'editorFormat'>;
 /** The words offered as they were last shown. */
 export type WordsOfferedSeen = Pick<WordsOfferedOfPage, 'cellId' | 'typed' | 'offered'>;
-/** A press that may end on the button over the words offered: whether it began on it, and when it came down and was let go (no time for a mouse). */
-export interface WordsOfferedPress {
-  beganOnButton: boolean;
-  cameDownAtMs: number | null;
-  wasLetGoAtMs: number | null;
-}
 /** The field an entry is typed in. */
 export type EntryTextField = HTMLInputElement | HTMLTextAreaElement;
 export interface WordsOfferedProps {
@@ -44,6 +42,10 @@ export interface WordsOfferedAnnouncerProps {
   hasGone: boolean;
   isKeyDrawn: boolean;
 }
+export interface AgentSparkMarkProps {
+  className?: string;
+}
+export type SheetSeenOrNot = Pick<ListedSheet, 'sheetId' | 'isShown' | 'isChangedSinceSeen' | 'hasTab'>;
 export interface RestOfWordsOfferedProps {
   rest: string;
   keyIs: 'leftOut' | 'seen' | 'unseen';
@@ -69,9 +71,10 @@ export function wordsOfferedPlaceProps({
   };
 }
 export function WordsOffered({ grid, offered, isKeyDrawn, store }: WordsOfferedProps) {
-  let { body, clearBodyHeight, editorLineCount, editorScale } = grid;
+  let { body, clearBodyHeight, editorLineCount, editorScale, editorBox } = grid;
   let wordsRef = React.useRef<HTMLSpanElement>(null);
-  let [bodyRight, bodyBottom] = [body.left + body.width + 1, body.top + clearBodyHeight + 1];
+  let bodyWidth = Math.max(body.width, (editorBox?.showsIn.left ?? 0) + (editorBox?.showsIn.width ?? 0));
+  let [bodyRight, bodyBottom] = [body.left + bodyWidth + 1, body.top + clearBodyHeight + 1];
   React.useLayoutEffect(() => {
     if (offered === null) return;
     let wordsElement = wordsRef.current;
@@ -146,57 +149,37 @@ export function WordsOffered({ grid, offered, isKeyDrawn, store }: WordsOfferedP
     lastShown !== null && isSameCell(lastShown.cellId, offered.cellId) && lastShown.typed === offered.typed && lastShown.offered === offered.offered;
   return <span ref={wordsRef} aria-hidden className="sheet-words-offered" {...placeProps}><span className="invisible">{offered.typed}</span><RestOfWordsOffered rest={offered.rest} keyIs={!isKeyDrawn ? 'leftOut' : offered.isShown || wasShownBefore ? 'seen' : 'unseen'} /></span>;
 }
-export function trackWordsOfferedPresses(ownerDocument: Document, pressRef: React.RefObject<WordsOfferedPress | null>): () => void {
-  let onPointerDown = (value: PointerEvent) => {
-    pressRef.current = pressOnFormulaButton(value, isOnWordsOfferedButton(value.target));
-  };
-  let onPointerUp = ({ timeStamp }: PointerEvent) => {
-    pressRef.current =
-      pressRef.current === null
-        ? NO_WORDS_OFFERED_PRESS
-        : {
-            ...pressRef.current,
-            wasLetGoAtMs: timeStamp,
-          };
-  };
-  let onPointerCancel = () => {
-    pressRef.current = NO_WORDS_OFFERED_PRESS;
-  };
-  let onClick = () => {
-    pressRef.current = null;
-  };
-  ownerDocument.addEventListener('pointerdown', onPointerDown, true);
-  ownerDocument.addEventListener('pointerup', onPointerUp, true);
-  ownerDocument.addEventListener('pointercancel', onPointerCancel, true);
-  ownerDocument.addEventListener('click', onClick);
-  return () => {
-    ownerDocument.removeEventListener('pointerdown', onPointerDown, true);
-    ownerDocument.removeEventListener('pointerup', onPointerUp, true);
-    ownerDocument.removeEventListener('pointercancel', onPointerCancel, true);
-    ownerDocument.removeEventListener('click', onClick);
-  };
-}
 export function WordsOfferedButton({ grid, offered, isKeyDrawn, onPressed }: WordsOfferedButtonProps) {
-  let pressRef = React.useRef<WordsOfferedPress | null>(null);
-  let stopTrackingRef = React.useRef<(() => void) | null>(null);
-  let holderRef = React.useCallback((holder: HTMLSpanElement | null) => {
-    stopTrackingRef.current?.();
-    pressRef.current = null;
-    stopTrackingRef.current = holder === null ? null : trackWordsOfferedPresses(holder.ownerDocument, pressRef);
-  }, []);
   let placeProps = wordsOfferedPlaceProps(grid);
   if (placeProps === null || offered === null || isKeyDrawn) return null;
   let { style: placeStyle } = placeProps;
-  return <><span ref={holderRef} hidden />{offered.isShown &&
-        (<span className="sheet-words-offered" data-holds-only-button {...placeProps} style={grid.editorScale > 1
-              ? placeStyle
-              : {
-                  ...placeStyle,
-                  maxWidth: placeStyle.minWidth,
-                }}><span>{offered.typed}</span><button type="button" tabIndex={-1} className={WORDS_OFFERED_BUTTON_CLASS} aria-label={useSuggestionLabel(offered.offered)} onClick={({ timeStamp }) => {
-                if (isWordsOfferedTap(pressRef.current)) onPressed(offered, timeStamp);
-              }}><span className="invisible"><RestOfWordsOffered rest={offered.rest} keyIs="leftOut" /></span></button></span>)}</>;
+  return <span className="sheet-words-offered" data-holds-only-button={!0} {...placeProps} style={grid.editorScale > 1
+        ? placeStyle
+        : {
+            ...placeStyle,
+            maxWidth: placeStyle.minWidth,
+          }}><span>{offered.typed}</span><button type="button" tabIndex={-1} className={WORDS_OFFERED_BUTTON_CLASS} aria-label={useSuggestionLabel(offered.offered)} onClick={({ timeStamp }) => onPressed(offered, timeStamp)}><span className="invisible"><RestOfWordsOffered rest={offered.rest} keyIs="leftOut" /></span></button></span>;
 }
+
+export const AgentSparkMark = ({ className = '-ms-1 flex-none' }: AgentSparkMarkProps) =>
+  <PulseDot animate={!1} color="var(--ui-agent-tint)" className={className} />;
+
+export const sheetChangedLabel = (name: string): string =>
+  translateMessage(
+    {
+      defaultMessage: '{name}, changed',
+      id: '3hylAo10lz',
+    },
+    {
+      name,
+    },
+  );
+
+export const allSheetsSomeChangedLabel = (): string =>
+  translateMessage({
+    defaultMessage: 'All sheets, some changed',
+    id: 'KU9ghqmp5C',
+  });
 export function useWordsOfferedDelayPassed(isOn: boolean, delayMs: number): boolean {
   let [hasDelayPassed, setDelayPassed] = React.useState(false);
   if (!isOn && hasDelayPassed) setDelayPassed(false);
@@ -239,18 +222,55 @@ export function useCellEntryFieldEvents(store: Pick<SheetController, 'dispatch'>
     [store],
   );
 }
-/** A press that came down: on the button when it did, or, on iOS, when it is the zero-sized copy of a touch that may have been. */
-export function pressOnFormulaButton(
-  event: Pick<PointerEvent, 'isPrimary' | 'pointerType' | 'timeStamp' | 'width' | 'height'>,
-  isOnButton: boolean,
-  isIos: boolean = IS_IOS_BROWSER,
-): WordsOfferedPress {
-  let { isPrimary, pointerType, timeStamp } = event;
-  return {
-    beganOnButton: isPrimary && (isOnButton || (isIos && zeroSizedTouchPointer(event))),
-    cameDownAtMs: pointerType === 'mouse' ? null : timeStamp,
-    wasLetGoAtMs: null,
-  };
+
+export function useSeeChangedSheet(sheets: readonly SheetSeenOrNot[], dispatch: (event: ChangedSheetSeen) => void): void {
+  let shownChangedSheetId = sheets.find((sheet) => sheet.isShown && sheet.isChangedSinceSeen)?.sheetId;
+  React.useEffect(() => {
+    if (shownChangedSheetId === void 0) return;
+    let markSeen = () =>
+        dispatch({
+          kind: 'changedSheetSeen',
+          sheetId: shownChangedSheetId,
+        }),
+      markSeenIfShown = () => {
+        if (!document.hidden && !isPageHiddenNow()) markSeen();
+      };
+    (markSeenIfShown(), document.addEventListener('visibilitychange', markSeenIfShown), document.addEventListener('pointerdown', markSeen, !0));
+    let stopListening = listenToPageShown(markSeenIfShown);
+    return () => {
+      (document.removeEventListener('visibilitychange', markSeenIfShown), document.removeEventListener('pointerdown', markSeen, !0), stopListening());
+    };
+  }, [shownChangedSheetId, dispatch]);
+}
+
+export function useChangedSheetsAnnounced(sheets: readonly SheetSeenOrNot[], tabListRef: React.RefObject<HTMLElement | null>): boolean {
+  let changedSheetIds = sheets
+      .filter((sheet) => sheet.isChangedSinceSeen && !sheet.isShown)
+      .flatMap(({ sheetId, hasTab }) => (hasTab ? [sheetId] : []))
+      .join(),
+    [isSomeOutOfSight, setSomeOutOfSight] = React.useState(!1);
+  return (
+    React.useEffect(() => {
+      let tabList = tabListRef.current;
+      if (changedSheetIds === '' || tabList === null) return;
+      let outOfSight = new Set<Element>(),
+        observer = new IntersectionObserver(
+          (entries) => {
+            for (let { target, isIntersecting } of entries)
+              if (isIntersecting) outOfSight.delete(target);
+              else outOfSight.add(target);
+            setSomeOutOfSight(outOfSight.size > 0);
+          },
+          {
+            root: tabList.closest('.sheet-scroller'),
+            rootMargin: '0px -32px',
+          },
+        );
+      for (let mark of tabList.querySelectorAll('[data-ui="Pulse"]')) observer.observe(mark);
+      return () => observer.disconnect();
+    }, [changedSheetIds, tabListRef]),
+    changedSheetIds !== '' && isSomeOutOfSight
+  );
 }
 export const WORDS_OFFERED_SHOW_DELAY_MS = 300;
 export const doWordsOfferedFit = (
@@ -270,14 +290,5 @@ export const isWordsOfferedKeyDrawn = (offered: WordsOfferedOfPage | null, isKey
 export const WORDS_OFFERED_BUTTON_CLASS = 'sheet-button-over-words-offered';
 export const isOnWordsOfferedButton = (target: EventTarget | null): boolean =>
   target instanceof Element && target.closest(`.${WORDS_OFFERED_BUTTON_CLASS}`) !== null;
-export const NO_WORDS_OFFERED_PRESS: WordsOfferedPress = {
-  beganOnButton: false,
-  cameDownAtMs: null,
-  wasLetGoAtMs: null,
-};
-export const isWordsOfferedTap = (press: WordsOfferedPress | null): boolean =>
-  press === null ||
-  (press.beganOnButton &&
-    (press.cameDownAtMs === null || (press.wasLetGoAtMs !== null && press.wasLetGoAtMs - press.cameDownAtMs <= TAP_HOLD_LIMIT_MS)));
 export const isCaretAtEndOfField = (field: EntryTextField | EntryEditorElement): boolean =>
   field.selectionStart === field.value.length && field.selectionEnd === field.value.length;

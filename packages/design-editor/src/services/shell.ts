@@ -5,6 +5,7 @@
  * (so the Shell never reloads the frame under the viewer).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { ChromeReport, ShellConnection } from '@openartifactsai/runtime';
 import { agentChrome, chromeReporter, mayExportHere } from '@openartifactsai/editor-kit';
 import { exportFormats, exportJob, selectedArtboard, type ExportScene } from '../lib/export-formats.ts';
@@ -76,7 +77,7 @@ const TOOLBAR_ACTION = 'toolbar_position';
 
 /** The artifact menu's toolbar item, named for what it does next. */
 export function toolbarAction(top: boolean): ChromeAction {
-  return { id: TOOLBAR_ACTION, label: top ? 'Move toolbar to bottom' : 'Move toolbar to top' };
+  return { id: TOOLBAR_ACTION, label: top ? uiText('Move toolbar to bottom') : uiText('Move toolbar to top') };
 }
 
 /** Starts reporting to the Shell, if there is one. */

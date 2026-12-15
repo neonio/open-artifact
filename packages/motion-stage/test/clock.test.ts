@@ -62,8 +62,21 @@ test('a length out of limits, or for a scene that has changed, is ignored', () =
 });
 
 test('lengths that would take the film past 36000 s are set aside', () => {
-  const long = filmParts(24_000, [{ t: film(0), label: 'A' }, { t: film(12_000), label: 'B' }], ['a', 'b']);
-  const record = JSON.stringify({ v: 1, scenes: [{ id: 'a', dur: { was: 12_000, v: 24_000 } }, { id: 'b', dur: { was: 12_000, v: 24_000 } }] });
+  const long = filmParts(
+    24_000,
+    [
+      { t: film(0), label: 'A' },
+      { t: film(12_000), label: 'B' },
+    ],
+    ['a', 'b'],
+  );
+  const record = JSON.stringify({
+    v: 1,
+    scenes: [
+      { id: 'a', dur: { was: 12_000, v: 24_000 } },
+      { id: 'b', dur: { was: 12_000, v: 24_000 } },
+    ],
+  });
   const clock = sceneClock(long, record);
   assert.equal(clock.aside, true);
   assert.equal(clock.moved, false);
@@ -91,4 +104,39 @@ test('the score moves with the scenes, at the same pitch', () => {
     ],
   );
   assert.deepEqual(played.master, score.master);
+});
+
+test('a moved part retains its source time, plays its own last frame, and carries its cue to the join', () => {
+  const recut = JSON.stringify({
+    v: 1,
+    scenes: [
+      { id: 'intro', place: { was: 0, v: 2 } },
+      { id: 'middle', place: { was: 1, v: 0 }, dur: { was: 6, v: 3 } },
+      { id: 'end', place: { was: 2, v: 1 } },
+    ],
+  });
+  const clock = sceneClock(filmParts(12, chapters, ['intro', 'middle', 'end']), recut);
+  assert.deepEqual(
+    clock.parts.map((p) => [p.key, p.p0, p.a0, p.dur]),
+    [
+      ['middle', 0, 4, 3],
+      ['end', 3, 10, 2],
+      ['intro', 5, 0, 4],
+    ],
+  );
+  assert.equal(clock.moved, true);
+  assert.equal(clock.duration, 9);
+  for (const [t, T] of [
+    [0, 4],
+    [1, 6],
+    [3, 10],
+    [5, 0],
+    [8, 3],
+  ] as const) {
+    assert.equal(clock.at(play(t)).T, T);
+    assert.equal(clock.back(film(T)), t);
+  }
+  assert.equal(clock.back(film(13)), 10);
+  assert.ok(clock.at(play(9)).T < 4);
+  assert.equal(clock.back(clock.at(play(9)).T), 9);
 });

@@ -20,6 +20,7 @@ import { PluginConfigError } from '../src/core/plugins/config.ts';
 import { parseNodeEnv } from '../src/node/env.ts';
 import { startHost, type RunningHost } from '../src/node/host.ts';
 import { main } from '../src/node/main.ts';
+import { scaffoldArtifact } from '../src/node/mcp.ts';
 import { changePluginList, loadSitePlugins, pluginListFile, readPluginListSource, resolvePluginUse, RESTART_NOTE } from '../src/node/plugins.ts';
 
 const EXAMPLES = fileURLToPath(new URL('../../../examples/host-plugins/', import.meta.url));
@@ -389,7 +390,9 @@ describe('the five example plugins in a real Node host', () => {
     const ada = await signIn('ada@example.com');
     const adaUser = await host.catalog.findUserByEmail('ada@example.com');
     const board = await host.catalog.createArtifact({ type: 'whiteboard', title: 'Roadmap', ownerUser: adaUser!.id });
-    assert.equal((await at('POST', '/api/open-artifacts.artifacts.update', ada, { id: board.id, title: 'Roadmap 2' })).status, 200);
+    await scaffoldArtifact(host.rooms.rootOf(board.id), board);
+    const renamed = await at('POST', '/api/open-artifacts.artifacts.update', ada, { id: board.id, title: 'Roadmap 2' });
+    assert.equal(renamed.status, 200, renamed.body);
     const shared = await at('POST', '/api/open-artifacts.artifact.share', ada, { id: board.id, members: { 'email:zoe@example.com': 'commenter' } });
     assert.equal(shared.status, 200, shared.body);
     await host.plugins!.idle();

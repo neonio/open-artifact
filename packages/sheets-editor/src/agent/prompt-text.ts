@@ -65,3 +65,15 @@ ${second.data}`,
 export const MAX_PROMPT_DATA_BYTES = 32768;
 export const isPromptDataTooLong = ({ data }: AgentPrompt, reservedBytes: number = 0): boolean =>
   isOverByteLimit(data, MAX_PROMPT_DATA_BYTES - reservedBytes);
+
+export const ESCAPED_IN_DATA_PATTERN = /(?! )[<>\u2800\p{C}\p{Z}\p{Default_Ignorable_Code_Point}]/gu;
+export const escapeAsUnicode = (text: string): string =>
+  Array.from(
+    {
+      length: text.length,
+    },
+    (_, index) => `\\u${text.charCodeAt(index).toString(16).padStart(4, '0')}`,
+  ).join('');
+export const taggedJson = (tag: string, value: unknown): string => `<${tag}>
+${JSON.stringify(value).replace(ESCAPED_IN_DATA_PATTERN, escapeAsUnicode)}
+</${tag}>`;

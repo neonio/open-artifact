@@ -1,12 +1,14 @@
-/* Cell colours: the palette's colours follow the theme; any other stored colour is drawn as it is. */
+/* Cell colours: the palette's colours follow the theme; any other stored colour is drawn as it is, its words light or dark to read on it. */
 :root {
-  --table-cell-gray: #f0efec;
-  --table-cell-red: #fbebeb;
-  --table-cell-orange: #f9ece7;
-  --table-cell-yellow: #f9eeda;
-  --table-cell-green: #e5f4e4;
-  --table-cell-blue: #e7f1fb;
-  --table-cell-purple: #efedff;
+  --table-cell-gray: #e0e0e0;
+  --table-cell-red: #f9bebe;
+  --table-cell-orange: #f7d9ca;
+  --table-cell-yellow: #f9dca4;
+  --table-cell-green: #caecc8;
+  --table-cell-teal: #bfeee5;
+  --table-cell-blue: #cce3fd;
+  --table-cell-purple: #e4deff;
+  --table-cell-pink: #fbd6e5;
   --table-drop: var(--doc-accent);
 }
 
@@ -16,8 +18,10 @@
   --table-cell-orange: #3b2a22;
   --table-cell-yellow: #3a3020;
   --table-cell-green: #213325;
+  --table-cell-teal: #1f3533;
   --table-cell-blue: #1f2d3d;
   --table-cell-purple: #2c2740;
+  --table-cell-pink: #3d2430;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -27,8 +31,10 @@
     --table-cell-orange: #3b2a22;
     --table-cell-yellow: #3a3020;
     --table-cell-green: #213325;
+    --table-cell-teal: #1f3533;
     --table-cell-blue: #1f2d3d;
     --table-cell-purple: #2c2740;
+    --table-cell-pink: #3d2430;
   }
 }
 
@@ -37,34 +43,59 @@
   background-color: var(--cell-bg, transparent);
 }
 
-.doc-text :is(td, th)[data-background="#f0efec"] { background-color: var(--table-cell-gray); }
-.doc-text :is(td, th)[data-background="#fbebeb"] { background-color: var(--table-cell-red); }
-.doc-text :is(td, th)[data-background="#f9ece7"] { background-color: var(--table-cell-orange); }
-.doc-text :is(td, th)[data-background="#f9eeda"] { background-color: var(--table-cell-yellow); }
-.doc-text :is(td, th)[data-background="#e5f4e4"] { background-color: var(--table-cell-green); }
-.doc-text :is(td, th)[data-background="#e7f1fb"] { background-color: var(--table-cell-blue); }
-.doc-text :is(td, th)[data-background="#efedff"] { background-color: var(--table-cell-purple); }
+.doc-text :is(td, th)[data-background="#e0e0e0"] { background-color: var(--table-cell-gray); }
+.doc-text :is(td, th)[data-background="#f9bebe"] { background-color: var(--table-cell-red); }
+.doc-text :is(td, th)[data-background="#f7d9ca"] { background-color: var(--table-cell-orange); }
+.doc-text :is(td, th)[data-background="#f9dca4"] { background-color: var(--table-cell-yellow); }
+.doc-text :is(td, th)[data-background="#caecc8"] { background-color: var(--table-cell-green); }
+.doc-text :is(td, th)[data-background="#bfeee5"] { background-color: var(--table-cell-teal); }
+.doc-text :is(td, th)[data-background="#cce3fd"] { background-color: var(--table-cell-blue); }
+.doc-text :is(td, th)[data-background="#e4deff"] { background-color: var(--table-cell-purple); }
+.doc-text :is(td, th)[data-background="#fbd6e5"] { background-color: var(--table-cell-pink); }
+
+/* The seven colours the menu offered before: drawn as stored, and in the dark theme as the colour of that name. */
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#f0efec"] { background-color: var(--table-cell-gray); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#fbebeb"] { background-color: var(--table-cell-red); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#f9ece7"] { background-color: var(--table-cell-orange); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#f9eeda"] { background-color: var(--table-cell-yellow); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#e5f4e4"] { background-color: var(--table-cell-green); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#e7f1fb"] { background-color: var(--table-cell-blue); }
+:root[data-theme="dark"] .doc-text :is(td, th)[data-background="#efedff"] { background-color: var(--table-cell-purple); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#f0efec"] { background-color: var(--table-cell-gray); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#fbebeb"] { background-color: var(--table-cell-red); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#f9ece7"] { background-color: var(--table-cell-orange); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#f9eeda"] { background-color: var(--table-cell-yellow); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#e5f4e4"] { background-color: var(--table-cell-green); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#e7f1fb"] { background-color: var(--table-cell-blue); }
+  :root:not([data-theme="light"]) .doc-text :is(td, th)[data-background="#efedff"] { background-color: var(--table-cell-purple); }
+}
+
+.doc-text :is(td, th)[data-fill-ink="light"] { color: #ffffff; }
+.doc-text :is(td, th)[data-fill-ink="dark"] { color: #1f1e1d; }
 
 [data-cell-swatch="none"] { background: transparent; }
-[data-cell-swatch="#f0efec"] { background: var(--table-cell-gray); }
-[data-cell-swatch="#fbebeb"] { background: var(--table-cell-red); }
-[data-cell-swatch="#f9ece7"] { background: var(--table-cell-orange); }
-[data-cell-swatch="#f9eeda"] { background: var(--table-cell-yellow); }
-[data-cell-swatch="#e5f4e4"] { background: var(--table-cell-green); }
-[data-cell-swatch="#e7f1fb"] { background: var(--table-cell-blue); }
-[data-cell-swatch="#efedff"] { background: var(--table-cell-purple); }
+[data-cell-swatch="#e0e0e0"] { background: var(--table-cell-gray); }
+[data-cell-swatch="#f9bebe"] { background: var(--table-cell-red); }
+[data-cell-swatch="#f7d9ca"] { background: var(--table-cell-orange); }
+[data-cell-swatch="#f9dca4"] { background: var(--table-cell-yellow); }
+[data-cell-swatch="#caecc8"] { background: var(--table-cell-green); }
+[data-cell-swatch="#bfeee5"] { background: var(--table-cell-teal); }
+[data-cell-swatch="#cce3fd"] { background: var(--table-cell-blue); }
+[data-cell-swatch="#e4deff"] { background: var(--table-cell-purple); }
+[data-cell-swatch="#fbd6e5"] { background: var(--table-cell-pink); }
 
 /* The handles drawn by a table (TableGrips.tsx, TableHandle.tsx, TableResize.tsx): their dots, and the pill a grip draws. */
 :root {
   --table-grip-bg: #ffffff;
-  --table-grip-ring: rgb(31 30 29 / 0.32);
+  --table-grip-ring: rgb(31 30 29 / 0.18);
   --table-grip-dots: rgb(31 30 29 / 0.55);
   --table-handle-hover: #f5f4ed;
 }
 
 :root[data-theme="dark"] {
   --table-grip-bg: #0b0b0b;
-  --table-grip-ring: rgb(250 249 245 / 0.32);
+  --table-grip-ring: rgb(250 249 245 / 0.24);
   --table-grip-dots: var(--doc-muted);
   --table-handle-hover: rgb(255 255 255 / 0.1);
 }
@@ -72,192 +103,185 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     --table-grip-bg: #0b0b0b;
-    --table-grip-ring: rgb(250 249 245 / 0.32);
+    --table-grip-ring: rgb(250 249 245 / 0.24);
     --table-grip-dots: var(--doc-muted);
     --table-handle-hover: rgb(255 255 255 / 0.1);
   }
 }
 
-.table-grip,
-.table-handle {
+/* Hover affects only the control under the pointer. Keep the background opaque over grid lines. */
+:is(.table-grip, .table-handle, .table-append, .table-resize) {
+  --paper: var(--table-grip-bg);
+  --ring: var(--table-grip-ring);
   display: flex;
   align-items: center;
   justify-content: center;
   border: 0;
   padding: 0;
+  color: var(--doc-muted);
   background: transparent;
-  cursor: grab;
   user-select: none;
+  cursor: grab;
 }
 
-.table-grip::after,
-.table-handle::after {
-  content: "";
-  display: block;
-  background-image: radial-gradient(var(--table-grip-dots) 0.75px, transparent 0.85px);
-  background-size: 4px 4px;
+:is(.table-grip, .table-handle, .table-append, .table-resize):is(:hover, :focus-visible) {
+  --paper: color-mix(in srgb, var(--doc-text) 6%, var(--table-grip-bg));
+  --ring: var(--doc-faint);
+  color: var(--doc-text);
 }
 
-/* A grip is a thin pill at rest; hovered, open or dragged, it fills its box and shows its dots. */
-.table-grip {
-  border-radius: 7px;
+.table-grip, .table-resize {
+  touch-action: none;
 }
 
-.table-grip::before {
+.table-grip::before, .table-resize::before, .table-append::before {
   content: "";
   position: absolute;
   inset: 0;
   margin: auto;
   box-sizing: border-box;
-  border-radius: 999px;
-  background: var(--table-grip-bg);
-  border: 1px solid var(--table-grip-ring);
-  transition: width 120ms ease, height 120ms ease;
+  border-radius: 99px;
+  border: 1px solid var(--ring);
+  background: var(--paper);
 }
 
-.table-grip[data-kind="col"]::before { width: 24px; height: 8px; }
-.table-grip[data-kind="col"]::after { width: 12px; height: 8px; }
-.table-grip[data-kind="row"]::before { width: 8px; height: 24px; }
-.table-grip[data-kind="row"]::after { width: 8px; height: 12px; }
-
-.table-grip:is(:hover, [data-active])::before {
-  width: 100%;
-  height: 100%;
+.table-grip[data-active], .table-resize[data-dragging] {
+  --paper: var(--doc-accent);
+  --ring: var(--doc-accent);
+  color: white;
+  cursor: grabbing;
 }
 
+/* Three short lines, turned sideways at the top of a column. The hit box is larger than the pill. */
+.table-grip {
+  --across: 12px;
+  --along: 18px;
+  --glyph: 16px;
+  --length: 26px;
+  --over: 6px;
+  --height: 16px;
+}
+
+.table-grip[data-kind="col"] {
+  width: var(--length);
+  height: var(--height);
+  translate: -50% -50%;
+}
+
+.table-grip[data-kind="row"] {
+  width: calc(6px + var(--over));
+  height: var(--length);
+  translate: calc(-1 * var(--over)) -50%;
+}
+
+.table-grip[data-kind="col"]::before { width: var(--along); height: var(--across); }
+.table-grip[data-kind="row"]::before { width: var(--across); height: var(--along); margin-right: 0; }
 .table-grip::after {
-  position: relative;
+  content: "";
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  width: var(--glyph);
+  height: var(--glyph);
+  background: currentColor;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M5.625 5h4.75M5.625 8h4.75M5.625 11h4.75' stroke='black' stroke-width='1.25' stroke-linecap='round'/%3E%3C/svg%3E") center / 100% no-repeat;
+  pointer-events: none;
 }
 
-.table-grip:not(:hover):not([data-active])::after {
-  display: none;
+.table-grip[data-kind="col"]::after { rotate: 90deg; }
+.table-grip[data-kind="row"]::after { margin-right: calc((var(--across) - var(--glyph)) / 2); }
+
+@media (resolution: 1dppx) and (pointer: fine) {
+  .table-grip::after {
+    mask-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -0.5 16 16'%3E%3Cpath d='M5.625 5h4.75M5.625 8h4.75M5.625 11h4.75' stroke='black' stroke-linecap='round'/%3E%3C/svg%3E");
+  }
 }
 
-/* The handle that drags the whole table: its dots, on a tint when hovered or dragged. */
+.doc-text td.table-tint-col { background-image: linear-gradient(rgb(115 114 108 / 0.055) 0 100%); }
+.doc-text td.table-tint-row { background-image: linear-gradient(rgb(115 114 108 / 0.04) 0 100%); }
+.doc-text th:is(.table-tint-col, .table-tint-row) { background-image: linear-gradient(var(--doc-hover) 0 100%); }
+.doc-text :is(td, th).table-moving { opacity: 0.4; }
+
+/* The whole-table handle takes over from the two grips in the left margin. */
 .table-handle {
   width: 26px;
   height: 26px;
-  border-radius: 8px;
-  transition: background-color 100ms ease;
+  border-radius: 6px;
 }
+
+.table-handle[data-hidden]:not(:hover, :focus-visible) { opacity: 0; }
 
 .table-handle::after {
+  content: "";
   width: 8px;
   height: 12px;
+  background-image: radial-gradient(currentColor 0.85px, transparent 1px);
+  background-size: 4px 4px;
 }
 
-.table-handle:is(:hover, [data-dragging]) {
-  background: var(--table-handle-hover);
-}
+.table-handle:is(:hover, [data-dragging]) { background: var(--table-handle-hover); }
 
-/* The handle that resizes a table, beside its bottom-right corner: an arrow on a light square. */
 .table-resize {
   cursor: ew-resize;
-  touch-action: none;
-  outline: 0;
-  color: var(--doc-muted);
-  user-select: none;
-  animation: table-resize-in 120ms ease;
-}
-
-@keyframes table-resize-in {
-  from { opacity: 0; }
-}
-
-.table-resize::before,
-.table-resize > svg {
-  position: absolute;
-  top: 4px;
-  left: 4px;
 }
 
 .table-resize::before {
-  content: "";
-  width: 14px;
-  height: 14px;
-  border-radius: 4px;
-  background: var(--doc-hover);
-  transition: background-color 100ms ease;
+  width: 8px;
+  inset-block: 2px;
+  border-color: var(--doc-faint);
 }
 
-.table-resize > svg {
-  width: 12px;
-  height: 12px;
-  margin: 1px;
-}
+.table-resize:is(:hover, [data-dragging])::before { border-color: var(--doc-muted); }
+.table-resize[data-dragging]::before { border-color: var(--doc-accent); }
 
-.table-resize:is(:hover, [data-dragging]) {
-  color: var(--doc-text);
-}
-
-.table-resize:hover::before {
-  background: rgb(31 30 29 / 0.1);
-}
-
-.table-resize[data-dragging]::before {
-  background: rgb(31 30 29 / 0.2);
-}
-
-/* The bars beside the table's last column and below its last row that add one more (TableAppend.tsx). */
 .table-append {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  outline: 0;
-  background: transparent;
-  color: var(--doc-muted);
   cursor: pointer;
-  user-select: none;
-  animation: table-resize-in 120ms ease;
+  box-sizing: border-box;
 }
 
 .table-append::before {
-  content: "";
-  position: absolute;
-  border-radius: 4px;
-  background: var(--doc-hover);
-  transition: background-color 100ms ease;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  box-shadow: inset 0 0 0 1px var(--ring);
 }
 
-.table-append[data-table-append="col"] {
-  padding-left: 4px;
+.table-append[data-table-append="col"]::before { left: var(--gap); }
+.table-append[data-table-append="row"]::before { top: 6px; }
+.table-append:active::before { background-color: var(--doc-pressed); }
+.table-append > svg { position: relative; width: 12px; height: 12px; }
+
+@media (pointer: coarse) {
+  .table-grip { --across: 18px; --along: 28px; --glyph: 20px; --over: 14px; --length: 32px; --height: 22px; }
+  .table-resize::before { width: 10px; inset-block: 0; }
+  .table-append::after { content: ""; position: absolute; inset: 0 -8px -2px; }
+  .table-append[data-table-append="col"]::after { inset: -8px 0; }
 }
 
-.table-append[data-table-append="col"]::before {
-  inset: 0 0 0 4px;
+@media (prefers-reduced-motion: no-preference) {
+  .table-grip::before, .table-grip::after, .table-resize::before, .table-append::before, .table-handle {
+    transition: background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease, opacity 120ms ease;
+  }
 }
 
-.table-append[data-table-append="row"] {
-  padding-top: 4px;
+@media (forced-colors: active) {
+  .table-grip::after { forced-color-adjust: none; background: CanvasText; }
+  .table-grip[data-active]::after { background: HighlightText; }
+  .table-append::before { border-color: ButtonText; box-shadow: none; }
 }
 
-.table-append[data-table-append="row"]::before {
-  inset: 4px 0 0 0;
-}
-
-.table-append > svg {
-  position: relative;
-  width: 12px;
-  height: 12px;
-}
-
-.table-append:hover {
-  color: var(--doc-text);
-}
-
-.table-append:hover::before {
-  background: rgb(31 30 29 / 0.1);
-}
-
-.table-append:active::before {
-  background: rgb(31 30 29 / 0.2);
-}
-
-/* A table whose corner is dragged is drawn as it will be once saved: every column at its set width (TableResize.tsx). */
+/* While resizing, draw the measured widths without the content-fit minimums. */
 .doc-text table[data-resizing] {
+  table-layout: fixed;
   max-width: none !important;
+}
+
+.doc-text table[data-resizing] > colgroup > col {
+  width: var(--preview-col) !important;
+}
+
+.doc-text table[data-resizing]:not([data-align="full"]) {
+  width: var(--preview-width) !important;
+  min-width: 0 !important;
 }
 
 .doc-text table[data-resizing] > tbody > tr > :is(td, th) {

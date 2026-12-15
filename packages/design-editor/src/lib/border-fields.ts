@@ -5,6 +5,7 @@
  * a `border` shorthand is changed in the shorthand.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { StylePatch } from '@openartifactsai/dc';
 import { splitShorthand } from './border-align.ts';
 
@@ -15,7 +16,7 @@ export const BORDER_STYLES = ['none', 'solid', 'dashed', 'dotted', 'double'] as 
 export type BorderStyle = (typeof BORDER_STYLES)[number];
 
 /** Said while the four widths differ and only the one field shows. */
-export const WIDTHS_DIFFER = 'The values differ — make them equal to use one field';
+export const WIDTHS_DIFFER = uiText('The values differ \u2014 make them equal to use one field');
 
 const fourOf = (value: string | undefined): string[] | null => {
   if (!value?.trim()) return null;

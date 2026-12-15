@@ -5,7 +5,8 @@
  * - Enter on a selected embed that runs *uses* it: its frame gets the
  *   keyboard until Escape inside it comes back to the board
  *   ({@link enterEmbed}).
- * - Enter on an embed stopped for taking the keyboard runs it again
+ * - Enter on an embed stopped for taking the keyboard or for not
+ *   responding, or one not responding now, runs it again
  *   ({@link runEmbedAgain}); so does its view's "Run it again" button.
  * - F2 still edits the HTML.
  *
@@ -19,9 +20,9 @@
 
 import { create } from 'zustand';
 import { type ElementId, type HtmlElement } from '@openartifactsai/whiteboard-core';
-import { announce } from '../services/announce.ts';
+import { announce, announceIfIdle } from '../services/announce.ts';
 import { useSelection } from '../state/selection.ts';
-import { canRunEmbedAgain, embedRefusal, EMBED_RUNS_AGAIN_MESSAGE, type EmbedStopReason } from './embed.ts';
+import { canRunEmbedAgain, embedRefusal, EMBED_RUNS_AGAIN_MESSAGE, EMBED_SILENCE_MESSAGES, EMBED_SILENT_STOPS_SAY_MS, type EmbedShown, type EmbedStopReason } from './embed.ts';
 
 /** A stopped embed: why, and the HTML it was stopped running. */
 export interface EmbedStop {
@@ -32,10 +33,44 @@ export interface EmbedStop {
 interface EmbedStopsState {
   /** Stopped embeds by element. */
   stops: ReadonlyMap<ElementId, EmbedStop>;
+  /** What each mounted embed shows (left out: empty, refused, or stopped for good). */
+  shown: ReadonlyMap<ElementId, EmbedShown>;
 }
 
 /** The stopped embeds. */
-export const useEmbedStops = create<EmbedStopsState>()(() => ({ stops: new Map() }));
+export const useEmbedStops = create<EmbedStopsState>()(() => ({ stops: new Map(), shown: new Map() }));
+
+/** Records what the view of embed `id` shows (`undefined`: nothing the keyboard can run). */
+export function setEmbedShown(id: ElementId, shown: EmbedShown | undefined): void {
+  const current = useEmbedStops.getState().shown;
+  if (current.get(id) === shown) return;
+  const next = new Map(current);
+  if (shown === undefined) next.delete(id);
+  else next.set(id, shown);
+  useEmbedStops.setState({ shown: next });
+}
+
+type RunAgainListener = (id: ElementId) => void;
+const runAgainListeners = new Set<RunAgainListener>();
+
+let silentStops = 0;
+
+/** Notes an embed stopped for not responding; the board says how many it stopped once they settle. */
+export function noteEmbedSilentStop(): void {
+  silentStops += 1;
+  if (silentStops > 1) return;
+  setTimeout(() => {
+    const count = silentStops;
+    silentStops = 0;
+    announceIfIdle(EMBED_SILENCE_MESSAGES.stopped(count));
+  }, EMBED_SILENT_STOPS_SAY_MS);
+}
+
+/** Listens to embeds being run again after not responding; returns a function that stops listening. */
+export function onEmbedRunAgain(listener: RunAgainListener): () => void {
+  runAgainListeners.add(listener);
+  return () => runAgainListeners.delete(listener);
+}
 
 /** Why the embed `id` running `html` is stopped, if it is (a stop of other HTML no longer counts). */
 export function embedStopFor(stops: ReadonlyMap<ElementId, EmbedStop>, id: ElementId, html: string): EmbedStopReason | undefined {
@@ -61,14 +96,19 @@ export function clearEmbedStop(id: ElementId): void {
 
 /**
  * What an embed is to the keyboard: `'runs'` (Enter uses it), `'off'`
- * (stopped for taking the keyboard; Enter runs it again), or `undefined`
- * (empty, refused or stopped for good: Enter edits it like any item).
+ * (stopped for taking the keyboard or for not responding, or not
+ * responding now; Enter runs it again), or `undefined` (empty, refused or
+ * stopped for good: Enter edits it like any item).
  */
-export function embedKeyState(element: HtmlElement, stops: ReadonlyMap<ElementId, EmbedStop> = useEmbedStops.getState().stops): 'runs' | 'off' | undefined {
+export function embedKeyState(
+  element: HtmlElement,
+  stops: ReadonlyMap<ElementId, EmbedStop> = useEmbedStops.getState().stops,
+  shown: ReadonlyMap<ElementId, EmbedShown> = useEmbedStops.getState().shown,
+): 'runs' | 'off' | undefined {
   if (element.html.trim() === '' || embedRefusal(element.html) !== undefined) return undefined;
   const reason = embedStopFor(stops, element.id, element.html);
-  if (reason === undefined) return 'runs';
-  return canRunEmbedAgain(reason) ? 'off' : undefined;
+  if (reason !== undefined) return canRunEmbedAgain(reason) ? 'off' : undefined;
+  return shown.get(element.id) === 'hung' ? 'off' : 'runs';
 }
 
 /** What Enter does to a selected embed: use it, run it again, or nothing special. */
@@ -81,10 +121,14 @@ export function embedEnterAction(element: HtmlElement): 'use' | 'run-again' | un
 /* Frames                                                                   */
 /* ------------------------------------------------------------------------ */
 
-/** What a mounted embed frame offers the keyboard. */
+/** What a mounted embed frame offers the keyboard, and the board's picture. */
 export interface EmbedFrameControl {
   /** Hands the frame the keyboard (it is selected alone first). */
   use(): void;
+  /** Whether the frame's page is running and can be drawn. */
+  drawable?(): boolean;
+  /** The frame's page drawn `width` × `height` pixels; `null` when it could not be. */
+  shoot?(width: number, height: number): Promise<ImageData | null>;
 }
 
 const frames = new Map<ElementId, EmbedFrameControl>();
@@ -95,6 +139,16 @@ export function registerEmbedFrame(id: ElementId, control: EmbedFrameControl): (
   return () => {
     if (frames.get(id) === control) frames.delete(id);
   };
+}
+
+/** Whether embed `id` has a running frame that can draw its page. */
+export function embedDrawable(id: ElementId): boolean {
+  return frames.get(id)?.drawable?.() === true;
+}
+
+/** Embed `id`'s page drawn `width` × `height` pixels; `null` when it has no running frame or could not be drawn. */
+export async function shootEmbed(id: ElementId, width: number, height: number): Promise<ImageData | null> {
+  return (await frames.get(id)?.shoot?.(width, height)) ?? null;
 }
 
 /** Uses embed `id` (Enter on it): selects it alone and hands its frame the keyboard. `false` when it has no frame. */
@@ -118,10 +172,17 @@ export function isInSelectionBar(node: EventTarget | null | undefined): boolean 
   return node.closest('[data-wb-region="selection"]') !== null;
 }
 
-/** Runs a stopped embed again: selects it alone, keeps the keyboard on the board, and says so. */
+/**
+ * Runs a stopped or unresponsive embed again: selects it alone, keeps the
+ * keyboard on the board, and says so. One that was not responding shows
+ * that it is starting before its frame loads again, and other embeds that
+ * are holding up the page are stopped with it.
+ */
 export function runEmbedAgain(id: ElementId): void {
+  const kept = useEmbedStops.getState().stops.get(id)?.reason === 'keyboard';
   useSelection.getState().select([id]);
   clearEmbedStop(id);
   focusBoardHome();
+  if (!kept) for (const listener of [...runAgainListeners]) listener(id);
   announce(EMBED_RUNS_AGAIN_MESSAGE);
 }

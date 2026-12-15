@@ -3,24 +3,23 @@ import { test } from 'node:test';
 import {
   AgentError,
   applyEdits,
-  cellsChangedFromTheirDefaults,
+  cellsChangedFromDefaults,
   cellsOrLinesOf,
   cellsOrLinesText,
-  defaultValuesEdit,
+  deleteNamedRangeEdit,
   type EditContext,
   type EngineMessage,
+  type KeptEditContext,
+  limitText,
   namedRangeIdOf,
   namedRangesListing,
+  namesAndProtectionsEdit,
   protectionListing,
   readWorkbook,
-  removeNamedRangeEdit,
-  removeProtectionEdit,
-  resetToDefaultValuesEdit,
-  saveNamedRangeEdit,
-  saveProtectionEdit,
+  setNamedRangeEdit,
+  setProtectionEdit,
   SheetView,
   sheetSettingsEdit,
-  typedOrNone,
   type WorkbookContents,
 } from '../src/index.ts';
 
@@ -80,101 +79,124 @@ test('ranges of cells, rows and columns, there and back', () => {
 test('protections as readSheets lists them', () => {
   const view = sheet1();
   const [one, two] = view.contents.protections!;
-  assert.deepEqual(protectionListing(view, one!.protectionId, one!.protection), { protectionId: 'p1', protects: 'A:B', editors: [ME] });
+  assert.deepEqual(protectionListing(view, one!.protectionId, one!.protection), { protectionId: 'p1', range: 'A:B', editors: [ME] });
   // An open range whose rows are gone is left out of the list.
-  assert.deepEqual(protectionListing(view, two!.protectionId, two!.protection), { protectionId: 'p2', protects: 'sheet', open: ['B2:C9'], editors: [] });
+  assert.deepEqual(protectionListing(view, two!.protectionId, two!.protection), { protectionId: 'p2', range: null, openRanges: ['B2:C9'], editors: [] });
 });
 
-test('readSheets tells of hidden sheets, protections and named ranges', () => {
+test('readSheets tells of hidden sheets, protections, named ranges and cells changed from their defaults', () => {
   const asked: EngineMessage[] = [];
   const answer = (request: EngineMessage): EngineMessage => {
     asked.push(request);
     if (request.kind === 'readNamedRanges') return { kind: 'namedRanges', namedRanges: [{ namedRange: { name: 'Prices' }, address: 'Sheet1!B2:B9', liveCells: {} }, { namedRange: { name: 'Old' } }, { namedRange: { name: 'Gone' }, address: '#REF!', liveCells: null }, 'junk'] };
-    if (request.kind === 'readCellsChangedFromTheirDefaults') return { kind: 'cellsChanged', cells: [{ address: 'B2', held: 5, defaultValue: 0 }] };
+    if (request.kind === 'readCellsChangedFromTheirDefaults') return { kind: 'cellsChanged', cells: [{ cell: { r: 'r.1', c: 'c.1' } }] };
     return { kind: 'refused' };
   };
-  const context = { workbook: workbook(), answer, utility: answer, timeZone: null };
+  const book = workbook();
+  book.sheets[0]!.cellFormats = [{ rows: [{ base: 'r', first: 1, count: 2 }], columns: [{ base: 'c', first: 1, count: 1 }], format: { defaultValue: { kind: 'number', value: 0 } } }];
+  const context = { workbook: book, answer, utility: answer, timeZone: null };
   const read = readWorkbook({ kind: 'readSheets' }, context);
   const sheets = read.sheets as EngineMessage[];
   assert.equal(sheets[0]!.isHidden, undefined);
   assert.equal(sheets[1]!.isHidden, true);
   assert.equal((sheets[0]!.protections as unknown[]).length, 2);
   assert.equal(sheets[1]!.protections, undefined);
+  assert.equal(sheets[0]!.cellsChangedFromDefaults, 1);
+  assert.equal(sheets[1]!.cellsChangedFromDefaults, undefined);
+  assert.match(String(sheets[0]!.linkFragment), /^#sheet-s1$/);
   assert.deepEqual(read.namedRanges, [
-    { name: 'Prices', address: 'Sheet1!B2:B9' },
-    { name: 'Old', address: null },
-    { name: 'Gone', address: null },
+    { name: 'Prices', range: 'Sheet1!B2:B9' },
+    { name: 'Old', range: null },
+    { name: 'Gone', range: null },
   ]);
   assert.deepEqual(Object.keys(read).slice(0, 4), ['revision', 'sheets', 'namedRanges', 'locale']);
-  assert.deepEqual(readWorkbook({ kind: 'readNamedRanges' }, context), { revision: 3, namedRanges: read.namedRanges });
-  assert.deepEqual(readWorkbook({ kind: 'readCellsChangedFromTheirDefaults', sheet: 'sheet1' }, context), { revision: 3, sheet: 'Sheet1', cells: [{ cell: 'B2', holds: 5, defaultValue: 0 }] });
-  assert.deepEqual(asked.at(-1), { kind: 'readCellsChangedFromTheirDefaults', sheetId: 's1' });
-  assert.equal(refusal(() => readWorkbook({ kind: 'readNamedRanges', sheet: 'Sheet1' }, context)), 'unreadableRead');
+  // The reads these took the place of are gone.
+  assert.equal(refusal(() => readWorkbook({ kind: 'readNamedRanges' }, context)), 'unknownReadKind');
+  assert.equal(refusal(() => readWorkbook({ kind: 'readCellsChangedFromTheirDefaults', sheet: 'Sheet1' }, context)), 'unknownReadKind');
 
   // A workbook with no named ranges is not asked for them, and lists none.
   const bare = { ...workbook(), namedRanges: [] };
   assert.deepEqual(namedRangesListing(bare, () => assert.fail('asked')), []);
   assert.equal('namedRanges' in readWorkbook({ kind: 'readSheets' }, { ...context, workbook: bare }), false);
-  assert.deepEqual(cellsChangedFromTheirDefaults(sheet1(), () => ({ kind: 'refused' })), []);
+  assert.equal(cellsChangedFromDefaults(sheet1(), () => ({ kind: 'refused' })), 0);
 });
 
-test('saving and removing named ranges', () => {
-  const view = sheet1();
+test('setting and deleting named ranges', () => {
   const book = workbook();
-  assert.deepEqual(saveNamedRangeEdit({ kind: 'saveNamedRange', name: 'Tax', sheet: 'Sheet1', range: 'A:B' }, view, book), { kind: 'saveNamedRange', namedRangeId: null, name: 'Tax', sheetId: 's1', address: 'A:B' });
-  assert.equal(saveNamedRangeEdit({ kind: 'saveNamedRange', name: 'Costs', sheet: 'Sheet1', range: 'C2:C9', inPlaceOf: ' prices ' }, view, book).namedRangeId, 'n1');
-  assert.equal(refusal(() => saveNamedRangeEdit({ kind: 'saveNamedRange', name: ' ', sheet: 'Sheet1', range: 'A1' }, view, book)), 'nameOfNamedRangeNotAllowed');
-  assert.equal(refusal(() => saveNamedRangeEdit({ kind: 'saveNamedRange', name: 'X', sheet: 'Sheet1', range: 3 }, view, book)), 'rangeNotReadable');
-  assert.equal(refusal(() => saveNamedRangeEdit({ kind: 'saveNamedRange', name: 'X', sheet: 'Sheet1', range: 'A1', inPlaceOf: 'Nope' }, view, book)), 'namedRangeIsGone');
-  assert.equal(refusal(() => saveNamedRangeEdit({ kind: 'saveNamedRange', name: 'X', sheet: 'Sheet1', range: 'A1', scope: 'all' }, view, book)), 'unreadableEdit');
-  assert.deepEqual(removeNamedRangeEdit({ kind: 'removeNamedRange', name: 'PRICES' }, book), { kind: 'removeNamedRange', namedRangeId: 'n1' });
+  const views = book.sheets.map((s) => new SheetView(s));
+  const set = (edit: EngineMessage) => setNamedRangeEdit({ kind: 'setNamedRange', ...edit }, views, book);
+  assert.deepEqual(set({ name: 'Tax', range: 'Sheet1!A:B' }), { kind: 'saveNamedRange', namedRangeId: null, name: 'Tax', sheetId: 's1', address: 'Sheet1!A:B' });
+  // A name already there names other cells; inPlaceOf renames one.
+  assert.equal(set({ name: 'prices', range: 'Sheet1!C2:C9' }).namedRangeId, 'n1');
+  assert.equal(set({ name: 'Costs', range: 'Sheet1!C2:C9', inPlaceOf: ' prices ' }).namedRangeId, 'n1');
+  assert.equal(set({ name: 'Q', range: "'Hidden'!$A$1:$B$2" }).sheetId, 's2');
+  assert.equal(refusal(() => set({ name: ' ', range: 'Sheet1!A1' })), 'nameOfNamedRangeNotAllowed');
+  assert.equal(refusal(() => set({ name: 'X', range: 'A1' })), 'rangeNotReadable');
+  assert.equal(refusal(() => set({ name: 'X', range: 3 })), 'rangeNotReadable');
+  assert.equal(refusal(() => set({ name: 'X', range: 'Nope!A1' })), 'unknownSheetName');
+  assert.equal(refusal(() => set({ name: 'X', range: 'Sheet1!A99' })), 'outsideTheSheet');
+  assert.equal(refusal(() => set({ name: 'X', range: 'Sheet1!A1', inPlaceOf: 'Nope' })), 'namedRangeIsGone');
+  assert.equal(refusal(() => set({ name: 'X', range: 'Sheet1!A1', sheet: 'Sheet1' })), 'unreadableEdit');
+  assert.deepEqual(deleteNamedRangeEdit({ kind: 'deleteNamedRange', name: 'PRICES' }, book), { kind: 'removeNamedRange', namedRangeId: 'n1' });
   assert.throws(() => namedRangeIdOf(book, 'Tax'), /the workbook names Prices/);
 });
 
-test('default values and their limits', () => {
-  const view = sheet1();
-  const block = { sheetId: 's1', rows: [{ base: 'r', first: 1, count: 3 }], oneColumn: 'c.1', otherColumn: 'c.1' };
-  assert.deepEqual(defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2:B4', defaultValue: 0 }, view), { kind: 'setDefaultValuesAndLimits', cells: block, defaultValue: { kind: 'typed', text: '0' } });
-  assert.deepEqual(defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2:B4', defaultValue: null, limits: { minimum: 1 } }, view), {
-    kind: 'setDefaultValuesAndLimits',
-    cells: block,
-    defaultValue: { kind: 'none' },
-    limits: { typedIn: { r: 'r.1', c: 'c.1' }, minimum: '1', maximum: '' },
-  });
-  assert.deepEqual(defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2:B4', limits: null }, view).limits, { typedIn: { r: 'r.1', c: 'c.1' }, minimum: '', maximum: '' });
-  assert.equal(refusal(() => defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2' }, view)), 'unreadableEdit');
-  assert.equal(refusal(() => defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2', limits: [1, 2] }, view)), 'unreadableEdit');
-  assert.equal(refusal(() => defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2', limits: { least: 1 } }, view)), 'unreadableEdit');
-  assert.equal(refusal(() => defaultValuesEdit({ kind: 'setDefaultValues', sheet: 'Sheet1', range: 'B2', defaultValue: true }, view)), 'unreadableEdit');
-  assert.equal(typedOrNone('5%', 'defaultValue'), '5%');
-  assert.equal(typedOrNone(null, 'defaultValue'), '');
-  assert.equal(refusal(() => typedOrNone(Number.POSITIVE_INFINITY, 'maximum')), 'unreadableEdit');
-  assert.deepEqual(resetToDefaultValuesEdit({ kind: 'resetToDefaultValues', sheet: 'Sheet1' }, view), { kind: 'resetSheetsToDefaultValues', sheetIds: ['s1'] });
-  assert.deepEqual(resetToDefaultValuesEdit({ kind: 'resetToDefaultValues', sheet: 'Sheet1', range: 'B2:B4' }, view), { kind: 'resetCellsToDefaultValues', cells: block });
+test('defaults and limits, range by range', () => {
+  const book = workbook();
+  const view = new SheetView(book.sheets[0]!);
+  const context: KeptEditContext = {
+    sheet: () => view,
+    sheets: () => [view],
+    workbook: () => book,
+    person: ME,
+    ranges: (on, given) => (given as string[]).map((text) => on.range(text)),
+    kindAt: (_on, row) => (row === 4 ? 'percent' : null),
+  };
+  const edits = (edit: EngineMessage) => namesAndProtectionsEdit(edit, context);
+  const b2b4 = { sheetId: 's1', rows: [{ base: 'r', first: 1, count: 3 }], oneColumn: 'c.1', otherColumn: 'c.1' };
+  assert.deepEqual(edits({ kind: 'saveAsDefaults', sheet: 'Sheet1', ranges: ['B2:B4'] }), [{ kind: 'setDefaultValuesAndLimits', cells: b2b4, defaultValue: { kind: 'whatEachCellHolds' } }]);
+  assert.deepEqual(edits({ kind: 'removeDefaults', sheet: 'Sheet1', ranges: ['B2:B4'] }), [{ kind: 'setDefaultValuesAndLimits', cells: b2b4, defaultValue: { kind: 'none' } }]);
+  assert.deepEqual(edits({ kind: 'resetToDefaults', sheet: 'Sheet1', ranges: ['B2:B4', 'D1'] })!.map((e) => e.kind), ['resetCellsToDefaultValues', 'resetCellsToDefaultValues']);
+  assert.deepEqual(edits({ kind: 'setLimits', sheet: 'Sheet1', ranges: ['B2:B4'], minimum: 1, maximum: null }), [
+    { kind: 'setDefaultValuesAndLimits', cells: b2b4, limits: { typedIn: { r: 'r.1', c: 'c.1' }, minimum: '1', maximum: '' } },
+  ]);
+  // A percent cell types 0.08 as 8%.
+  assert.equal((edits({ kind: 'setLimits', sheet: 'Sheet1', ranges: ['B5'], minimum: 0.08, maximum: 1 })![0]!.limits as EngineMessage).minimum, '8%');
+  assert.equal(refusal(() => edits({ kind: 'setLimits', sheet: 'Sheet1', ranges: ['B2'], minimum: 1 })), 'unreadableEdit');
+  assert.equal(refusal(() => edits({ kind: 'saveAsDefaults', sheet: 'Sheet1', range: 'B2' })), 'unreadableEdit');
+  assert.equal(limitText({ date: '2026-03-15' }, 'minimum', 'date'), '2026-03-15');
+  assert.equal(limitText({ dateTime: '2026-03-15T09:30' }, 'minimum', null), '2026-03-15 09:30');
+  assert.equal(limitText(null, 'maximum', null), '');
+  assert.equal(refusal(() => limitText(Number.POSITIVE_INFINITY, 'maximum', null)), 'unreadableEdit');
+  assert.equal(refusal(() => limitText({ day: 3 }, 'maximum', null)), 'unreadableEdit');
+  assert.equal(edits({ kind: 'setCells', sheet: 'Sheet1' }), null);
 });
 
-test('saving and removing protections', () => {
+test('setting and taking away protections', () => {
   const view = sheet1();
+  const set = (edit: EngineMessage) => setProtectionEdit({ kind: 'setProtection', sheet: 'Sheet1', ...edit }, view, ME);
   // No editors named: whoever makes the edits.
-  assert.deepEqual(saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', range: '1:1' }, view, ME), {
+  assert.deepEqual(set({ protection: { range: '1:1' } }), {
     kind: 'saveProtection',
     sheetId: 's1',
     protectionId: null,
     protection: { protects: { kind: 'range', range: { kind: 'wholeRows', first: 'r.0', last: 'r.0' } }, editors: [ME] },
   });
-  assert.deepEqual(saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', protectionId: 'p2', open: ['B2'], editors: [] }, view, ME), {
+  assert.deepEqual(set({ protectionId: 'p2', protection: { range: null, openRanges: ['B2'], editors: [] } }), {
     kind: 'saveProtection',
     sheetId: 's1',
     protectionId: 'p2',
     protection: { protects: { kind: 'sheet', openRanges: [{ kind: 'cells', topLeft: { r: 'r.1', c: 'c.1' }, bottomRight: { r: 'r.1', c: 'c.1' } }] }, editors: [] },
   });
-  assert.deepEqual((saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1' }, view, undefined).protection as EngineMessage).editors, []);
-  assert.equal(refusal(() => saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', range: 'A1', open: [] }, view, ME)), 'unreadableEdit');
-  assert.equal(refusal(() => saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', open: 'A1' }, view, ME)), 'unreadableEdit');
-  assert.equal(refusal(() => saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', editors: [7] }, view, ME)), 'unreadableEdit');
-  assert.equal(refusal(() => saveProtectionEdit({ kind: 'saveProtection', sheet: 'Sheet1', protectionId: 'p9' }, view, ME)), 'protectionIsGone');
-  assert.deepEqual(removeProtectionEdit({ kind: 'removeProtection', sheet: 'Sheet1', protectionId: 'p1' }, view), { kind: 'removeProtection', sheetId: 's1', protectionId: 'p1' });
-  assert.equal(refusal(() => removeProtectionEdit({ kind: 'removeProtection', sheet: 'Sheet1', protectionId: 'p9' }, view)), 'protectionIsGone');
+  // Nobody to name: no editors.
+  assert.deepEqual((setProtectionEdit({ kind: 'setProtection', sheet: 'Sheet1', protection: { range: null } }, view, undefined).protection as EngineMessage).editors, []);
+  assert.deepEqual(set({ protectionId: 'p1', protection: null }), { kind: 'removeProtection', sheetId: 's1', protectionId: 'p1' });
+  assert.equal(refusal(() => set({ protection: null })), 'unreadableEdit');
+  assert.equal(refusal(() => set({ protection: { range: 'A1', openRanges: [] } })), 'unreadableEdit');
+  assert.equal(refusal(() => set({ protection: { range: null, openRanges: 'A1' } })), 'unreadableEdit');
+  assert.equal(refusal(() => set({ protection: { range: null, editors: [7] } })), 'unreadableEdit');
+  assert.equal(refusal(() => set({ protection: { open: ['A1'] } })), 'unreadableEdit');
+  assert.equal(refusal(() => set({ protectionId: 'p9', protection: null })), 'protectionIsGone');
 });
 
 test('the edits go to the engine as queued, with who makes them and hidden sheets', () => {
@@ -188,13 +210,12 @@ test('the edits go to the engine as queued, with who makes them and hidden sheet
     apply: () => assert.fail('nothing is applied as operations'),
     answer: () => ({ kind: 'refused' }),
     utility: () => ({ kind: 'refused' }),
-    deletedSheets: () => [],
     person: ME,
   };
   applyEdits(
     [
-      { kind: 'saveProtection', sheet: 'Sheet1', range: 'C3' },
-      { kind: 'removeNamedRange', name: 'Prices' },
+      { kind: 'setProtection', sheet: 'Sheet1', protection: { range: 'C3' } },
+      { kind: 'deleteNamedRange', name: 'Prices' },
       { kind: 'setSheetSettings', sheet: 'Hidden', settings: { isHidden: false } },
     ],
     context,

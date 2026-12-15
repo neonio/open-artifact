@@ -1,8 +1,9 @@
 import * as React from 'react';
+import { DateInputLocaleContext, setDateInputReader } from '../chips/date-input.tsx';
 import * as ReactDOM from 'react-dom';
 import { asThemeMode, VIEWER_FONT_ATTRIBUTE } from '../shell/root-theme.ts';
 import { useDocumentElementAttribute } from '../dom/use-document-element-attribute.ts';
-import { holdFocusLeftChecksForATick } from '../grid/focus-left.ts';
+import { holdFocusLeftChecksForATick } from '../grid/focus-left.tsx';
 import type { ChartInputs, FrameToPage, PageToFrame, PointAt } from '../chart-frame/messages.ts';
 import { parseChartFrameReply, CHART_FRAME_PORT_MESSAGE, pressedAtMessage, type ChartFrameFault } from './frame-messages.ts';
 /** What a chart's frame is told of the pointer: where it is over the chart, and where it pressed. */
@@ -35,6 +36,7 @@ export function ChartFrame({
   onCaretTaken,
 }: ChartFrameProps) {
   let [theme, viewerFont] = [asThemeMode(useDocumentElementAttribute('data-mode')), useDocumentElementAttribute(VIEWER_FONT_ATTRIBUTE)];
+  let { locale } = React.use(DateInputLocaleContext);
   let look = React.useMemo(
     () => ({
       theme,
@@ -63,6 +65,7 @@ export function ChartFrame({
       artifact,
       inputs,
       look,
+      locale,
     }),
   );
   let checkCaretTaken = React.useEffectEvent(() => {
@@ -108,6 +111,7 @@ export function ChartFrame({
     wasLoadedRef.current = true;
     let { port1: port, port2: framePort } = new MessageChannel();
     portRef.current = port;
+    setDateInputReader(frame, () => (finishLeavingRef.current === null ? portRef.current : null));
     let replyTimer = setTimeout(() => portRef.current === port && leave('threw'), CHART_FRAME_REPLY_TIMEOUT_MS);
     port.addEventListener('message', ({ data }: MessageEvent<unknown>) => {
       let reply = parseChartFrameReply(data);
@@ -141,8 +145,9 @@ export function ChartFrame({
       post({
         kind: 'inputsChanged',
         inputs,
+        locale,
       }),
-    [post, inputs],
+    [post, inputs, locale],
   );
   React.useEffect(
     () =>

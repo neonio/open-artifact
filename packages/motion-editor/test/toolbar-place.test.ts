@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, it } from 'node:test';
-import { measured, TOP_BAR_GAP, TOP_BAR_INSET, toolbarPlace, topBarsFit, useToolbarWidths } from '../src/transport/placement.ts';
+import { measured, TOP_BAR_GAP, TOP_BAR_INSET, toolbarPlace, topBarsFit, useToolbarWidths, viewStripInset } from '../src/transport/placement.ts';
 
 describe('toolbar place', () => {
   beforeEach(() => useToolbarWidths.setState({ room: null, playback: null, actions: null }));
@@ -11,6 +11,15 @@ describe('toolbar place', () => {
     assert.equal(topBarsFit({ room: need - 1, playback: 300, actions: 400 }), false);
     assert.equal(toolbarPlace({ room: need, playback: 300, actions: 400 }, false), 'top');
     assert.equal(toolbarPlace({ room: need - 1, playback: 300, actions: 400 }, false), 'bottom');
+  });
+
+  it('leaves equal space for the larger bar on either side of the centered page controls', () => {
+    const inset = TOP_BAR_INSET + 384 + TOP_BAR_GAP;
+    const room = 2 * inset + 240;
+    assert.equal(viewStripInset({ room, playback: 384, actions: 192 }), inset);
+    assert.equal(viewStripInset({ room, playback: 192, actions: 384 }), inset);
+    assert.equal(viewStripInset({ room: room - 1, playback: 384, actions: 192 }), undefined);
+    assert.equal(viewStripInset({ room, playback: null, actions: 192 }), undefined);
   });
 
   it('goes to the bottom in full screen, and counts bars not measured yet as fitting', () => {

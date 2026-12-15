@@ -5,6 +5,7 @@
  * notes, when asked for, follow each slide on pages of their own.
  */
 
+import { uiText } from '../../i18n/locale.ts';
 import { SLIDE_HEIGHT, SLIDE_WIDTH, slideTitle } from '@openartifactsai/slides-core';
 import { buildPdf, type PdfPage, type PdfTextRun } from '@openartifactsai/wasm-export';
 import { linkAreas, mountSlide, slidePicture, textLines } from '../capture.ts';
@@ -63,7 +64,7 @@ export interface PdfOptions {
 /** A canvas as a JPEG. */
 async function jpegOf(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
   const blob = await canvasBlob(canvas, 'image/jpeg', quality);
-  if (!blob) throw new Error('The browser would not draw the notes page.');
+  if (!blob) throw new Error(uiText('The browser would not draw the notes page.'));
   return blob;
 }
 
@@ -193,7 +194,7 @@ export async function exportPdf(job: ExportJob, options: PdfOptions): Promise<Bl
     job.progress(index + 1);
     await breathe();
   }
-  if (pages.length === 0) throw new Error('There are no slides to export.');
+  if (pages.length === 0) throw new Error(uiText('There are no slides to export.'));
   if (options.steppedDown) job.notes.add('picturesReduced');
   // Assembled in the export Worker: the pictures travel there as Blobs.
   const pdf = await buildPdf(pages, { title: job.title });

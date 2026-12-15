@@ -95,7 +95,8 @@ export function richTextLinkAddresses(workbook: WorkbookReads, cellId: CellId, a
 }
 export function isCellUnlinkable(workbook: WorkbookReads, cellId: CellId): boolean {
   let inputKind = workbook.cellOf(cellId)?.input.kind;
-  return inputKind === 'dropdownOption' || inputKind === 'user' || inputKind === 'users' || workbook.formatOf(cellId).cellControl.kind !== 'none';
+  return inputKind === 'dropdownOption' || inputKind === 'dropdownOptions' ||
+    inputKind === 'user' || inputKind === 'users' || workbook.formatOf(cellId).cellControl.kind !== 'none';
 }
 export function linkFormOfCell(state: PageState, workbook: WorkbookReads, cellId: CellId): LinkFormOfCell | null {
   if (isCellWithoutLinkForm(workbook, cellId)) return null;

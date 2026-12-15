@@ -1,4 +1,6 @@
 import { Icon } from '../../kit/icon.tsx';
+import { AgentSparkMark } from '../../editor/words-offered-view.tsx';
+import { openCommentsLabel } from '../../chips/dropdown-presets.ts';
 import { Tabs } from '../../kit/tabs.tsx';
 import { Counter } from '../../kit/counter.tsx';
 import { PreviewCard } from '../../kit/preview-card.tsx';
@@ -11,28 +13,25 @@ import type { ListedSheet, PageView, ViewOnlyBecause } from '../../view/page-vie
 import type { WordsOfLoad } from '../../shell/load-announcer.ts';
 import type { SheetController } from '../../state/controller.ts';
 import type { TooltipSide } from '../../kit/tooltip.tsx';
-import type { CaretTarget } from '../../tables/own-filter-bar-view.tsx';
 import type { MenuOpenChange } from './add-sheet.tsx';
 import { sheetMessages, moreOptionsForSheetLabel } from '../../i18n/sheet-messages.ts';
 import { useSheenDelayStyle } from '../../agent/changes-by-agent-marks.tsx';
 import { sheetNameRefusedText } from '../../i18n/notice-labels.ts';
-import { SheetNameField, SheetTabMenuItems } from './tab-menu.tsx';
+import { SheetNameField, SheetTabMenuItems, TAB_SHRINK, TAB_GAP } from './tab-menu.tsx';
+import { watchCompositionAfterFocus, InFormatMenuContext } from '../toolbar-tooltip.tsx';
 import { usePopupRoomAtFoot } from '../../shell/bottom-insets.ts';
 import { useReorderRows } from '../reorder-rows.ts';
 import { othersOnSheetDescription, TabFaces, sheetTabLabel, BetaBadge, isBetaSheet } from './tab-badges.tsx';
-import { isTouchBelowSm } from '../../app/media-queries.ts';
-import { swallowRestOfPress, swallowPressAfterItemPress } from '../press-swallow.ts';
 import { opensMenuAtPointer, preventMouseDownDefault } from '../dom-events.ts';
-import { isRepeatedEnterOrSpace } from '../repeated-key-guards.ts';
+import { isRepeatedEnterOrSpace, useLayerFocusContext, Layers } from '../repeated-key-guards.tsx';
 import { MENU_CARETS } from '../menu-trigger.tsx';
-import { isSyntheticEscapeClose } from '../../app/page-guards.ts';
 import { menuTakesInitialCaret } from '../menu-initial-focus.ts';
-import { offerKeyboardWhenReady } from '../keyboard-handoff.ts';
 import { isModalOpen } from '../find.ts';
 import { translateMessage } from '../../i18n/messages.ts';
 import { ANNOUNCEMENT_HOLD_MS } from '../../agent/agent-said-announcer.tsx';
 import { LAST_DONE_SETTLE_MS } from '../last-done-announcer.ts';
 import { LiveAnnouncer } from '../live-announcer.tsx';
+import { doNoticeBoxesOverlap, type NoticeBox } from '../../shell/notice-placement.ts';
 /** The keys and modifiers a key press is told apart by. */
 export type KeyWithModifiers = Pick<KeyboardEvent, 'key' | 'shiftKey' | 'ctrlKey' | 'altKey' | 'metaKey'>;
 /** A scroll of the tabs that may still be under way: where it went from and to, and when. */
@@ -43,8 +42,6 @@ export interface SheetTabScroll {
 }
 /** A way the tabs scroll: back to earlier tabs, or on to later ones. */
 export type SheetTabScrollDirection = -1 | 1;
-/** Why the menu of a sheet tab shut, when it matters for where the caret goes. */
-export type SheetMenuCloseReason = 'windowLeft' | 'pressOutside';
 export function createTabKeyFocusTracker() {
   let hasKeyBroughtFocus = false;
   let forgetKeyTimer: ReturnType<typeof setTimeout> | undefined;
@@ -93,10 +90,7 @@ export interface SheetTabScrollArrowsProps {
 export function SheetTabScrollArrows({ scroller }: SheetTabScrollArrowsProps) {
   let [canScrollBack, setCanScrollBack] = React.useState(false);
   let [canScrollOn, setCanScrollOn] = React.useState(false);
-  let [heldArrow, setHeldArrow] = React.useState<SheetTabScrollDirection | null>(null);
   let [focusedArrow, setFocusedArrow] = React.useState<SheetTabScrollDirection | null>(null);
-  let lingerTimerRef = React.useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  React.useEffect(() => () => clearTimeout(lingerTimerRef.current), []);
   React.useEffect(() => {
     let scrollerElement = scroller.current;
     let tabList = scrollerElement?.firstElementChild ?? null;
@@ -117,20 +111,20 @@ export function SheetTabScrollArrows({ scroller }: SheetTabScrollArrowsProps) {
     };
   }, [scroller]);
   let arrowButton = (direction: SheetTabScrollDirection, canScroll: boolean) =>
-    <span className="sheet-tab-arrow" data-end={direction === 1 ? 'later' : 'earlier'} data-is-unseen={!canScroll && focusedArrow !== direction}><Button variant="ghost" iconOnly icon={direction === 1 ? 'CaretRight' : 'CaretLeft'} aria-label={direction === 1 ? sheetMessages.showLaterTabs() : sheetMessages.showEarlierTabs()} tooltip={false} tabIndex={-1} aria-hidden={(!canScroll && focusedArrow !== direction) || undefined} aria-disabled={!canScroll || undefined} className="aria-disabled:opacity-disabled" onFocus={() => setFocusedArrow(direction)} onBlur={() => setFocusedArrow(null)} onWheel={() => setHeldArrow(null)} onClick={() => {
-          clearTimeout(lingerTimerRef.current);
-          lingerTimerRef.current = setTimeout(() => setHeldArrow(null), SHEET_TAB_ARROW_LINGER_MS);
-          setHeldArrow(direction);
+    <span className="sheet-tab-arrow" data-end={direction === 1 ? 'later' : 'earlier'}><Button variant="ghost" iconOnly icon={direction === 1 ? 'CaretRight' : 'CaretLeft'} aria-label={direction === 1 ? sheetMessages.showLaterTabs() : sheetMessages.showEarlierTabs()} tooltip={false} tabIndex={-1} aria-disabled={!canScroll || undefined} className="aria-disabled:opacity-disabled" onFocus={() => setFocusedArrow(direction)} onBlur={() => setFocusedArrow(null)} onClick={() => {
           let scrollerElement = scroller.current;
           if (canScroll && scrollerElement !== null)
-            scrollSheetTabsTo(scrollerElement, scrollerElement.scrollLeft + direction * scrollerElement.clientWidth * SHEET_TAB_PAGE_FRACTION);
+            scrollSheetTabsTo(
+              scrollerElement,
+              scrollerElement.scrollLeft + direction * scrollerElement.clientWidth * TAB_SHRINK,
+            );
         }} /></span>;
-  return <>{(canScrollBack || heldArrow === -1 || focusedArrow === -1) && arrowButton(-1, canScrollBack)}{(canScrollOn || heldArrow === 1 || focusedArrow === 1) && arrowButton(1, canScrollOn)}</>;
+  return <>{(canScrollBack || focusedArrow === -1) && arrowButton(-1, canScrollBack)}{(canScrollOn || focusedArrow === 1) && arrowButton(1, canScrollOn)}</>;
 }
-export function sheetTabTooltipOffset(tab: HTMLElement | null, side: TooltipSide, hasFaces: boolean) {
-  let overflowTooltip = tab?.querySelector('[data-ui="OverflowTooltip"]') ?? null;
-  if (tab === null || overflowTooltip === null || !hasFaces || side !== 'top') return SHEET_TAB_TOOLTIP_GAP;
-  return overflowTooltip.getBoundingClientRect().top - tab.getBoundingClientRect().top + 24 + SHEET_TAB_TOOLTIP_GAP;
+export function sheetTabTooltipOffset(tab: HTMLElement | null, partSelector: string, side: TooltipSide, hasFaces: boolean) {
+  let part = tab?.querySelector(partSelector) ?? null;
+  if (tab === null || part === null || !hasFaces || side !== 'top') return SHEET_TAB_TOOLTIP_GAP;
+  return part.getBoundingClientRect().top - tab.getBoundingClientRect().top + 20 + SHEET_TAB_TOOLTIP_GAP;
 }
 /** Puts the caret back on the chosen tab after the tabs changed under it; a sheet just added waits until the keyboard may be handed to it. */
 export function refocusChosenSheetTab(scroller: HTMLElement, focusedBefore: Element | null, isSheetNew = false) {
@@ -143,11 +137,7 @@ export function refocusChosenSheetTab(scroller: HTMLElement, focusedBefore: Elem
   };
   ownerDocument.defaultView?.queueMicrotask(() => {
     let chosenTab = isSheetNew ? findChosenSheetTab(scroller) : null;
-    if (chosenTab === null) onGivenUp();
-    else
-      offerKeyboardWhenReady(chosenTab, onGivenUp, {
-        onGivenUp,
-      });
+    if ((onGivenUp(), chosenTab !== null)) watchCompositionAfterFocus(chosenTab);
   });
 }
 export interface SheetTabNameProps {
@@ -185,10 +175,9 @@ export interface SheetTabStripProps {
   isListOpen: boolean;
   isAddMenuOpen: boolean;
   isUnfinishedFormulaOpen: boolean;
-  whatHasCaretAfterMenu: () => CaretTarget;
-  timesRenameBegunElsewhere: number;
   onMenuOpenChange: MenuOpenChange;
-  dispatchAfterEntry: SheetController['dispatch'];
+  /** Asks the agent to change a sheet whose controls it drew; null when the agent can't be asked. */
+  onEditWithAgentChosen: ((sheetId: SheetId) => void) | null;
   lookOnceEventsAreFinished: SheetController['lookOnceEventsAreFinished'];
   isChosenForFormula: (sheetId: SheetId) => boolean;
   dispatch: SheetController['dispatch'];
@@ -201,14 +190,13 @@ export function SheetTabStrip({
   isListOpen,
   isAddMenuOpen,
   isUnfinishedFormulaOpen,
-  whatHasCaretAfterMenu,
-  timesRenameBegunElsewhere,
   onMenuOpenChange,
-  dispatchAfterEntry,
+  onEditWithAgentChosen,
   lookOnceEventsAreFinished,
   isChosenForFormula,
   dispatch,
 }: SheetTabStripProps) {
+  let { afterClose: whatHasCaretAfterMenu, wasPointerPressedLast } = useLayerFocusContext();
   let scrollerRef = React.useRef<HTMLDivElement | null>(null);
   let { sheetId: shownSheetId = null, name: shownName }: { sheetId?: SheetId | null; name?: string } = listedSheets.find(({ isShown }) => isShown) ?? {};
   let canEdit = viewOnlyBecause === null;
@@ -238,11 +226,12 @@ export function SheetTabStrip({
     counts: '',
     startOfOpenTab: 0,
     endOfOpenTab: 0,
+    dots: 0,
   });
   React.useLayoutEffect(() => {
     let [scroller, chosenTab] = [scrollerRef.current, findChosenSheetTab(scrollerRef.current)];
     let sheetsUpToShown = listedSheets.slice(0, listedSheets.findIndex(({ isShown }) => isShown) + 1);
-    let tabStart = SHEET_TAB_STRIP_INSET + (chosenTab?.offsetLeft ?? 0);
+    let tabStart = TAB_GAP + (chosenTab?.offsetLeft ?? 0);
     let [previousPlace, place] = [
       openTabPlaceRef.current,
       {
@@ -250,10 +239,12 @@ export function SheetTabStrip({
         counts: sheetsUpToShown.map(({ openCommentCount }) => openCommentCount).join(),
         startOfOpenTab: tabStart,
         endOfOpenTab: tabStart + (chosenTab?.offsetWidth ?? 0),
+        dots: sheetsUpToShown.filter((sheet) => sheet.isChangedSinceSeen && !sheet.isShown).length,
       },
     ];
     openTabPlaceRef.current = place;
-    if (scroller === null || place.sheets !== previousPlace.sheets || place.counts === previousPlace.counts) return;
+    if (scroller === null || place.sheets !== previousPlace.sheets) return;
+    if (place.counts === previousPlace.counts && place.dots === previousPlace.dots) return;
     let scrollLeft = settledSheetTabScrollLeft(scroller);
     let wasInView =
       previousPlace.endOfOpenTab - scrollLeft > SHEET_TAB_EDGE_ROOM &&
@@ -272,11 +263,9 @@ export function SheetTabStrip({
   let [menuSheetId, setMenuSheetId] = React.useState<SheetId | null>(null);
   let [menuKey, setMenuKey] = React.useState(0);
   let isMenuByKeyboardRef = React.useRef(false);
-  let pressedControlRef = React.useRef<HTMLElement | null>(null);
-  let isMenuFromKeyboard = () => isMenuByKeyboardRef.current || pressedControlRef.current?.getAttribute('role') === 'tab';
+  let pressedControlRef = React.useRef(false);
   let menuOpenedHereRef = React.useRef(false);
   let menuSheetOnPressRef = React.useRef<SheetId | null>(null);
-  let menuCloseReasonRef = React.useRef<SheetMenuCloseReason | null>(null);
   let focusTabIfFocusInList = (tab: HTMLElement) => {
     let { activeElement } = tab.ownerDocument;
     let isFocusInList = tabListRef.current?.contains(activeElement) === true && tab.ownerDocument.hasFocus();
@@ -287,19 +276,17 @@ export function SheetTabStrip({
   };
   let openSheetMenu = (sheetId: SheetId, event: Event, byKeyboard: boolean) => {
     if (isChosenForFormula(sheetId))
-      return dispatchAfterEntry({
+      return dispatch({
         kind: 'sheetChosen',
         sheetId,
       });
     isMenuByKeyboardRef.current = byKeyboard;
     let ownerDocument = scrollerRef.current?.ownerDocument;
-    let pressedControl = ownerDocument?.hasFocus() === true ? ownerDocument.activeElement : null;
-    pressedControlRef.current = pressedControl instanceof HTMLElement && pressedControl.matches('button, [readonly]') ? pressedControl : null;
-    if (menuCloseReasonRef.current === 'windowLeft') menuCloseReasonRef.current = null;
+    pressedControlRef.current = ownerDocument?.hasFocus() === true && ownerDocument.activeElement?.matches('[role="tab"]') === true;
     if (isUnfinishedFormulaOpen && !byKeyboard) return;
     scrollSheetTabIntoView(scrollerRef.current, findSheetTab(scrollerRef.current, sheetId));
     if (canEdit || sheetId !== shownSheetId)
-      dispatchAfterEntry({
+      dispatch({
         kind: 'sheetChosen',
         sheetId,
       });
@@ -308,19 +295,19 @@ export function SheetTabStrip({
     menuOpenedHereRef.current = true;
     onMenuOpenChange(true, event);
   };
-  let closeSheetMenu = (event: Event, reason: SheetMenuCloseReason | null = null) => {
-    menuCloseReasonRef.current = reason;
+  let closeSheetMenu = (event: Event) => {
     menuOpenedHereRef.current = false;
     setMenuSheetId(null);
     onMenuOpenChange(false, event);
   };
   let closeSheetMenuEvent = React.useEffectEvent(closeSheetMenu);
+  let isPolishOn = React.useContext(InFormatMenuContext);
   let popupRoom = usePopupRoomAtFoot(menuSheetId !== null, () => findSheetTab(scrollerRef.current, menuSheetId));
   React.useEffect(() => {
     let defaultView = scrollerRef.current?.ownerDocument.defaultView ?? null;
     if (menuSheetId === null || defaultView === null) return;
     let onWindowBlur = (event: FocusEvent) => {
-      closeSheetMenuEvent(event, 'windowLeft');
+      closeSheetMenuEvent(event);
       setMenuKey((count) => count + 1);
     };
     defaultView.addEventListener('blur', onWindowBlur);
@@ -350,13 +337,6 @@ export function SheetTabStrip({
     if (wasListOpen) isMenuByKeyboardRef.current = false;
     scrollSheetTabIntoView(scrollerRef.current, findSheetTab(scrollerRef.current, renamingSheetId));
   }, [isListOpen, renamingSheetId, isMenuByKeyboardRef, wasListOpenRef]);
-  let timesRenameBegunRef = React.useRef(timesRenameBegunElsewhere);
-  React.useLayoutEffect(() => {
-    if (timesRenameBegunRef.current === timesRenameBegunElsewhere) return;
-    timesRenameBegunRef.current = timesRenameBegunElsewhere;
-    isMenuByKeyboardRef.current = false;
-    pressedControlRef.current = null;
-  }, [timesRenameBegunElsewhere, timesRenameBegunRef, isMenuByKeyboardRef, pressedControlRef]);
   let lastRenamingSheetIdRef = React.useRef(renamingSheet?.sheetId);
   let isRenameEndDeferredRef = React.useRef(false);
   React.useLayoutEffect(() => {
@@ -368,7 +348,7 @@ export function SheetTabStrip({
       if (ownerDocument.activeElement !== ownerDocument.body || !ownerDocument.hasFocus()) return;
       let focusTarget = !listedSheets.some(({ sheetId }) => sheetId === lastSheetId)
         ? tabListRef.current
-        : isMenuFromKeyboard()
+        : isMenuByKeyboardRef.current || pressedControlRef.current
           ? findChosenSheetTab(scrollerRef.current)
           : whatHasCaretAfterMenu();
       if (focusTarget !== null && focusTarget !== false)
@@ -399,8 +379,8 @@ export function SheetTabStrip({
     listRef: tabListRef,
     keys: canReorder ? listedSheets.map(({ sheetId }) => sheetId) : [],
     way: 'across',
-    onMoved: (sheetId, toIndex, onDone) => {
-      dispatchAfterEntry({
+    onMoved: (sheetId: SheetId, toIndex: number, onDone: (hasMoved: boolean) => void) => {
+      dispatch({
         kind: 'sheetChosen',
         sheetId,
       });
@@ -408,24 +388,24 @@ export function SheetTabStrip({
         .filter((sheet) => sheet.sheetId !== sheetId)
         .slice(0, toIndex)
         .filter(({ isHidden }) => !isHidden).length;
-      dispatchAfterEntry({
+      dispatch({
         kind: 'sheetMoveChosen',
         sheetId,
         toIndex: toIndexAmongShown,
       });
       lookOnceEventsAreFinished(() => onDone(true));
     },
-    roomKeptAtEnds: ({ scrollLeft, clientWidth, scrollWidth }, rowLength) =>
+    roomKeptAtEnds: ({ scrollLeft, clientWidth, scrollWidth }: HTMLElement, rowLength: number) =>
       clientWidth - 2 * SHEET_TAB_EDGE_ROOM < 2 * rowLength
         ? null
         : {
-            start: Math.min(SHEET_TAB_EDGE_ROOM, SHEET_TAB_STRIP_INSET + scrollLeft),
-            end: Math.min(SHEET_TAB_EDGE_ROOM, SHEET_TAB_STRIP_INSET + scrollWidth - clientWidth - scrollLeft),
+            start: Math.min(SHEET_TAB_EDGE_ROOM, TAB_GAP + scrollLeft),
+            end: Math.min(SHEET_TAB_EDGE_ROOM, TAB_GAP + scrollWidth - clientWidth - scrollLeft),
           },
   });
   let areTooltipsOff = isListOpen || isAddMenuOpen || menuSheetId !== null || renamingSheet !== undefined || reorder.isRowHeld;
-  return <Tabs.Root className="relative min-w-0" value={shownSheetId} onValueChange={(sheetId: SheetId) =>
-      dispatchAfterEntry({
+  return <Tabs.Root className="sheet-tabs relative min-w-0" value={shownSheetId} onValueChange={(sheetId: SheetId) =>
+      dispatch({
         kind: 'sheetChosen',
         sheetId,
       })}><div ref={scrollerRef} className="sheet-scroller scroll-fade-x scroll-fade-size-8 -mx-1" tabIndex={-1} onPointerDownCapture={() => {
@@ -438,7 +418,7 @@ export function SheetTabStrip({
         }} onBlur={({ target, relatedTarget }) => {
           if (target.isConnected) pressedSheetIdRef.current = null;
           if (relatedTarget === null && target.classList.contains('sheet-name-field')) isRenameEndDeferredRef.current = true;
-        }}><div role="presentation" className="relative w-max" onKeyDownCapture={keyFocusTracker.keyPressed}><Tabs.List ref={tabListRef} aria-label={sheetMessages.sheets()} tabIndex={-1} activateOnFocus={false}>{listedSheets.map(
+        }}><div role="presentation" className="relative h-full w-max" onKeyDownCapture={keyFocusTracker.keyPressed}><Tabs.List ref={tabListRef} className="h-full" aria-label={sheetMessages.sheets()} tabIndex={-1} activateOnFocus={false}>{listedSheets.map(
                 (
                   { sheetId, name: sheetName, isShown, facesOfOthers, ...restOfSheet },
                   rowIndex,
@@ -447,13 +427,14 @@ export function SheetTabStrip({
                               if (!isChosenForFormula(sheetId)) reorder.pressOnRowItself(pressEvent, sheetId, rowIndex);
                             }} onFocus={() => {
                               if (keyFocusTracker.hasKeyBroughtFocus() && !isShown)
-                                dispatchAfterEntry({
+                                dispatch({
                                   kind: 'sheetChosen',
                                   sheetId,
                                 });
                             }} value={sheetId} data-sheet-tab={sheetId} aria-label={sheetTabLabel({
                                 ...restOfSheet,
                                 name: sheetName,
+                                isShown,
                               }) ??
                               (renamingSheet?.sheetId === sheetId ? sheetName : undefined)} aria-haspopup={isShown || menuSheetId === sheetId ? 'menu' : undefined} aria-expanded={isShown || menuSheetId === sheetId ? menuSheetId === sheetId : undefined} onClick={(event) => {
                               let { target, currentTarget: tab, nativeEvent } = event;
@@ -462,7 +443,6 @@ export function SheetTabStrip({
                               let isOnChevron = target instanceof Element && target.closest('.sheet-tab-chevron') !== null;
                               if (!(isKeyboardClick ? isShown : isOnChevron)) return;
                               if (menuSheetOnPressRef.current === sheetId && !isKeyboardClick) return;
-                              if (isTouchBelowSm()) swallowRestOfPress(event);
                               openSheetMenu(sheetId, nativeEvent, isKeyboardClick);
                             }} onContextMenu={(event) => {
                               event.preventDefault();
@@ -472,8 +452,8 @@ export function SheetTabStrip({
                               let isOnChevron = target instanceof Element && target.closest('.sheet-tab-chevron') !== null;
                               if (!canEdit || isOnChevron || isChosenForFormula(sheetId)) return;
                               isMenuByKeyboardRef.current = false;
-                              pressedControlRef.current = null;
-                              dispatchAfterEntry({
+                              pressedControlRef.current = false;
+                              dispatch({
                                 kind: 'sheetRenameChosen',
                                 sheetId,
                               });
@@ -487,7 +467,7 @@ export function SheetTabStrip({
                               if (isRenameKey(event) && !event.repeat && canRename) {
                                 event.preventDefault();
                                 isMenuByKeyboardRef.current = true;
-                                dispatchAfterEntry({
+                                dispatch({
                                   kind: 'sheetRenameChosen',
                                   sheetId,
                                 });
@@ -496,28 +476,40 @@ export function SheetTabStrip({
                               if (!(event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey))) return;
                               event.preventDefault();
                               openSheetMenu(sheetId, event.nativeEvent, true);
-                            }}><span aria-hidden className="sheet-tab-card" /><span className={`flex items-center gap-xs ${renamingSheet?.sheetId === sheetId ? 'invisible' : ''}`}>{restOfSheet.isHidden && <Icon name="EyeSlash" size="sm" className="flex-none text-secondary" />}{restOfSheet.isInteractive && <Icon name="Sliders" size="sm" className="flex-none text-secondary" />}{restOfSheet.isConnectedTable && <Icon name="Database" size="sm" className="flex-none text-secondary" />}{restOfSheet.isProtected && <Icon name="Lock" size="sm" className="flex-none text-secondary" />}<span className="sheet-tab-name grid min-w-0"><span aria-hidden className={`invisible col-start-1 row-start-1 truncate ${SHEET_TAB_BOLD_CLASS}`}>{sheetName}</span><OverflowTooltip className={`col-start-1 row-start-1 ${isShown ? SHEET_TAB_BOLD_CLASS : ''} ${areTooltipsOff ? 'pointer-events-none' : ''}`} sideOffset={({ side }: { side: TooltipSide }) =>
-                                          sheetTabTooltipOffset(findSheetTab(scrollerRef.current, sheetId), side, facesOfOthers.length > 0)}><SheetTabName name={sheetName} shimmers={restOfSheet.isWhereAgentWorks} /></OverflowTooltip></span>{isBetaSheet(restOfSheet) && <BetaBadge />}<Counter aria-hidden value={restOfSheet.openCommentCount} variant="neutral" size="xxs" /><span className="sheet-tab-chevron">{MENU_CARETS.tab}</span></span></Tabs.Tab>} /><PreviewCard.Popup side="top" align="center" sideOffset={4} padding="none" className="sheet-faces-over-tab [--ui-page-bg:var(--ui-surface-2)] [--preview-card-min-w:0px]"><TabFaces faces={facesOfOthers} /></PreviewCard.Popup></PreviewCard.Root>),
+                            }}><span aria-hidden className="sheet-tab-card" /><span className={`flex items-center gap-xs ${renamingSheet?.sheetId === sheetId ? 'invisible' : ''}`}>{restOfSheet.isHidden && <Icon name="EyeSlash" size="sm" className="flex-none text-secondary" />}{restOfSheet.isInteractive && <Icon name="Sliders" size="sm" className="flex-none text-secondary" />}{restOfSheet.isConnectedTable && <Icon name="Database" size="sm" className="flex-none text-secondary" />}{restOfSheet.isProtected && <Icon name="Lock" size="sm" className="flex-none text-secondary" />}<span className={`sheet-tab-name grid min-w-0 ${isShown ? '' : 'text-secondary contrast-more:text-primary dark:text-primary'}`}><span aria-hidden className={`invisible col-start-1 row-start-1 truncate ${SHEET_TAB_BOLD_CLASS}`}>{sheetName}</span><OverflowTooltip className={`col-start-1 row-start-1 ${isShown ? SHEET_TAB_BOLD_CLASS : ''} ${areTooltipsOff ? 'pointer-events-none' : ''}`} sideOffset={({ side }: { side: TooltipSide }) =>
+                                          sheetTabTooltipOffset(
+                                            findSheetTab(scrollerRef.current, sheetId),
+                                            '[data-ui="OverflowTooltip"]',
+                                            side,
+                                            facesOfOthers.length > 0,
+                                          )}><SheetTabName name={sheetName} shimmers={restOfSheet.isWhereAgentWorks} /></OverflowTooltip></span>{restOfSheet.isChangedSinceSeen && !isShown && <AgentSparkMark />}{!isPolishOn && isBetaSheet(restOfSheet) && <BetaBadge />}{restOfSheet.openCommentCount > 0 &&
+                                    (<Tooltip content={openCommentsLabel(restOfSheet.openCommentCount)} {...(areTooltipsOff && {
+                                        open: false,
+                                      })} sideOffset={({ side }: { side: TooltipSide }) =>
+                                        sheetTabTooltipOffset(
+                                          findSheetTab(scrollerRef.current, sheetId),
+                                          '[data-ui="Counter"]',
+                                          side,
+                                          facesOfOthers.length > 0,
+                                        )}><Counter aria-hidden value={restOfSheet.openCommentCount} variant="neutral" size="xxs" /></Tooltip>)}<span className="sheet-tab-chevron">{MENU_CARETS.tab}</span></span></Tabs.Tab>} /><PreviewCard.Popup side="top" align="center" sideOffset={0} padding="none" className="sheet-faces-over-tab [--ui-page-bg:var(--ui-surface-2)] [--preview-card-min-w:0px]"><TabFaces faces={facesOfOthers} /></PreviewCard.Popup></PreviewCard.Root>),
               )}</Tabs.List>{renamingSheet !== undefined &&
               renamingSheet.renaming !== null &&
               <SheetNameOverTab sheetId={renamingSheet.sheetId} isOpen={renamingSheet.isShown} renaming={renamingSheet.renaming} dispatch={dispatch} />}</div></div>{renamingSheet === undefined &&
-        <SheetTabScrollArrows scroller={scrollerRef} />}<Menu.Root key={menuKey} modal={false} sheetTitle={shownMenuSheet?.name} open={menuSheet !== undefined} onOpenChange={(isOpen, { reason, event }) => {
-            swallowPressAfterItemPress(reason, event);
-            let isPressOutside = reason === 'outside-press' || isSyntheticEscapeClose(reason, event);
-            if (!isOpen) closeSheetMenu(event, isPressOutside ? 'pressOutside' : null);
-          }}><Menu.Popup aria-label={menuSheet === undefined ? undefined : moreOptionsForSheetLabel(menuSheet.name)} anchor={() => findSheetTab(scrollerRef.current, menuSheetId)} side="top" align="start" {...popupRoom} initialFocus={() => isMenuByKeyboardRef.current || menuTakesInitialCaret(scrollerRef.current, whatHasCaretAfterMenu())} finalFocus={() => {
-              if (menuCloseReasonRef.current === 'windowLeft') return false;
-              let caretTarget = whatHasCaretAfterMenu();
-              if (menuCloseReasonRef.current === 'pressOutside')
-                return scrollerRef.current?.ownerDocument.activeElement?.matches('body, [role="menu"], [role="menu"] *') !== false && caretTarget;
+        <SheetTabScrollArrows scroller={scrollerRef} />}<Menu.Root key={menuKey} modal={false} sheetTitle={shownMenuSheet?.name} open={menuSheet !== undefined} onOpenChange={(isOpen: boolean, { event }: { event: Event }) => {
+            if (!isOpen) closeSheetMenu(event);
+          }}><Layers.Menu aria-label={menuSheet === undefined ? undefined : moreOptionsForSheetLabel(menuSheet.name)} anchor={() => findSheetTab(scrollerRef.current, menuSheetId)} side="top" align="start" {...(popupRoom ?? {
+              sideOffset: isPolishOn ? 0 : 2,
+            })} initialFocus={() => isMenuByKeyboardRef.current || menuTakesInitialCaret(scrollerRef.current, whatHasCaretAfterMenu())} finalFocus={(giveBack) => {
               let nameField = scrollerRef.current?.querySelector<HTMLElement>('.sheet-name-field');
-              if (nameField !== null && nameField !== undefined) return nameField;
-              if (isMenuFromKeyboard()) return findChosenSheetTab(scrollerRef.current) ?? true;
-              let pressedControl = caretTarget === false ? null : pressedControlRef.current;
-              pressedControl?.focus({
-                preventScroll: true,
+              if (nameField?.ownerDocument.hasFocus() === true) return nameField;
+              let caretTarget = giveBack({
+                isAfterChoiceToo: true,
               });
-              return pressedControl !== null && pressedControl === pressedControl.ownerDocument.activeElement ? pressedControl : caretTarget;
+              return (
+                (caretTarget !== false && (isMenuByKeyboardRef.current || pressedControlRef.current) && !wasPointerPressedLast()
+                  ? findChosenSheetTab(scrollerRef.current)
+                  : null) ?? caretTarget
+              );
             }} onMouseDown={preventMouseDownDefault} onContextMenu={(event) => event.preventDefault()} onKeyDownCapture={(event) => {
               let isRepeatedPress = (event.key === 'Enter' || event.key === ' ') && event.repeat;
               if (event.key !== 'Tab' && !isRepeatedPress) return;
@@ -532,7 +524,7 @@ export function SheetTabStrip({
               (<SheetTabMenuItems sheet={shownMenuSheet} isOnlySheet={isOnlySheet} placeAmongTabs={{
                   index: shownMenuAmong.indexOf(shownMenuSheet),
                   count: shownMenuAmong.length,
-                }} viewOnlyBecause={viewOnlyBecause} dispatch={dispatch} />)}</Menu.Popup></Menu.Root></Tabs.Root>;
+                }} viewOnlyBecause={viewOnlyBecause} onEditWithAgentChosen={onEditWithAgentChosen} dispatch={dispatch} />)}</Layers.Menu></Menu.Root></Tabs.Root>;
 }
 /** What a reader hears of the cell the caret is on when a sheet opens, `null` while something else holds the caret. */
 export function openedSheetCellWords(view: PageView): string | null {
@@ -587,14 +579,38 @@ export function OpenedSheetAnnouncer({ isUnsaid, areOtherWordsFirst, store, word
   }, [isDue, store]);
   return <LiveAnnouncer words={words} />;
 }
+
+/** Where a notice stands: its top and its right edge, in client pixels. */
+export interface NoticePlace {
+  top: number;
+  right: number;
+}
+export function noticePlaceAvoiding(place: NoticePlace, boxesToAvoid: Iterable<NoticeBox>): NoticePlace {
+  let { top, right } = place;
+  for (let box of boxesToAvoid) {
+    if (
+      !doNoticeBoxesOverlap(box, {
+        left: right - 360,
+        top,
+        right,
+        bottom: top + 160,
+      })
+    )
+      continue;
+    if (box.left >= 384) right = box.left - 12;
+    else top = box.bottom + 12;
+  }
+  return {
+    top,
+    right,
+  };
+}
+export const NOTICE_STACK_GAP = 12;
 export const isTabStripArrowKey = ({ key, shiftKey, ctrlKey, altKey, metaKey }: KeyWithModifiers) =>
   (key === 'ArrowLeft' || key === 'ArrowRight' || key === 'Home' || key === 'End') && !(shiftKey || ctrlKey || altKey || metaKey);
 export const isRenameKey = ({ key, shiftKey, ctrlKey, altKey, metaKey }: KeyWithModifiers) =>
   key === 'F2' && !(shiftKey || ctrlKey || altKey || metaKey);
 export const SHEET_TAB_EDGE_ROOM = 48;
-export const SHEET_TAB_STRIP_INSET = 4;
-export const SHEET_TAB_PAGE_FRACTION = 0.8;
-export const SHEET_TAB_ARROW_LINGER_MS = 1000;
 export const sheetTabScrollsUnderWay = new WeakMap<HTMLElement, SheetTabScroll>();
 export const SHEET_TAB_SCROLL_SETTLE_MS = 1000;
 export const findSheetTab = (scroller: Element | null, sheetId: SheetId | null) =>

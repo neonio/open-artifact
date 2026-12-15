@@ -14,7 +14,7 @@ import { APP, alive, cleanEnv, daemonState, freePort, leftovers, makeProfile, RU
  */
 const SAME_DEVTOOLS_PORT = process.platform === 'win32' ? "the daemon holds the first app's DevTools port, which the restarted app needs" : false;
 
-test('root launcher: React/CSS hot updates, guarded Electron restarts, fresh same-version runtime and cleanup', { timeout: 480_000, skip: SAME_DEVTOOLS_PORT }, async () => {
+test('root launcher: React/CSS hot updates, Electron restarts only when asked, runtime updates without an app restart, and cleanup', { timeout: 1_200_000, skip: SAME_DEVTOOLS_PORT }, async () => {
   const repo = resolve(APP, '../..');
   const profile = makeProfile('oa-desktop-dev-');
   const port = await freePort();
@@ -33,14 +33,17 @@ const root = document.createElement('div'); document.body.append(root); createRo
   const child = spawn(process.execPath, [join(repo, 'scripts/dev-desktop.mjs'), '--home', profile.oaHome, '--port', String(port), '--test-mode', '--devtools-port', String(debug), '--locale', 'en'], {
     cwd: repo,
     env: cleanEnv(profile, port, { OPEN_ARTIFACTS_BUILTIN_TYPES: '/not-this-checkout', OPEN_ARTIFACTS_DAEMON_BIN: '/not-this-checkout' }),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: ['pipe', 'pipe', 'pipe'],
   });
   child.stdout.on('data', (data: Buffer) => logs.push(String(data)));
   child.stderr.on('data', (data: Buffer) => logs.push(String(data)));
   const connection: { current: Cdp | null } = { current: null };
   const readyCount = () => (logs.join('').match(/\[desktop:dev\] Ready\./g) ?? []).length;
-  // Native macOS CI takes over two minutes to build all editors before the launcher is ready.
-  const waitReady = async (count: number) => assert.ok(await until(() => readyCount() >= count, 180_000), logs.join('').slice(-8000));
+  const logged = (text: string) => logs.join('').split(text).length - 1;
+  // The launcher's terminal: `r` and Enter asks for the restart it never does by itself.
+  const restart = () => child.stdin.write('r\n');
+  // Native macOS CI can take over three minutes to build all editors before the launcher is ready.
+  const waitReady = async (count: number) => assert.ok(await until(() => readyCount() >= count, 300_000), logs.join('').slice(-8000));
   const connect = async () => {
     connection.current?.close();
     const cdp = connection.current = await connectCdp(debug);
@@ -69,7 +72,7 @@ const root = document.createElement('div'); document.body.append(root); createRo
     assert.equal(readyCount(), 1, 'renderer changes restarted Electron');
     assert.equal(daemonState(profile)?.pid, initialDaemon.pid);
 
-    // Main-process changes ask before discarding unsaved artifact work; Cancel keeps this instance.
+    // A main-process change waits for the person: no restart (it would take the focus), only a line in the terminal.
     const doc = await library(initialDaemon, 'artifacts.create', { type: 'docs', blank: true, title: 'Dev restart guard', folder: join(profile.artifacts, 'guard') });
     assert.ok(doc.id);
     assert.deepEqual(await page.evaluate(`desktop.open(${JSON.stringify(doc.id)})`), { ok: true, id: doc.id });
@@ -84,25 +87,37 @@ const root = document.createElement('div'); document.body.append(root); createRo
     await sleep(500);
     await page.evaluate(`desktop.test.saved(${JSON.stringify(doc.id)}, {state:'unsaved', leaveLosesWork:true})`);
     writeFileSync(mainProbe, 'export {};\n');
+    assert.ok(await until(() => logged('type r and Enter here to rebuild and restart') >= 1, 20_000), 'the launcher did not say how to restart');
+    await sleep(1000);
+    assert.equal(readyCount(), 1, 'a main-process change restarted Electron by itself');
+    assert.equal(await page.evaluate('desktop.state().then(s => s.ask?.kind ?? null)'), null);
+    // The asked-for restart asks before discarding unsaved artifact work; Cancel keeps this instance.
+    restart();
     assert.ok(await page.waitFor('desktop.state().then(s => s.ask?.kind === "quit")', 20_000));
     await page.evaluate('desktop.state().then(s => desktop.answer(s.ask.id, false))');
     assert.ok(await until(() => logs.join('').includes('Restart cancelled'), 5000));
     assert.equal(readyCount(), 1);
     await page.evaluate(`desktop.test.saved(${JSON.stringify(doc.id)}, {state:'saved', leaveLosesWork:false})`);
-    writeFileSync(mainProbe, 'export {}; // restart now\n');
+    restart();
     await waitReady(2);
     page = await connect();
     assert.ok(await page.waitFor('!!document.querySelector("#root button")'));
     assert.equal(daemonState(profile)?.pid, initialDaemon.pid, 'a main-only change needlessly replaced the daemon');
 
-    // Vendored artifact-type inputs must reach the carried runtime, replacing a daemon at the same version.
+    // Vendored artifact-type inputs must reach the carried runtime, replacing a daemon at the same version, while the
+    // app keeps running: only the daemon restarts, and the open tab loads again.
+    assert.deepEqual(await page.evaluate(`desktop.open(${JSON.stringify(doc.id)})`), { ok: true, id: doc.id });
+    assert.ok(await page.waitFor(`desktop.state().then(s => s.tabs.find(t => t.id === ${JSON.stringify(doc.id)})?.status === 'ready')`, 30_000), 'the doc tab did not open after the restart');
     writeFileSync(typeProbe, 'Latest local runtime fixture\n');
-    await waitReady(3);
+    assert.ok(await until(() => logged('Runtime updated: the daemon restarted') >= 1, 300_000), logs.join('').slice(-8000));
+    assert.equal(readyCount(), 2, 'a runtime change restarted Electron');
     const updated = daemonState(profile);
     assert.ok(updated);
     assert.notEqual(updated.pid, initialDaemon.pid);
     assert.equal(updated.version, initialDaemon.version);
     assert.equal(readFileSync(join(RUNTIME, 'vendor/artifact-types/docs/reference', basename(typeProbe)), 'utf8'), 'Latest local runtime fixture\n');
+    // The same window (its page still answers) has its tab loaded again from the new daemon.
+    assert.ok(await page.waitFor(`desktop.state().then(s => s.tabs.find(t => t.id === ${JSON.stringify(doc.id)})?.status === 'ready')`, 30_000), JSON.stringify(await page.evaluate('desktop.state()')));
 
     child.kill('SIGINT');
     assert.ok(await until(() => child.exitCode !== null, 20_000), 'launcher did not exit');

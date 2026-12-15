@@ -22,7 +22,8 @@ import {
   PaneSelect,
 } from '../ui/side-pane/side-pane.tsx';
 import { dropdownPaneMessages } from '../i18n/format-labels.ts';
-import { whenBlurredToNothing } from '../grid/focus-left.ts';
+import { whenBlurredToNothing } from '../grid/focus-left.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
 import { MenuTriggerButton } from '../ui/menu-trigger.tsx';
 import {
   dropdownPresetButtonLabel,
@@ -39,13 +40,14 @@ import {
   dropdownCellsButtonLabel,
   onlyCellsLabel,
 } from '../i18n/chip-labels.ts';
+import { Layers, useLayerFocusContext } from '../ui/repeated-key-guards.tsx';
 import { DROPDOWN_OPTION_SETS } from './dropdown-presets.ts';
 import { fillPaintStyle, textPaintStyle } from '../grid/cell-drawing.tsx';
 import { setSwatchColors, cachedOptionChipColors } from '../format/cell-colors.ts';
 import { REORDER_LIFT_PROPS, useReorderRows } from '../ui/reorder-rows.ts';
 import { labelsOfPastedText } from './dropdown-pane-edits.ts';
 import { isCopiedFromSheets } from '../clipboard/formats.ts';
-import { DROPDOWN_COLOR_CHOICES } from './dropdown-colors.ts';
+import { dropdownChipColorChoices } from '../format/conditional/rule-editor.tsx';
 import { colorsEqual, colorKey } from '../model/colors.ts';
 import { popupPropsUnderHeader } from '../shell/bottom-insets.ts';
 import { COLOR_POPUP_PADDING, SheetColorPicker } from '../format/color-picker.tsx';
@@ -116,12 +118,9 @@ export interface DropdownPaneProps {
   editor: DropdownEditorView | null;
   timesAsked: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
   onKeyDownInPane: (event: React.KeyboardEvent) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
   whatColorPickerShows: () => ColorPickerChoices;
   onAct: ActInDropdownPane;
   onShut: () => void;
@@ -184,7 +183,7 @@ export function DropdownCellsField({
             }),
         );
     }} onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (isAddressComposing(event.nativeEvent)) return;
       if (event.key === 'Enter') {
         event.preventDefault();
         onAct(
@@ -206,25 +205,21 @@ export function DropdownCellsField({
     }} />;
 }
 export function DropdownPresetMenu({ chosen, blankField, onAct }: DropdownPresetMenuProps) {
-  return <Menu.Root><MenuTriggerButton variant="ghost" size="xs" aria-label={dropdownPresetButtonLabel(chosen)} chevron="toolbar">{chosen === 'custom' ? dropdownPaneMessages.customOptions() : dropdownPresetName(chosen)}</MenuTriggerButton><Menu.Popup align="end" finalFocus={() => blankField() ?? true} onKeyDownCapture={(event) => {
-          if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
-          event.preventDefault();
-          event.stopPropagation();
-        }}><Menu.Group aria-label={dropdownPaneMessages.startFrom()}>{DROPDOWN_OPTION_SETS.map(
+  return <Menu.Root><MenuTriggerButton variant="ghost" size="xs" aria-label={dropdownPresetButtonLabel(chosen)} chevron="toolbar">{chosen === 'custom' ? dropdownPaneMessages.customOptions() : dropdownPresetName(chosen)}</MenuTriggerButton><Layers.Menu align="end" finalFocus={() => blankField() ??!0}><Menu.Group aria-label={dropdownPaneMessages.startFrom()}>{DROPDOWN_OPTION_SETS.map(
               (presetSet) =>
                 (<Menu.Item key={presetSet.key} checked={chosen === presetSet.key} checkedRole="radio" checkPosition="trailing" onClick={() =>
                       onAct({
                         kind: 'startFrom',
                         set: localizeDropdownPreset(presetSet),
-                      })}><span className="flex min-w-32 items-center justify-between gap-4">{dropdownPresetName(presetSet.key)}<span aria-hidden className="flex gap-[3px]">{presetSet.options.map(
+                      })}><span className="flex min-w-32 items-center justify-between gap-4">{dropdownPresetName(presetSet.key)}<span aria-hidden={!0} className="flex gap-[3px]">{presetSet.options.map(
                             ({ key, color }) =>
-                              <span key={key} className="sheet-swatch sheet-swatch-of-set" data-has-fill style={fillPaintStyle(setSwatchColors(color))} />,
+                              <span key={key} className="sheet-swatch sheet-swatch-of-set" data-has-fill={!0} style={fillPaintStyle(setSwatchColors(color))} />,
                           )}</span></span></Menu.Item>),
             )}<Menu.Separator /><Menu.Item checked={chosen === 'custom'} checkedRole="radio" checkPosition="trailing" onClick={() =>
                 onAct({
                   kind: 'startFrom',
                   set: 'custom',
-                })}>{dropdownPaneMessages.customOptions()}</Menu.Item></Menu.Group></Menu.Popup></Menu.Root>;
+                })}>{dropdownPaneMessages.customOptions()}</Menu.Item></Menu.Group></Layers.Menu></Menu.Root>;
 }
 export function swallowHeldEnterAfterRemove(view: Window | null) {
   let keyEventTypes: ('keydown' | 'keypress' | 'keyup')[] = ['keydown', 'keypress', 'keyup'];
@@ -325,7 +320,7 @@ export function DropdownOptionRow({
                         fieldText.slice(0, selectionStart ?? fieldText.length) + firstName + fieldText.slice(selectionEnd ?? fieldText.length);
                       onNamesPasted([pastedName, ...otherNames]);
                     }} onKeyDown={(event) => {
-                      if (event.nativeEvent.isComposing || event.keyCode === 229) {
+                      if (isAddressComposing(event.nativeEvent)) {
                         event.stopPropagation();
                         return;
                       }
@@ -391,11 +386,7 @@ export const OptionColorButton = React.memo(function ({
               })} iconOnly aria-label={optionColorButtonHeardAs(number, color)} data-colors-option tooltip={optionColorButtonLabel(number)} icon={<span className="sheet-swatch sheet-swatch-of-option" data-has-fill={color.kind !== 'none' || undefined} style={{
                   ...fillPaintStyle(swatchPaints.fill),
                   ...textPaintStyle(swatchPaints.text),
-                }} />} />} /><Menu.Popup align="start" onKeyDownCapture={(event) => {
-              if (!event.repeat || (event.key !== 'Enter' && event.key !== ' ')) return;
-              event.preventDefault();
-              event.stopPropagation();
-            }}><Menu.Group aria-label={optionColorButtonLabel(number)}>{DROPDOWN_COLOR_CHOICES.map((colorChoice) => {
+                }} />} />} /><Layers.Menu align="start"><Menu.Group aria-label={optionColorButtonLabel(number)}>{dropdownChipColorChoices().map((colorChoice) => {
                   let choicePaints = cachedOptionChipColors(colorChoice);
                   let colorName = optionColorName(colorChoice);
                   return (<Menu.Item key={colorKey(colorChoice)} label={colorName} checked={colorsEqual(color, colorChoice)} checkedRole="radio" checkPosition="trailing" onClick={() =>
@@ -410,33 +401,31 @@ export const OptionColorButton = React.memo(function ({
                 })}</Menu.Group><Menu.Separator /><Menu.Item onClick={() => {
                   isOpenChangeSwallowedRef.current = true;
                   setIsCustomColorOpen(true);
-                }}><span className="flex items-center gap-2"><span className="grid w-4 place-items-center"><Icon name="Palette" size="sm" /></span>{dropdownPaneMessages.moreColors()}</span></Menu.Item></Menu.Popup></Menu.Root><Popover.Root open={isPickerOpen && isCustomColorOpen} onOpenChange={(isOpen) => {
+                }}><span className="flex items-center gap-2"><span className="grid w-4 place-items-center"><Icon name="Palette" size="sm" /></span>{dropdownPaneMessages.moreColors()}</span></Menu.Item></Layers.Menu></Menu.Root><Popover.Root open={isPickerOpen && isCustomColorOpen} onOpenChange={(isOpen) => {
           if (!isOpen) onOpenPickerChange(null);
-        }}><Popover.Popup {...popupPropsUnderHeader()} anchor={triggerRef} side="bottom" align="start" padding={COLOR_POPUP_PADDING} aria-label={optionColorButtonLabel(number)} finalFocus={() => triggerRef.current ?? true}><SheetColorPicker property="fillColor" color={color} whatIsColored={{
+        }}><Layers.Card mode="takes" {...popupPropsUnderHeader()} anchor={triggerRef} side="bottom" align="start" padding={COLOR_POPUP_PADDING} aria-label={optionColorButtonLabel(number)} finalFocus={() => triggerRef.current ?? true}><SheetColorPicker property="fillColor" which={`option ${optionId}`} color={color} whatIsColored={{
               kind: 'option',
               label: label.trim() === '' ? dropdownPaneMessages.option() : label,
-            }} whatItShows={whatColorPickerShows} onChosen={(chosenColor) =>
+            }} whatItShows={whatColorPickerShows} onChosen={(input) =>
               onAct({
                 kind: 'setColor',
                 optionId,
-                color: chosenColor,
-              })} onDone={() => onOpenPickerChange(null)} /></Popover.Popup></Popover.Root></>;
+                color: input,
+              })} onDone={() => onOpenPickerChange(null)} /></Layers.Card></Popover.Root></>;
 });
 export const DropdownPane = React.memo(function ({
   isOpen,
   editor,
   timesAsked,
   paneRef,
-  takesNoTyping,
   paneWidth,
   onPaneWidthChange,
   onKeyDownInPane,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
   whatColorPickerShows,
   onAct,
   onShut,
 }: DropdownPaneProps) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
   let [openPickerOf, setOpenPickerOf] = React.useState<string | null>(null);
   let isOnTouch = useCoarsePointer();
   if (editor === null && openPickerOf !== null) setOpenPickerOf(null);
@@ -573,18 +562,15 @@ export const DropdownPane = React.memo(function ({
     timesAsked,
     paneRef,
     putCaretWhereToStart: putCaretAtStart,
-    whatHasCaretAfter,
   });
   if (!isOpen) return null;
   let paneFrameProps = {
     ref: paneRef,
     title: dropdownPaneMessages.paneTitle(),
-    takesNoTyping,
     width: paneWidth,
     onWidthChange: onPaneWidthChange,
     onClose: onShut,
     onKeyDown: onKeyDownInPane,
-    wasPointerPressedLast,
   };
   if (editor === null)
     return <SidePane {...paneFrameProps}><PaneEmptyState title={dropdownPaneMessages.selectCellWithDropdown()} hint={dropdownPaneMessages.optionsWillAppearHere()} /></SidePane>;
@@ -597,6 +583,7 @@ export const DropdownPane = React.memo(function ({
     cellsRefused,
     cellsTyped,
     isMade,
+    allowsSeveral,
     headerRow,
     otherRanges,
     reach,
@@ -611,7 +598,7 @@ export const DropdownPane = React.memo(function ({
     let activeElement = event.currentTarget.ownerDocument.activeElement;
     if (optionsListRef.current?.lastElementChild?.contains(activeElement) === true) preventMouseDownDefault(event);
   };
-  return <SidePane {...paneFrameProps}><PaneSection title={dropdownPaneMessages.options()} actions={<><DropdownPresetMenu chosen={startedFrom} blankField={() =>
+  return <SidePane {...paneFrameProps}><PaneSection title={dropdownPaneMessages.options()} labelWidth={DROPDOWN_PANE_MIN_HEIGHT} actions={<><DropdownPresetMenu chosen={startedFrom} blankField={() =>
                 [...(optionsListRef.current?.getElementsByTagName('input') ?? [])].find((nameField) => nameField.value === '') ?? null} onAct={actAndKeepCaret} /><PaneButton ref={addButtonRef} variant="ghost" iconOnly icon="Add" aria-label={dropdownPaneMessages.addOption()} className="text-secondary" {...(startedFrom === 'custom' && {
                 [PANE_START_ATTRIBUTE]: true,
               })} disabled={!canAddOption} disabledReason={describeWhyNot(dropdownPaneMessages.addOption(), canAddOption ? null : dropdownPaneMessages.mostOptionsReached())} onClick={() =>
@@ -665,8 +652,13 @@ export const DropdownPane = React.memo(function ({
                   actAndKeepCaret({
                     kind: 'setColorOfEveryOption',
                     to: isOn ? 'automatic' : 'none',
-                  })} /></PaneRow></ContentsBox><span id={optionColorsLabelId} hidden>{dropdownPaneMessages.optionColors()}</span><span id={keysHintId} hidden>{dropdownPaneMessages.keysThatMoveOption()}</span><LiveAnnouncer words={nameTaken !== null && optionAlreadyExistsText(nameTaken.label)} /><LiveAnnouncer words={refused !== null && noticeText(refused)} /><LiveAnnouncer words={cellsRefused !== null && dropdownCellsRefusalText(cellsRefused)} timesSaid={cellsRefused?.why === 'headingIsNoOption' ? cellsRefused.timesBefore : 0} />{refused !== null &&
-            <PaneRow><p aria-hidden className="text-footnote text-danger">{noticeText(refused)}</p></PaneRow>}</PaneSection><PaneSection title={dropdownPaneMessages.appliesTo()}><PaneRow label={dropdownPaneMessages.cells()}>{otherRanges.length > 0
+                  })} /></PaneRow></ContentsBox>{isMade &&
+            (<ContentsBox onMouseDown={keepCaretInBlankOption}><PaneRow label={dropdownPaneMessages.multipleOptions()}><Switch size="sm" checked={allowsSeveral} onCheckedChange={(isOn) =>
+                    actAndKeepCaret({
+                      kind: 'setAllowsSeveral',
+                      isOn,
+                    })} /></PaneRow></ContentsBox>)}<span id={optionColorsLabelId} hidden>{dropdownPaneMessages.optionColors()}</span><span id={keysHintId} hidden>{dropdownPaneMessages.keysThatMoveOption()}</span><LiveAnnouncer words={nameTaken !== null && optionAlreadyExistsText(nameTaken.label)} /><LiveAnnouncer words={refused !== null && noticeText(refused)} /><LiveAnnouncer words={cellsRefused !== null && dropdownCellsRefusalText(cellsRefused)} timesSaid={cellsRefused?.why === 'headingIsNoOption' ? cellsRefused.timesBefore : 0} />{refused !== null &&
+            <PaneRow><p aria-hidden className="text-footnote text-danger">{noticeText(refused)}</p></PaneRow>}</PaneSection><PaneSection title={dropdownPaneMessages.appliesTo()} labelWidth={DROPDOWN_PANE_MIN_HEIGHT}><PaneRow label={dropdownPaneMessages.cells()}>{otherRanges.length > 0
                 ? (<PaneSelect name={dropdownCellsButtonLabel(reach === 'everyCell' ? dropdownPaneMessages.everywhere() : onlyCellsLabel(ownRange))} value={reach} items={[
                       {
                         value: 'everyCell',
@@ -692,3 +684,5 @@ export const DropdownPane = React.memo(function ({
                     })} /></PaneRow></ContentsBox>)}{cellsRefused !== null &&
             <PaneRow label=""><p id={cellsRefusalId} className="text-footnote text-danger">{dropdownCellsRefusalText(cellsRefused)}</p></PaneRow>}</PaneSection></SidePane>;
 });
+
+export const DROPDOWN_PANE_MIN_HEIGHT = 104;

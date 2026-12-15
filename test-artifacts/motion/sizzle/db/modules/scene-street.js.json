@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('street', W.section('place', (kit) => ({ line: 'Every shop on the street', carry: W.coin(kit), shots: [{ row: kit.motifs.draw(['shop', 'house', 'stall', 'office'], { tile: false }) }, { row: kit.motifs.draw(['plate', 'cup', 'jar'], { tile: false }), pile: kit.motifs.draw('coin', { tile: false }) }] })));"}

@@ -9,6 +9,7 @@ import { decodeFilm, type FilmView } from '@openartifactsai/motion-core';
 import { filmSource, storedFilmDocuments, type FilmDocuments } from '../host/live-film.ts';
 import { viewDocuments } from './lens.ts';
 import { Follower, stillTime } from './follower.ts';
+import { filmWash, type FilmWash } from '../blank/wash.ts';
 
 export const MAX_KEPT_VIEW_STILLS = 64;
 const STILL_WIDTH = 160;
@@ -125,4 +126,18 @@ export function disposeViewStills(): void {
   for (const url of kept.values()) URL.revokeObjectURL(url);
   kept.clear();
   asked.clear();
+}
+
+/** The colours a view's version is washed in until its still is in: its palette, as its blank look shows it. */
+export function useViewWash(view: FilmView): FilmWash['colors'] {
+  const [colors, setColors] = useState<FilmWash['colors']>(null);
+  useEffect(() => {
+    const look = (): void => {
+      const next = filmWash(decodeFilm(viewDocuments(storedFilmDocuments(), view))).colors;
+      setColors((was) => (was?.join() === next?.join() ? was : next));
+    };
+    look();
+    return filmSource.subscribe(look);
+  }, [view.version, view.ratio]);
+  return colors;
 }

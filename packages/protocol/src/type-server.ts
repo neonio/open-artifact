@@ -60,12 +60,20 @@ export interface ReadyLine {
   openArtifacts: 'ready';
   /** Base URL of the server, e.g. `http://127.0.0.1:4721`. */
   url: string;
+  /**
+   * The server also answers through the daemon's port, by name (`local-names.ts`): it takes any `*.localhost` Host
+   * on any port from this computer, and builds the addresses a browser sees from the request's Host, not its own
+   * port. The daemon then hands browsers `http://<label>.type.localhost:<port>` for its pages; a server without it
+   * keeps its own port's address.
+   */
+  localNames?: boolean;
 }
 
 /** `/__open-artifacts/*` route paths on a type server. */
 export const TYPE_SERVER_ROUTES = {
   health: '/__open-artifacts/health',
   open: '/__open-artifacts/open',
+  rename: '/__open-artifacts/rename',
   close: '/__open-artifacts/close',
   share: '/__open-artifacts/share',
   actions: '/__open-artifacts/actions/',
@@ -163,6 +171,8 @@ export interface CloudMember {
   role: ShareRole;
   /** An invited address nobody has signed in with yet. */
   pending?: boolean;
+  /** A manager may remove this entry, but it currently gives no access. */
+  inactive?: true;
 }
 
 /** {@link ShareView.cloud}: sharing on a cloud host. */
@@ -170,6 +180,15 @@ export interface ShareCloudView {
   /** The artifact's address on the host. */
   url: string;
   access: GeneralAccess;
+  /** Anyone besides the owner can have access, including through a folder. Absent on older sites. */
+  shared?: boolean;
+  /** Links require sign-in on this site. */
+  signIn?: boolean;
+  /**
+   * Where the artifact inherits access, nearest folder first. A single entry with no id or name stands for
+   * any sources the reader cannot see. No folder invitation is ever an artifact invitation.
+   */
+  inherited?: Array<{ id?: string; name?: string; members: CloudMember[]; link?: boolean; canManage?: boolean }>;
   owner: { id: string; name: string; email?: string; avatar?: string };
   members: CloudMember[];
   /** Whether this viewer may change sharing. */
@@ -297,7 +316,33 @@ export const TYPE_API_ROUTES = {
   mcpPageDescribe: 'mcp.page.describe',
   /** `GET ?id=&view=` → `FrameMcpState`. */
   mcpPageState: 'mcp.page.state',
+  /**
+   * `POST` `TypeApiArtifactInfoRequest` → `TypeApiArtifactInfo`: the title and type of the artifacts that links on the
+   * asking artifact point at (link cards show them).
+   */
+  artifactInfo: 'artifact.info',
 } as const;
+
+/** The most links one `artifact.info` call looks up. */
+export const ARTIFACT_INFO_MAX_LINKS = 200;
+
+/** `POST /api/open-artifacts.type.artifact.info`: `id` is the asking artifact, `links` the addresses on it. */
+export interface TypeApiArtifactInfoRequest {
+  id: string;
+  links: string[];
+}
+
+/** What is known of a linked artifact. */
+export interface LinkedArtifactInfo {
+  title: string;
+  /** Its type's id (`slides`, `docs`, …). */
+  type: string;
+}
+
+/** The answer to `artifact.info`: by each link exactly as asked; links that name no artifact here are left out. */
+export interface TypeApiArtifactInfo {
+  artifacts: Record<string, LinkedArtifactInfo>;
+}
 
 /** `GET /api/open-artifacts.type.artifact?id=`. */
 export interface TypeApiArtifact {
@@ -366,6 +411,26 @@ export interface TypeApiPresence {
    * ago, oldest first. `waiting` is how many of them wait. Left out by a host that keeps no such record.
    */
   requests?: ArtifactRequest[];
+  /**
+   * The owner session as the person knows it in its app: where what they send goes. The daemon on this computer says
+   * it; a type server passes it only to the owner's own pages, never to a guest's or on a hosted server.
+   */
+  session?: AgentSessionInfo;
+}
+
+/**
+ * The owner session as the person knows it in its app, for the pages that show where what they send goes. Each part is
+ * left out when it is not known.
+ */
+export interface AgentSessionInfo {
+  /** The app it runs in (`Antigravity`, `Codex`). */
+  app?: string;
+  /** Its title in that app. */
+  title?: string;
+  /** The model it works with now (`Gemini 4 Carbon`). */
+  model?: string;
+  /** Its reasoning effort now, as the app names it (`High`). */
+  effort?: string;
 }
 
 /** Events of `GET /api/open-artifacts.type.events?ids=<id,id>` (server-sent, `event:` is the type). */
@@ -398,4 +463,10 @@ export interface TypeApiTask {
   result?: unknown;
   /** With `done`: why it failed. */
   error?: string | { code: string; message: string; fix?: string };
+}
+
+/** The only invitation offered without an explicit role choice. Addresses never grant access. */
+export function viewerInvite(access: GeneralAccess, links: ShareView['links']): string | null {
+  const viewer = links.viewer;
+  return access === 'link' && viewer?.on && viewer.url ? viewer.url : null;
 }

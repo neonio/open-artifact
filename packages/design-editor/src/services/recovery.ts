@@ -7,10 +7,11 @@
  * Restoring is one edit per file, so it can be undone.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
-import { normalizeCanvas, serializeCanvas } from '@openartifactsai/design-core';
+import { parseCanvas, serializeCanvas } from '@openartifactsai/design-core';
 import { isDirty, useDocument } from '../state/document.ts';
-import { buildStash, stashDiff, stashPrompt, stashStorage, type Stash, type StashDiff } from '../lib/stash.ts';
+import { STASH_KEEP_MS, buildStash, stashDiff, stashPrompt, stashStorage, type Stash, type StashDiff } from '../lib/stash.ts';
 import { announce } from './announce.ts';
 
 /** Debounce of copies while editing, ms. */
@@ -26,16 +27,25 @@ interface RecoveryOffer {
 }
 
 /** The restore offer shown at the top of the canvas. */
-export const useRecovery = create<{ offer: RecoveryOffer | null }>()(() => ({ offer: null }));
+type SaveProblem = { reason: 'offline' | 'access'; kept: boolean };
+export const useRecovery = create<{ offer: RecoveryOffer | null; problem: SaveProblem | null }>()(() => ({ offer: null, problem: null }));
+
+export const recoveryDays = STASH_KEEP_MS / 86_400_000;
+
+/** Run before the document becomes read-only. The ordinary debounced write may still be pending. */
+export function saveProblem(reason: SaveProblem['reason']): void {
+  const kept = writeNow(true);
+  useRecovery.setState({ problem: { reason, kept } });
+}
 
 const readStored = (): Stash | null => stored().read();
 const clearStored = (): void => stored().clear();
 
-function writeNow(): void {
+function writeNow(check = false): boolean {
   const state = useDocument.getState();
-  if (state.readOnly || state.status !== 'ready') return;
+  if (state.readOnly || state.canvasError || state.status !== 'ready') return false;
   // An offer still waiting keeps its copy until it is answered.
-  if (useRecovery.getState().offer) return;
+  if (useRecovery.getState().offer) return false;
   const stash = buildStash(
     {
       title: state.title,
@@ -45,7 +55,10 @@ function writeNow(): void {
     },
     Date.now(),
   );
-  stored().write(stash);
+  if (!stash) return false;
+  const storage = stored();
+  storage.write(stash);
+  return !check || JSON.stringify(storage.read()) === JSON.stringify(stash);
 }
 
 let timer: ReturnType<typeof setTimeout> | null = null;
@@ -60,24 +73,40 @@ export function startRecovery(): void {
   started = true;
   const state = useDocument.getState();
   if (state.readOnly) return;
-  const stash = readStored();
-  if (stash) {
+  const checkOffer = () => {
+    const state = useDocument.getState();
+    if (state.canvasError || state.readOnly || useRecovery.getState().offer) return;
+    const stash = readStored();
+    if (!stash) return;
     const diff = stashDiff(stash, { canvasText: serializeCanvas(state.canvas), boards: Object.fromEntries(Object.entries(state.boards).map(([path, board]) => [path, board.source])) }, Date.now());
-    if (diff && !state.canvasError) {
+    if (diff) {
       const prompt = stashPrompt(diff, stash.title || state.title, (path) => state.canvas.boards[path]?.title || path.replace(/\.dc\.html$/, ''));
       useRecovery.setState({ offer: { stash, diff, prompt } });
       announce(prompt);
     } else clearStored();
-  }
+  };
+  let waitingForLayout = !!state.canvasError;
+  checkOffer();
   useDocument.subscribe((next, previous) => {
+    if (next.canvasError || next.readOnly) return;
+    if (waitingForLayout) {
+      waitingForLayout = false;
+      checkOffer();
+    }
     if (next.revision === previous.revision && next.save === previous.save) return;
     if (next.save === 'saved' && !isDirty(next)) {
       if (timer) clearTimeout(timer);
       timer = null;
       if (!useRecovery.getState().offer) clearStored();
+      if (useRecovery.getState().problem) useRecovery.setState({ problem: null });
       return;
     }
     if (timer) clearTimeout(timer);
+    if (next.save === 'offline') {
+      timer = null;
+      saveProblem('offline');
+      return;
+    }
     timer = setTimeout(() => {
       timer = null;
       writeNow();
@@ -91,18 +120,16 @@ export function startRecovery(): void {
 /** Brings the offered unsaved changes back (undoable). */
 export function restoreRecovery(): void {
   const offer = useRecovery.getState().offer;
-  if (!offer) return;
-  useRecovery.setState({ offer: null });
+  if (!offer || useDocument.getState().canvasError || useDocument.getState().readOnly) return;
   const { stash, diff } = offer;
-  const doc = useDocument.getState();
-  if (diff.canvas && stash.canvas !== undefined) {
-    try {
-      const canvas = normalizeCanvas(JSON.parse(stash.canvas));
-      doc.updateCanvas(() => canvas);
-    } catch {
-      // A stash that no longer parses leaves the canvas as it is.
-    }
+  const layout = diff.canvas && stash.canvas !== undefined ? parseCanvas(stash.canvas) : null;
+  if (layout?.error) {
+    announce(uiText('The saved layout could not be read. Your copy is still in this browser.'));
+    return;
   }
+  useRecovery.setState({ offer: null });
+  const doc = useDocument.getState();
+  if (layout) doc.updateCanvas(() => layout.canvas);
   for (const path of diff.boards) {
     const text = stash.boards[path]!;
     const state = useDocument.getState();
@@ -113,8 +140,9 @@ export function restoreRecovery(): void {
       state.createBoard(path, text, entry);
     }
   }
-  clearStored();
-  announce('Unsaved changes restored');
+  // Keep the copy until the host acknowledges the write, even if this tab closes during the retry.
+  writeNow();
+  announce(uiText('Unsaved changes restored'));
 }
 
 /** Drops the offered copy. */

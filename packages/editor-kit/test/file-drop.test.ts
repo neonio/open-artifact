@@ -37,12 +37,46 @@ describe('guardFileDrops', () => {
     assert.equal(count(), 0);
   });
 
-  it('leaves text drags and drops a handler already took alone', () => {
+  it('refuses text dragged in from outside except over an editable field, and leaves drops a handler took alone', () => {
     const { win, fire } = fakeWindow();
     guardFileDrops(win);
-    assert.equal(fire('drop', ['text/plain']).defaultPrevented, false);
+    assert.equal(fire('drop', ['text/plain']).defaultPrevented, true);
+    assert.equal(fire('drop', ['text/plain'], { path: [{ isContentEditable: true }] }).defaultPrevented, false);
+    assert.equal(fire('drop', ['text/uri-list'], { path: [{ matches: (selector: string) => selector.includes('textarea:read-write') }] }).defaultPrevented, false);
+    assert.equal(fire('drop', ['Files'], { path: [{ isContentEditable: true }] }).defaultPrevented, true, 'a file still is not dropped into text');
     const taken = fire('dragover', ['Files'], { defaultPrevented: true });
     assert.equal(taken.dataTransfer.dropEffect, 'copy');
+  });
+
+  it('leaves a drag that started inside the page to the page', () => {
+    const { win, fire } = fakeWindow();
+    guardFileDrops(win);
+    fire('dragstart', ['text/plain']);
+    assert.equal(fire('dragover', ['text/plain']).defaultPrevented, false);
+    fire('dragend', []);
+    assert.equal(fire('dragover', ['text/plain']).defaultPrevented, true);
+  });
+
+  it('only dismisses a popup for incoming files and forgets an accepted target when the drag moves on', () => {
+    const { win, fire, count } = fakeWindow();
+    let focused = 0;
+    let dismissed = 0;
+    const stop = guardFileDrops({ ...win, document: { hasFocus: () => false }, focus: () => focused++ }, () => dismissed++);
+    fire('dragstart', ['Files']);
+    assert.equal(fire('dragenter', ['Files']).defaultPrevented, false);
+    fire('dragend', []);
+    fire('dragenter', ['text/plain']);
+    assert.equal(dismissed, 0);
+    fire('dragover', ['Files'], { defaultPrevented: true });
+    assert.equal(fire('dragenter', ['Files']).defaultPrevented, true);
+    assert.equal(dismissed, 1);
+    fire('drop', ['Files']);
+    assert.equal(focused, 0);
+    fire('dragover', ['Files'], { defaultPrevented: true });
+    fire('drop', ['Files']);
+    assert.equal(focused, 1);
+    stop();
+    assert.equal(count(), 0);
   });
 
   it('leaves enabled file inputs alone, but blocks drops on disabled ones', () => {

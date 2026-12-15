@@ -116,3 +116,10 @@ describe('the wash over linked words', () => {
     ]);
   });
 });
+
+it('a link to a suggestion keeps the tab and the exact card id', () => {
+  const place = parseDocHref('#aabbccdd-abcd.suggestion~sg_X9-7');
+  assert.deepEqual(place, { tab: 'aabbccdd-abcd', suggestion: 'sg_X9-7' });
+  assert.equal(placeFragment(place!), 'suggestion~sg_X9-7');
+  assert.equal(parseDocHref('#aabbccdd-abcd.suggestion~bad%20id')?.suggestion, undefined);
+});

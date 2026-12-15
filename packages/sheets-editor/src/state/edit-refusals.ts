@@ -23,7 +23,7 @@ export function isEffectAnEdit(effect: PageEffect) {
     case 'queueEditsThatTakeBack':
       return true;
     case 'refreshConnectedTable':
-      return true;
+      return effect.asked.askedBy !== 'agent';
     case 'readEditsThatTakeBack':
       return true;
     case 'copyChartNodes':
@@ -37,11 +37,12 @@ export function isEffectAnEdit(effect: PageEffect) {
     case 'oweAgentAnAsk':
     case 'giveUpAskOwedToAgent':
     case 'workOutFormulasLeft':
-    case 'workOutFormulaRead':
+    case 'actOnceLeft':
+    case 'lookAtOwnFiltersAfterOwnStep':
     case 'findPeople':
+    case 'findPeopleAhead':
     case 'discardChartNodes':
     case 'waitForPeople':
-    case 'dropWhatIsHeld':
     case 'lookUpPeople':
     case 'tellOthersOwnSelection':
     case 'tellOthersWhomViewFollows':
@@ -81,6 +82,7 @@ export function isNoticeOfEditAttempt(notice: Notice | NewsOfLoss) {
   switch (notice.kind) {
     case 'mergeWouldClearCells':
     case 'cellHoldsNoMorePeople':
+    case 'cellHoldsNoMoreOptions':
     case 'groupsTooDeep':
     case 'tooManyNamedViews':
     case 'tooManyProtections':
@@ -93,12 +95,15 @@ export function isNoticeOfEditAttempt(notice: Notice | NewsOfLoss) {
     case 'versionNotTakenBack':
     case 'turnOfAgentNotUndone':
     case 'chartNotCut':
+    case 'imageNotPasted':
+    case 'pastedAsValuesOnly':
       return true;
     case 'versionNotShown':
     case 'versionNameNotSaved':
     case 'tooManyVersionNames':
       return false;
     case 'oneRangeNeeded':
+      return notice.act !== 'copy';
     case 'rowsOutOfViewInTheWay':
     case 'ownSortInTheWay':
       return true;
@@ -106,6 +111,8 @@ export function isNoticeOfEditAttempt(notice: Notice | NewsOfLoss) {
       return !isEditRefusalReason(notice.why) && notice.why !== 'nothingLeftInSight';
     case 'sheetNameRefused':
       return !isEditRefusalReason(notice.refused.why);
+    case 'tooManyCellsToCopy':
+      return notice.asked === 'cut';
     case 'cellsNotCopied':
     case 'chartsBeingCopied':
     case 'chartsLeftBehindByDuplicate':
@@ -123,6 +130,7 @@ export function isNoticeOfEditAttempt(notice: Notice | NewsOfLoss) {
     case 'entryNotForCheckbox':
     case 'linkNotCopied':
     case 'linkHeldByCommentMode':
+    case 'csvHoldsLinesOutOfSight':
     case 'noTableToFilter':
     case 'filteredTableIsGone':
     case 'ownSortIsOver':

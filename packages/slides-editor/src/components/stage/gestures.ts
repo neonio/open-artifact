@@ -1,7 +1,6 @@
 /**
  * Pointer gestures on the stage: moving, resizing and rotating elements,
  * dragging connector ends, marquee selection, drawing new elements,
- * panning a picture inside its crop or dragging the crop frame's sides, and
  * dragging the stage itself to scroll it.
  *
  * Moves preview by shifting the drawn elements with the CSS `translate`
@@ -10,6 +9,7 @@
  * commits one undo step on pointer-up and leaves nothing behind on Escape.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import {
   comparePaths,
   duplicateNodes,
@@ -25,13 +25,11 @@ import {
   pxValue,
   rotationOf,
   samePath,
-  setImageCrop,
   setNodeRect,
   setRotation,
   updateNodeAt,
+  translateConnector,
   type ConnectorNode,
-  type Crop,
-  type ImageNode,
   type NodePath,
   type Rect,
   type Slide,
@@ -41,6 +39,9 @@ import {
 import { toast } from '@openartifactsai/ui';
 import { flushSync } from 'react-dom';
 import { FLOW_ROOT_KEY } from '../../render/SlideView.tsx';
+import { drawnConnector } from '../../render/anchors.ts';
+import { bendAt } from '../../render/geometry.ts';
+import { attachEnd, lineRun, nearestPort, setCurve, snapPorts } from './links.ts';
 import { useDeck } from '../../state/deck.ts';
 import { useView, type Tool } from '../../state/view.ts';
 import { changeSlide, editableEntry, insertPinned, insertShape, insertTextBox, isLayoutOnly, newShape, pinAt, refuse, selectableElements, selectableFor } from '../../services/commands.ts';
@@ -66,7 +67,6 @@ import {
   type Handle,
   MIN_SIZE,
 } from './geometry.ts';
-import { resizeCropFrame, type CropEdge } from './crop.ts';
 import { useStageGesture } from './store.ts';
 
 /** What a gesture needs to know about the stage. */
@@ -79,7 +79,7 @@ export interface StageContext {
 }
 
 /** Screen pixels the pointer travels before a press becomes a drag. */
-const DRAG_THRESHOLD = 3;
+export const DRAG_THRESHOLD = 3;
 /** Screen pixels within which an edge snaps to a guide. */
 const SNAP_DISTANCE = 6;
 
@@ -183,7 +183,7 @@ function guidesExcept(ctx: StageContext, slide: Slide, moving: readonly NodePath
   for (const path of selectableElements(slide)) {
     if (moving.some((m) => samePath(m, path) || isAncestorPath(m, path) || isAncestorPath(path, m))) continue;
     const el = elementOf(ctx.root, path);
-    if (el) rects.push(measure(ctx.root, el, ctx.scale));
+    if (el) rects.push(measureBox(ctx.root, el, ctx.scale, 0));
   }
   const base = slideGuides();
   const others = elementGuides(rects);
@@ -227,7 +227,7 @@ export function startMove(ctx: StageContext, event: PointerEvent | React.Pointer
   const elements = paths.map((p) => elementOf(ctx.root, p));
   if (elements.some((el) => !el)) return;
   const boxes = paths.map((p) => boxOf(ctx, slide, p)!);
-  const bounds = unionRect(elements.map((el) => measure(ctx.root, el!, ctx.scale)))!;
+  const bounds = unionRect(elements.map((el) => measureBox(ctx.root, el!, ctx.scale, 0)))!;
   const saved = elements.map((el) => el!.style.translate);
   const startX = event.clientX;
   const startY = event.clientY;
@@ -284,7 +284,7 @@ export function startMove(ctx: StageContext, event: PointerEvent | React.Pointer
 /** Writes a finished move (or Alt-drag copy). */
 function commitMove(ctx: StageContext, paths: NodePath[], boxes: Box[], dx: number, dy: number, copy: boolean): void {
   let selected: NodePath[] = [];
-  const ok = changeSlide(ctx.slideId, copy ? 'Duplicate' : 'Move', (slide) => {
+  const ok = changeSlide(ctx.slideId, copy ? uiText('Duplicate') : uiText('Move'), (slide) => {
     let next = slide;
     let targets = paths;
     if (copy) {
@@ -301,9 +301,7 @@ function commitMove(ctx: StageContext, paths: NodePath[], boxes: Box[], dx: numb
       if (!node) return;
       if (node.kind === 'connector' && node.points) {
         const host = hostRect(ctx.root, next, path, ctx.scale);
-        const ends = connectorEnds(node, host.w, host.h);
-        if (!ends) return;
-        next = updateNodeAt(next, path, (n) => withConnectorEnds(n as ConnectorNode, { x: ends[0].x + dx, y: ends[0].y + dy }, { x: ends[1].x + dx, y: ends[1].y + dy }));
+        next = updateNodeAt(next, path, () => translateConnector(node, dx, dy, host.w, host.h, copy));
         pinned.push(path);
       } else if (isPinned(node)) {
         const host = hostRect(ctx.root, next, path, ctx.scale);
@@ -317,7 +315,7 @@ function commitMove(ctx: StageContext, paths: NodePath[], boxes: Box[], dx: numb
     if (flow.length) {
       const count = next.children.filter(isPinned).length;
       if (count + flow.length > LIMITS.pinnedPerHost) {
-        toast.add({ title: `A slide holds at most ${LIMITS.pinnedPerHost} pinned elements`, description: 'Group some of them first.' });
+        toast.add({ title: uiFormat`A slide holds at most ${LIMITS.pinnedPerHost} pinned elements`, description: uiText('Group some of them first.') });
         return null;
       }
       const result = pinAt(
@@ -481,7 +479,7 @@ export function startResize(ctx: StageContext, event: PointerEvent | React.Point
       const out = applyFlowBreakout(base, target, { x: box.x, y: box.y, w: box.w, h: box.h }, breakout);
       breakout = null;
       if (!out) {
-        toast.add({ title: `A slide holds at most ${LIMITS.pinnedPerHost} pinned elements`, description: 'Group some of them first.' });
+        toast.add({ title: uiFormat`A slide holds at most ${LIMITS.pinnedPerHost} pinned elements`, description: uiText('Group some of them first.') });
         return;
       }
       // From here on this is a pinned resize, relative to the slide.
@@ -498,7 +496,7 @@ export function startResize(ctx: StageContext, event: PointerEvent | React.Point
         useStageGesture.getState().reset();
         return;
       }
-      commitDraft(ctx, 'Resize');
+      commitDraft(ctx, uiText('Resize'));
     },
     cancel() {
       useStageGesture.getState().reset();
@@ -535,7 +533,7 @@ export function startRotate(ctx: StageContext, event: PointerEvent | React.Point
       useStageGesture.getState().set({ draft: { slideId: ctx.slideId, slide: setRotation(slide, path, angle) } });
     },
     up() {
-      if (changed) commitDraft(ctx, 'Rotate');
+      if (changed) commitDraft(ctx, uiText('Rotate'));
       else useStageGesture.getState().reset();
     },
     cancel() {
@@ -548,14 +546,44 @@ export function startRotate(ctx: StageContext, event: PointerEvent | React.Point
 /* Connector ends                                                              */
 /* -------------------------------------------------------------------------- */
 
+/** Drag the midpoint of a straight route off the line, or back to it. */
+export function startBend(ctx: StageContext, path: NodePath): void {
+  const slide = storedSlide(ctx);
+  if (!slide || !stageEditable(ctx) || isLocked(slide, path)) return;
+  const run = lineRun(ctx, slide, path);
+  if (!run || run.node.route !== 'straight') return;
+  let changed = false;
+  track({
+    move(e) {
+      const p = toSlidePoint(ctx.root, e.clientX, e.clientY, ctx.scale);
+      const bend = bendAt(run.a, run.b, [p.x, p.y], e.ctrlKey || e.metaKey ? 0 : 4 / ctx.scale);
+      changed = Boolean(bend || run.node.bend);
+      const draft = changed ? updateNodeAt(slide, path, () => setCurve(run.node, bend)) : slide;
+      useStageGesture.getState().set({ draft: { slideId: ctx.slideId, slide: draft } });
+    },
+    up() {
+      if (changed && storedSlide(ctx) === slide) commitDraft(ctx, uiText('Bend line'));
+      else useStageGesture.getState().reset();
+    },
+    cancel: () => useStageGesture.getState().reset(),
+  });
+}
+
+export function straighten(ctx: StageContext, path: NodePath): void {
+  if (!stageEditable(ctx)) return;
+  changeSlide(ctx.slideId, uiText('Straighten line'), (slide) => isLocked(slide, path) ? null :
+    updateNodeAt(slide, path, (node) => node.kind === 'connector' && node.bend ? setCurve(node) : node));
+}
+
 /** Drags one end of a pinned connector; Shift keeps the line at 45° steps. */
 export function startConnectorEnd(ctx: StageContext, event: PointerEvent | React.PointerEvent, path: NodePath, end: 0 | 1): void {
   const slide = storedSlide(ctx);
   const node = slide && nodeAt(slide, path);
   if (!slide || node?.kind !== 'connector' || !node.points || !stageEditable(ctx)) return;
   const host = hostRect(ctx.root, slide, path, ctx.scale);
-  const ends = connectorEnds(node, host.w, host.h);
-  if (!ends) return;
+  const ends = connectorEnds(drawnConnector(elementOf(ctx.root, path), node), host.w, host.h);
+  if (!ends || isLocked(slide, path)) return;
+  const ports = snapPorts(ctx, slide, path);
   const guides = guidesExcept(ctx, slide, [path]);
   let changed = false;
   void event;
@@ -566,22 +594,31 @@ export function startConnectorEnd(ctx: StageContext, event: PointerEvent | React
       const p = toSlidePoint(ctx.root, e.clientX, e.clientY, ctx.scale);
       let point = { x: p.x - host.x, y: p.y - host.y };
       const other = ends[end === 0 ? 1 : 0];
+      const port = e.metaKey || e.ctrlKey || e.shiftKey ? null : nearestPort(ports, p, 14 / ctx.scale);
       let lines: Guides | null = null;
       if (e.shiftKey) {
         const len = Math.hypot(point.x - other.x, point.y - other.y);
         const angle = Math.round(Math.atan2(point.y - other.y, point.x - other.x) / (Math.PI / 4)) * (Math.PI / 4);
         point = { x: other.x + len * Math.cos(angle), y: other.y + len * Math.sin(angle) };
+      } else if (port) {
+        point = { x: port.x - host.x, y: port.y - host.y };
+        lines = { x: [port.x], y: [port.y] };
       } else if (!(e.metaKey || e.ctrlKey)) {
         const snap = snapRect({ x: point.x + host.x, y: point.y + host.y, w: 0, h: 0 }, guides, SNAP_DISTANCE / ctx.scale, { x: ['start'], y: ['start'] });
         point = { x: point.x + snap.dx, y: point.y + snap.dy };
         lines = snap.lines;
       }
       const [a, b] = end === 0 ? [point, other] : [other, point];
-      const draft = updateNodeAt(slide, path, (n) => withConnectorEnds(n as ConnectorNode, a, b));
+      const moved = withConnectorEnds(node, a, b);
+      // Keep the untouched end in its original units.
+      if (end) Object.assign(moved.points!, { x1: node.points!.x1, y1: node.points!.y1 });
+      else Object.assign(moved.points!, { x2: node.points!.x2, y2: node.points!.y2 });
+      const prepared = attachEnd(slide, moved, end, port);
+      const draft = updateNodeAt(prepared, path, () => moved);
       useStageGesture.getState().set({ draft: { slideId: ctx.slideId, slide: draft }, guides: lines });
     },
     up() {
-      if (changed) commitDraft(ctx, 'Move connector end');
+      if (changed && storedSlide(ctx) === slide) commitDraft(ctx, uiText('Move connector end'));
       else useStageGesture.getState().reset();
     },
     cancel() {
@@ -620,7 +657,7 @@ export function startMarquee(ctx: StageContext, event: PointerEvent | React.Poin
         const tops = selectableElements(slide).filter((p, _, all) => !all.some((q) => isAncestorPath(q, p)));
         candidates = sweepTargets(slide, tops, stageEditable(ctx)).flatMap((path) => {
           const el = elementOf(ctx.root, path);
-          return el ? [{ path, rect: measure(ctx.root, el, ctx.scale) }] : [];
+          return el ? [{ path, rect: measureBox(ctx.root, el, ctx.scale, 0) }] : [];
         });
       }
       const to = toSlidePoint(ctx.root, e.clientX, e.clientY, ctx.scale);
@@ -683,6 +720,12 @@ export function startDraw(ctx: StageContext, event: PointerEvent | React.Pointer
   if (!stageEditable(ctx)) return;
   const from = toSlidePoint(ctx.root, event.clientX, event.clientY, ctx.scale);
   const linear = tool === 'line' || tool === 'connector';
+  const slide = storedSlide(ctx);
+  const ports = tool === 'connector' && slide ? snapPorts(ctx, slide) : [];
+  const start = event.ctrlKey || event.metaKey ? null : nearestPort(ports, from, 14 / ctx.scale);
+  const target = (e: PointerEvent, p: { x: number; y: number }) =>
+    e.ctrlKey || e.metaKey || e.shiftKey ? null : nearestPort(ports, p, 14 / ctx.scale);
+
 
   const endPoint = (e: PointerEvent): { x: number; y: number } => {
     const p = toSlidePoint(ctx.root, e.clientX, e.clientY, ctx.scale);
@@ -698,17 +741,29 @@ export function startDraw(ctx: StageContext, event: PointerEvent | React.Pointer
 
   track({
     move(e) {
-      useStageGesture.getState().set({ draw: { tool, from, to: endPoint(e) } });
+      const point = endPoint(e);
+      const port = target(e, point);
+      useStageGesture.getState().set({
+        draw: { tool, from: start ?? from, to: port ?? point },
+        guides: port ? { x: [port.x], y: [port.y] } : null,
+      });
     },
     up(e) {
-      useStageGesture.getState().set({ draw: null });
+      useStageGesture.getState().set({ draw: null, guides: null });
       const to = endPoint(e);
       const dragged = Math.hypot(to.x - from.x, to.y - from.y) * ctx.scale >= 4;
-      finishDraw(tool, from, dragged ? to : null);
+      const port = target(e, to);
+      if (dragged && slide && tool === 'connector' && (start || port) && storedSlide(ctx) === slide) {
+        const edge = newShape('connector', rectFromPoints(from, to)) as ConnectorNode;
+        const linked = withConnectorEnds(edge, start ?? from, port ?? to);
+        const first = attachEnd(slide, linked, 0, start);
+        const prepared = attachEnd(first, linked, 1, port);
+        insertPinned(uiText('Add connector'), [linked], { prepare: () => prepared });
+      } else finishDraw(tool, from, dragged ? to : null);
       useView.getState().setTool('select');
     },
     cancel() {
-      useStageGesture.getState().set({ draw: null });
+      useStageGesture.getState().set({ draw: null, guides: null });
     },
   });
 }
@@ -719,7 +774,7 @@ function finishDraw(tool: Exclude<Tool, 'select'>, from: { x: number; y: number 
   if (tool === 'connector') {
     const end = to ?? { x: from.x + size.w, y: from.y };
     const node = newShape('connector', rectFromPoints(from, end)) as ConnectorNode;
-    insertPinned('Add connector', [withConnectorEnds(node, from, end)]);
+    insertPinned(uiText('Add connector'), [withConnectorEnds(node, from, end)]);
     return;
   }
   if (tool === 'line') {
@@ -731,186 +786,10 @@ function finishDraw(tool: Exclude<Tool, 'select'>, from: { x: number; y: number 
     const angle = (Math.atan2(end.y - start.y, end.x - start.x) * 180) / Math.PI;
     const node = newShape('line', { x: cx - length / 2, y: cy - size.h / 2, w: length, h: size.h });
     const rounded = Math.round(angle * 100) / 100;
-    insertPinned('Add line', [rounded ? { ...node, style: { ...node.style, transform: `rotate(${rounded}deg)` } } : node]);
+    insertPinned(uiText('Add line'), [rounded ? { ...node, style: { ...node.style, transform: `rotate(${rounded}deg)` } } : node]);
     return;
   }
   const rect = to ? rectFromPoints(from, to) : { x: from.x - size.w / 2, y: from.y - size.h / 2, w: size.w, h: size.h };
   if (tool === 'text') insertTextBox(rect);
   else insertShape(tool, rect);
-}
-
-/* -------------------------------------------------------------------------- */
-/* Crop                                                                        */
-/* -------------------------------------------------------------------------- */
-
-/** Where a cropped picture sits: its frame and the whole picture, in slide coordinates. */
-export interface CropGeometry {
-  frame: Rect;
-  picture: Rect;
-  crop: Crop;
-}
-
-/** The crop of an image, or the identity crop. */
-export function cropOf(node: ImageNode): Crop {
-  return node.crop ?? { zoom: 1, x: 50, y: 50 };
-}
-
-/** Measures a picture being cropped (null until its pixels have loaded). */
-export function cropGeometry(ctx: StageContext, path: NodePath, node: ImageNode): CropGeometry | null {
-  const el = elementOf(ctx.root, path);
-  const img = el?.querySelector('img');
-  if (!el || !img || !img.naturalWidth || !img.naturalHeight) return null;
-  const frame = measure(ctx.root, el, ctx.scale);
-  const crop = cropOf(node);
-  const fw = crop.zoom * frame.w;
-  const fh = crop.zoom * frame.h;
-  const cover = Math.max(fw / img.naturalWidth, fh / img.naturalHeight);
-  const w = img.naturalWidth * cover;
-  const h = img.naturalHeight * cover;
-  // The picture's left edge runs linearly from the frame's left (x = 0%) to
-  // its right-aligned position (x = 100%); the same holds vertically.
-  return {
-    frame,
-    picture: { x: frame.x + ((frame.w - w) * crop.x) / 100, y: frame.y + ((frame.h - h) * crop.y) / 100, w, h },
-    crop,
-  };
-}
-
-/** Drags the picture inside its frame to choose what shows. */
-export function startCropPan(ctx: StageContext, event: PointerEvent | React.PointerEvent, path: NodePath): void {
-  const slide = storedSlide(ctx);
-  const node = slide && nodeAt(slide, path);
-  if (!slide || node?.kind !== 'image' || !stageEditable(ctx)) return;
-  const geometry = cropGeometry(ctx, path, node);
-  if (!geometry) return;
-  const { frame, picture, crop } = geometry;
-  const overflowX = picture.w - frame.w;
-  const overflowY = picture.h - frame.h;
-  const startX = event.clientX;
-  const startY = event.clientY;
-  let changed = false;
-
-  track({
-    move(e) {
-      changed = true;
-      const dx = (e.clientX - startX) / ctx.scale;
-      const dy = (e.clientY - startY) / ctx.scale;
-      const x = overflowX > 0.5 ? crop.x - (dx / overflowX) * 100 : crop.x;
-      const y = overflowY > 0.5 ? crop.y - (dy / overflowY) * 100 : crop.y;
-      const next = { zoom: crop.zoom, x: Math.min(100, Math.max(0, x)), y: Math.min(100, Math.max(0, y)) };
-      const draft = updateNodeAt(slide, path, (n) => setImageCrop(n as ImageNode, next));
-      useStageGesture.getState().set({ draft: { slideId: ctx.slideId, slide: draft } });
-    },
-    up() {
-      if (changed) commitDraft(ctx, 'Crop');
-      else useStageGesture.getState().reset();
-    },
-    cancel() {
-      useStageGesture.getState().reset();
-    },
-  });
-}
-
-/** Why a crop handle is off, by handle; null when the frame cannot be resized at all. */
-export type CropHandlesOff = Partial<Record<CropEdge, string>>;
-
-/** The message on handles the layout places. */
-const CROP_LAYOUT_REASON = 'The layout places this picture, so only its right and bottom sides crop.';
-
-/**
- * Which crop handles a picture offers. A pinned picture crops from every
- * side; one the layout places keeps its top-left corner, so only its right
- * and bottom sides move. A rotated picture only pans and zooms.
- */
-export function cropHandlesOff(node: ImageNode): CropHandlesOff | null {
-  if (rotationOf(node)) return null;
-  if (isPinned(node)) return {};
-  return Object.fromEntries((['n', 'w', 'nw', 'ne', 'sw'] as const).map((edge) => [edge, CROP_LAYOUT_REASON]));
-}
-
-/**
- * Drags a side or corner of the crop frame: the picture stays where it is
- * and the frame grows (up to the picture's edges) or shrinks around it. A
- * pinned picture gets a new rect; one the layout places gets a fixed width
- * and height.
- */
-export function startCropEdge(ctx: StageContext, event: PointerEvent | React.PointerEvent, path: NodePath, edge: CropEdge): void {
-  const slide = storedSlide(ctx);
-  const node = slide && nodeAt(slide, path);
-  if (!slide || node?.kind !== 'image' || !stageEditable(ctx)) return;
-  const off = cropHandlesOff(node);
-  if (!off || off[edge]) return;
-  const el = elementOf(ctx.root, path);
-  const img = el?.querySelector('img');
-  if (!el || !img || !img.naturalWidth || !img.naturalHeight) return;
-  const frame = measure(ctx.root, el, ctx.scale);
-  const image = { w: img.naturalWidth, h: img.naturalHeight };
-  const crop = cropOf(node);
-  const host = isPinned(node) ? hostRect(ctx.root, slide, path, ctx.scale) : null;
-  const startX = event.clientX;
-  const startY = event.clientY;
-  let changed = false;
-
-  track({
-    move(e) {
-      changed = true;
-      const dx = (e.clientX - startX) / ctx.scale;
-      const dy = (e.clientY - startY) / ctx.scale;
-      const next = resizeCropFrame(frame, image, crop, edge, dx, dy, MIN_SIZE);
-      let draft = updateNodeAt(slide, path, (n) => setImageCrop(n as ImageNode, next.crop));
-      draft = host
-        ? setNodeRect(draft, path, { x: frame.x + next.frame.x - host.x, y: frame.y + next.frame.y - host.y, w: next.frame.w, h: next.frame.h })
-        : patchNodeStyle(draft, path, { flex: undefined, 'flex-grow': undefined, 'flex-basis': undefined, width: pxValue(next.frame.w), height: pxValue(next.frame.h) });
-      useStageGesture.getState().set({ draft: { slideId: ctx.slideId, slide: draft } });
-    },
-    up() {
-      if (changed) commitDraft(ctx, 'Crop');
-      else useStageGesture.getState().reset();
-    },
-    cancel() {
-      useStageGesture.getState().reset();
-    },
-  });
-}
-
-/** Sets the crop zoom of a picture (the crop bar's slider). */
-export function setCropZoom(slideId: string, path: NodePath, zoom: number): void {
-  changeSlide(
-    slideId,
-    'Crop',
-    (slide) => {
-      const node = nodeAt(slide, path);
-      if (node?.kind !== 'image') return null;
-      return updateNodeAt(slide, path, (n) => setImageCrop(n as ImageNode, { ...cropOf(node), zoom }));
-    },
-    { coalesce: `crop-zoom:${pathKey(path)}` },
-  );
-}
-
-/**
- * Keyboard cropping: moves the picture inside its frame by (dx, dy) percent
- * of its overflow, and multiplies the zoom by `zoomBy`.
- */
-export function nudgeCrop(slideId: string, path: NodePath, dx: number, dy: number, zoomBy = 1): void {
-  changeSlide(
-    slideId,
-    'Crop',
-    (slide) => {
-      const node = nodeAt(slide, path);
-      if (node?.kind !== 'image') return null;
-      const crop = cropOf(node);
-      // Moving the picture right shows more of its left side: x falls.
-      return updateNodeAt(slide, path, (n) => setImageCrop(n as ImageNode, { zoom: crop.zoom * zoomBy, x: crop.x - dx, y: crop.y - dy }));
-    },
-    { coalesce: `crop-key:${pathKey(path)}` },
-  );
-}
-
-/** Removes a picture's crop. */
-export function resetCrop(slideId: string, path: NodePath): void {
-  changeSlide(slideId, 'Reset crop', (slide) => {
-    const node = nodeAt(slide, path);
-    if (node?.kind !== 'image' || !node.crop) return null;
-    return updateNodeAt(slide, path, (n) => setImageCrop(n as ImageNode, undefined));
-  });
 }

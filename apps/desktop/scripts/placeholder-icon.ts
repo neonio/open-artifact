@@ -3,11 +3,12 @@ export interface IconLook {
   glyph: 'sheet' | 'slide' | 'grid' | 'diamond' | 'swatches' | 'bars' | 'ring' | 'play' | 'window';
 }
 /**
- * The app's icon: a rounded square in the brand blue with the Open Artifacts mark (two rounded squares in line, the
- * front one overlapping half of the one behind, a dot in the front one: `plugins/codex/assets/icon.svg`) in colour —
- * the back square light blue, the front one white, the dot amber ({@link APP_LOOK}) — drawn
- * here pixel by pixel at every size an `.icns` holds, written as PNGs (Node's zlib, no image library) and put together
- * with macOS's `iconutil`. Nothing binary is kept in the repository. The type icons below are still placeholders.
+ * The app's icon: a white rounded square, with a faint edge, carrying the Open Artifacts mark (two rounded sheets, the
+ * front one tilted right and laid over the one behind, tilted left, a dot in the front one:
+ * `plugins/codex/assets/icon.svg`) in colour — both sheets' lines in the brand blue, the back sheet filled pale blue,
+ * the front one white, the dot amber ({@link APP_LOOK}) — drawn here pixel by pixel at every size an `.icns` holds,
+ * written as PNGs (Node's zlib, no image library) and put together with macOS's `iconutil`. Nothing binary is kept in
+ * the repository. The type icons below are still placeholders.
  *
  *   node scripts/placeholder-icon.ts <out.icns>
  */
@@ -61,6 +62,19 @@ const inRounded = (x: number, y: number, x0: number, y0: number, x1: number, y1:
   const cx = Math.min(Math.max(x, x0 + r), x1 - r);
   const cy = Math.min(Math.max(y, y0 + r), y1 - r);
   return (x - cx) ** 2 + (y - cy) ** 2 <= r * r;
+};
+
+/**
+ * Signed distance from (x, y) to a rounded rectangle centred on (cx, cy), `hw` × `hh` its half sizes, `r` its corner
+ * radius, turned `deg` degrees clockwise (y down, as in SVG's `rotate`): negative inside.
+ */
+const roundedDistance = (x: number, y: number, cx: number, cy: number, hw: number, hh: number, r: number, deg = 0) => {
+  const a = (deg * Math.PI) / 180;
+  const dx = x - cx;
+  const dy = y - cy;
+  const qx = Math.abs(dx * Math.cos(a) + dy * Math.sin(a)) - (hw - r);
+  const qy = Math.abs(-dx * Math.sin(a) + dy * Math.cos(a)) - (hh - r);
+  return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
 };
 
 /** `#rrggbb` as `[r, g, b]`. */
@@ -152,37 +166,44 @@ function glyphAt(glyph: IconLook['glyph'], x: number, y: number, ink: number[], 
 export const BRAND = '#2f5bb7';
 
 /**
- * Whether (u, v), in the units of the mark's 24-unit grid, is on the Open Artifacts mark: the lines (`stroke` wide) of a
- * rounded square from 9 to 21, of the one behind it from 3 to 15 where the front one does not cover it, and a dot of
- * radius 2 in the front one, as in `plugins/codex/assets/icon.svg`.
+ * Whether (u, v), in the units of the mark's 24-unit grid (y down), is on the Open Artifacts mark's ink: the lines
+ * (`stroke` wide, centred on the outlines) of two rounded sheets, 10.5 × 13.5 with corners of radius 2.75 — the back
+ * one centred on (9.75, 10.5) and turned 10° anticlockwise, the front one centred on (14.25, 13.5) and turned 8°
+ * clockwise, the back one's line showing only outside the front one — and a dot of radius `dot` at the front one's
+ * centre, as in `plugins/codex/assets/icon.svg`. The ink spans about 3 to 21 across and 2.5 to 21.5 down, centred on
+ * (12, 12).
  */
-export function onMark(u: number, v: number, stroke = 2) {
-  return markPart(u, v, stroke) !== null;
+export function onMark(u: number, v: number, stroke = 1.75, dot = 1.5) {
+  const part = markPart(u, v, stroke, dot);
+  return part === 'dot' || part === 'front' || part === 'back';
 }
 
-/** Which part of the mark (u, v) is on (see {@link onMark}): the dot, the front square's line, the back one's, or none. */
-export function markPart(u: number, v: number, stroke = 2): 'dot' | 'front' | 'back' | null {
-  // Signed distance to a rounded square centred on (cx, cy), `half` its half side, `r` its corner radius.
-  const square = (cx: number, cy: number, half: number, r: number) => {
-    const qx = Math.abs(u - cx) - (half - r);
-    const qy = Math.abs(v - cy) - (half - r);
-    return Math.hypot(Math.max(qx, 0), Math.max(qy, 0)) + Math.min(Math.max(qx, qy), 0) - r;
-  };
-  if (Math.hypot(u - 15, v - 15) <= 2) return 'dot';
-  const front = square(15, 15, 6, 3);
+/**
+ * Which part of the mark (u, v) is on (see {@link onMark}): the dot, the front sheet's line, the inside of the front
+ * sheet (`frontFill`), the back sheet's line, the inside of the back sheet where the front one does not cover it
+ * (`backFill`), or none. The front sheet covers the back one: what is on the front one, its line or its inside, is
+ * never the back one's.
+ */
+export function markPart(u: number, v: number, stroke = 1.75, dot = 1.5): 'dot' | 'front' | 'frontFill' | 'back' | 'backFill' | null {
+  if (Math.hypot(u - 14.25, v - 13.5) <= dot) return 'dot';
+  const front = roundedDistance(u, v, 14.25, 13.5, 5.25, 6.75, 2.75, 8);
   if (Math.abs(front) <= stroke / 2) return 'front';
-  return front > 0 && Math.abs(square(9, 9, 6, 3)) <= stroke / 2 ? 'back' : null;
+  if (front < 0) return 'frontFill';
+  const back = roundedDistance(u, v, 9.75, 10.5, 5.25, 6.75, 2.75, -10);
+  if (Math.abs(back) <= stroke / 2) return 'back';
+  return back < 0 ? 'backFill' : null;
 }
 
 /**
- * The app icon's colours: the square's gradient (brand blue, lighter at the top), the back square's line a lighter
- * blue, the front one's white, the dot amber.
+ * The app icon's colours: the rounded square white (`paper`) with a faint grey `edge` just inside its border, so it
+ * keeps an outline on a light background; both sheets' lines in the brand blue, the back sheet filled pale blue, the
+ * front one white, the dot amber.
  */
-export const APP_LOOK = { top: '#4a78d8', bottom: '#2449a0', back: '#9db7f0', front: '#ffffff', dot: '#ffb547' };
+export const APP_LOOK = { paper: '#ffffff', edge: '#d9dee7', line: BRAND, back: '#e4ecfb', front: '#ffffff', dot: '#ffb547' };
 
 /**
- * The mark alone as a PNG, `ink` on `paper` (a colour, or transparent when left out), the 24-unit grid `scale` of the
- * side wide (0.864 puts its lines at 7% to 93%): the plugins' `icon.png`.
+ * The mark alone as a PNG, its lines and dot in `ink` on `paper` (a colour, or transparent when left out), the 24-unit
+ * grid `scale` of the side wide (0.864 puts the ink at about 16% to 84% of the side): the plugins' `icon.png`.
  */
 export function drawMark(size: number, { ink = BRAND, paper, scale = 0.864 }: { ink?: string; paper?: string; scale?: number } = {}) {
   const out = Buffer.alloc(size * size * 4);
@@ -222,17 +243,37 @@ export function drawIcon(size: number, look?: IconLook) {
  * The icon's RGBA pixels. `margin`: the empty border around the rounded square, in units of the side (macOS icons sit
  * in a 10% margin; Windows' fill nearly all of their square, {@link writeIco}). The square, its corners and the mark
  * keep their proportions to each other at any margin.
+ *
+ * The app's own: the square is 30 units of the mark's grid wide, the grid's (12, 12) at its centre; at 32 pixels and
+ * below, 27 units, with lines 2 wide and a dot of radius 2, so the mark stays legible. Its edge line is 0.4% of the
+ * square's side wide, and never thinner than 0.75 pixels.
  */
 export function iconPixels(size: number, look?: IconLook, margin = 0.1) {
   const out = Buffer.alloc(size * size * 4);
   const S = 4;
   // 1 at macOS's 10% margin; larger when the square takes more of the side.
   const k = 0.8 / (1 - 2 * margin);
+  const radius = 0.18 / k;
   const tint = rgb(look?.tint ?? BRAND);
-  const top = look ? mix(tint, WHITE, 0.12) : rgb(APP_LOOK.top);
-  const bottom = look ? mix(tint, [0, 0, 0], 0.18) : rgb(APP_LOOK.bottom);
+  const top = mix(tint, WHITE, 0.12);
+  const bottom = mix(tint, [0, 0, 0], 0.18);
   const ink = mix(tint, [0, 0, 0], 0.1);
-  const parts = { dot: rgb(APP_LOOK.dot), front: rgb(APP_LOOK.front), back: rgb(APP_LOOK.back) };
+  const parts = {
+    dot: rgb(APP_LOOK.dot),
+    front: rgb(APP_LOOK.line),
+    back: rgb(APP_LOOK.line),
+    frontFill: rgb(APP_LOOK.front),
+    backFill: rgb(APP_LOOK.back),
+  };
+  const paper = rgb(APP_LOOK.paper);
+  const edge = rgb(APP_LOOK.edge);
+  const small = size <= 32;
+  const units = small ? 27 : 30;
+  const stroke = small ? 2 : 1.75;
+  const dot = small ? 2 : 1.5;
+  // The edge line's width and the square's half side, in units of the icon's side.
+  const half = 0.5 - margin;
+  const edgeWidth = Math.max(0.004 * 2 * half, 0.75 / size);
   const glyph = look?.glyph ?? 'sheet';
   for (let py = 0; py < size; py++) {
     for (let px = 0; px < size; px++) {
@@ -244,20 +285,16 @@ export function iconPixels(size: number, look?: IconLook, margin = 0.1) {
         for (let sx = 0; sx < S; sx++) {
           const x = (px + (sx + 0.5) / S) / size;
           const y = (py + (sy + 0.5) / S) / size;
-          if (!inRounded(x, y, margin, margin, 1 - margin, 1 - margin, 0.18 / k)) continue;
-          // At a 10% margin the mark's 24 units are 0.6 of the side, so its lines sit in the middle 50%.
-          const u = 0.5 + (x - 0.5) * k;
-          const v = 0.5 + (y - 0.5) * k;
+          if (!inRounded(x, y, margin, margin, 1 - margin, 1 - margin, radius)) continue;
           let c: number[] | null;
-          if (look) c = glyphAt(glyph, u, v, ink);
-          else {
-            const part = markPart(12 + (u - 0.5) * 40, 12 + (v - 0.5) * 40);
-            c = part ? parts[part] : null;
-          }
-          if (!c) {
+          if (look) {
+            c = glyphAt(glyph, 0.5 + (x - 0.5) * k, 0.5 + (y - 0.5) * k, ink);
             // The square: a little lighter at the top.
-            const t = (y - margin) / (1 - 2 * margin);
-            c = mix(top, bottom, t);
+            c ??= mix(top, bottom, (y - margin) / (1 - 2 * margin));
+          } else if (roundedDistance(x, y, 0.5, 0.5, half, half, radius) > -edgeWidth) c = edge;
+          else {
+            const part = markPart(12 + ((x - 0.5) / (2 * half)) * units, 12 + ((y - 0.5) / (2 * half)) * units, stroke, dot);
+            c = part ? parts[part] : paper;
           }
           r += c[0];
           g += c[1];

@@ -75,7 +75,7 @@ describe('the strip', () => {
     const stored = film();
     const model = stripModel(stored, readFilmVersions(stored), MAIN_FILM_VIEW, { versions: false, ratios: false }, name);
     assert.equal(stripShows(model, [], false), false);
-    assert.equal(stripShows(model, ['vertical'], false), true);
+    assert.equal(stripShows(model, [{ id: 'custom', ratio: '21:9', width: 1920, height: 822 }], false), true);
   });
 
   it('moves the choice with the arrow keys, Home and End, round the ends', () => {
@@ -99,14 +99,17 @@ describe('version names and the view context', () => {
   it('tells the agent the versions, the open one and its ratio, with hand edits at the open version’s paths', () => {
     const stored = film(night, { ratios: ['9:16'] });
     useVersions.setState({ versions: readFilmVersions(stored), view: { version: 'vnight1', ratio: '9:16' } });
-    const context = versionContext(['modules/scene-one.js']);
+    const edits = ['modules/scene-one.js'];
+    assert.deepEqual(versionContext(edits), { handEditRecords: edits });
+    const flags = { versions: true, ratios: true };
+    const context = versionContext(edits, flags);
     assert.deepEqual(context.handEditRecords, ['version-modules/vnight1.scene-one.js']);
     assert.deepEqual(context.versions?.list, ['vnight1', 'vnew']);
     assert.equal(context.versions?.version, 'vnight1');
     assert.equal(context.ratios, true);
     assert.equal(context.ratio, '9:16');
     useVersions.setState({ view: MAIN_FILM_VIEW });
-    assert.deepEqual(versionContext(['modules/scene-one.js']).handEditRecords, ['modules/scene-one.js']);
+    assert.deepEqual(versionContext(edits, flags).handEditRecords, ['modules/scene-one.js']);
   });
 });
 
@@ -130,11 +133,11 @@ describe('the grid', () => {
     assert.equal(reducedRatio({ width: 1080, height: 1350 }), '4:5');
   });
 
-  it('plays the open board and the nearest, six at most', () => {
-    const boards = Array.from({ length: 9 }, (_, index) => ({ key: `k${index}`, view: { version: null, ratio: String(index) }, version: null, size: { width: 16, height: 9 }, name: '', row: 0 }));
-    const live = liveBoards(boards, { version: null, ratio: '8' });
+  it('plays the open board and the nearest, ten at most', () => {
+    const boards = Array.from({ length: 13 }, (_, index) => ({ key: `k${index}`, view: { version: null, ratio: String(index) }, version: null, size: { width: 16, height: 9 }, name: '', row: 0 }));
+    const live = liveBoards(boards, { version: null, ratio: '12' });
     assert.equal(live.size, GRID_MAX_LIVE);
-    assert.equal(live.has('k8'), true);
+    assert.equal(live.has('k12'), true);
     assert.equal(live.has('k0'), false);
   });
 });

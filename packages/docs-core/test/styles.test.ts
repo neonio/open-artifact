@@ -8,11 +8,14 @@ import {
   type DocState,
   docToJson,
   docXml,
+  CELL_FILLS,
   isFontSize,
+  lightTextOn,
   parseMarkdown,
   Refusal,
   type Session,
   shapeProblems,
+  storedBlockStyle,
 } from '../src/index.ts';
 
 const idsFor = (session: Session) => ({ take: () => `${session.sess}.${session.next++}` });
@@ -111,6 +114,25 @@ test('a table takes its own alignment and borders; a paragraph in a cell aligns 
   assert.equal(bad.message, 'align takes left or center or right, or null to clear it');
 });
 
+test('full page width is kept on a table the page stretched, but the agent cannot set it', () => {
+  const { doc, session } = docOf('| A | B |\n| --- | --- |\n| 1 | 2 |');
+  const table = doc.blocks[0]!;
+  assert.equal(storedBlockStyle('table', 'align', 'full'), 'full');
+  assert.equal(storedBlockStyle('paragraph', 'align', 'full'), undefined);
+  const bad = refusal(() => applyOps(doc, [{ op: 'set', target: { kind: 'blocks', ids: [table.id] }, attrs: { align: 'full' } }], session, { guards: true }));
+  assert.equal(bad.message, 'align takes left or center or right, or null to clear it');
+  const fullTable = { type: 'table', attrs: { align: 'full' }, content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [{ type: 'paragraph' }] }] }] };
+  const insert = { op: 'insert', target: { kind: 'blocks', ids: [table.id] }, side: 'after', source: { as: 'blocks', content: [fullTable] } };
+  assert.equal(refusal(() => applyOps(doc, [insert], session, { guards: true })).message, bad.message);
+  // The page's own writes keep it.
+  const set = applyOps(doc, [{ op: 'set', target: { kind: 'blocks', ids: [table.id] }, attrs: { align: 'full' } }], session);
+  assert.equal(set.doc.blocks[0]!.attrs!.align, 'full');
+  const inserted = applyOps(doc, [insert], session);
+  assert.equal(inserted.doc.blocks[1]!.attrs!.align, 'full');
+  const stretched: DocState = { ...doc, blocks: [{ ...table, attrs: { align: 'full' } }] };
+  assert.match(docXml(stretched), /<table[^>]* align='full'/);
+});
+
 test('a figure is a picture and caption paragraphs; anything else is refused', () => {
   const session: Session = { sess: 'f0000000001', next: 1 };
   const ids = idsFor(session);
@@ -178,4 +200,63 @@ test('a style in content coming in is checked like one in a format', () => {
   const [paragraph] = blocksFromJson([{ type: 'paragraph', attrs: { spaceBefore: 30 }, content: [{ type: 'text', text: 'x', marks: [{ type: 'fontSize', attrs: { size: '9' } }] }] }], idsFor(session));
   assert.equal(paragraph!.attrs?.spaceBefore, 30);
   assert.equal(paragraph!.inline![0]!.marks?.fontSize, '9');
+});
+
+test('a format on one paragraph or heading id marks all its words', () => {
+  const { doc, session } = docOf('# Title\n\nOverdue items\n\n| a |\n| --- |\n| 1 |');
+  const [heading, paragraph, table] = doc.blocks;
+  const result = applyOps(doc, [{ op: 'format', target: { kind: 'blocks', ids: [paragraph!.id] }, add: [{ type: 'bold' }] }], session, { guards: true });
+  assert.match(blocksToMarkdown(result.doc.blocks), /\*\*Overdue items\*\*/);
+  assert.equal(refusal(() => applyOps(doc, [{ op: 'format', target: { kind: 'blocks', ids: [heading!.id, paragraph!.id] }, add: [{ type: 'bold' }] }], session, { guards: true })).code, 'bad_target');
+  assert.equal(refusal(() => applyOps(doc, [{ op: 'format', target: { kind: 'blocks', ids: [table!.id] }, add: [{ type: 'bold' }] }], session, { guards: true })).code, 'bad_target');
+});
+
+test('a highlight keeps its colour from the op to the page and back', () => {
+  const { doc, session } = docOf('Hello world');
+  const chars = charsOf(doc.blocks[0]!);
+  const result = applyOps(doc, [{ op: 'format', target: { kind: 'chars', range: [chars[0], chars[4]] }, add: [{ type: 'highlight', color: 'Green' }] }], session, { guards: true });
+  const json = docToJson(result.doc);
+  assert.match(JSON.stringify(json), /"type":"highlight","attrs":\{"color":"green"\}/);
+  assert.equal(blocksFromJson((json as { content: unknown }).content, idsFor(session))[0]!.inline![0]!.marks?.highlight, 'green');
+  const yellow = applyOps(doc, [{ op: 'format', target: { kind: 'chars', range: [chars[0], chars[4]] }, add: [{ type: 'highlight', color: 'yellow' }] }], session, { guards: true });
+  assert.match(JSON.stringify(docToJson(yellow.doc)), /\{"type":"highlight"\}/);
+  assert.equal(refusal(() => applyOps(doc, [{ op: 'format', target: { kind: 'chars', range: [chars[0], chars[4]] }, add: [{ type: 'highlight', color: 'orange' }] }], session, { guards: true })).code, 'bad_op');
+});
+
+test('words turn light on a dark cell fill and stay dark on every colour of the menu', () => {
+  assert.deepEqual(CELL_FILLS.map(fill => fill.name), ['Gray', 'Red', 'Orange', 'Yellow', 'Green', 'Teal', 'Blue', 'Purple', 'Pink']);
+  for (const fill of CELL_FILLS) assert.equal(lightTextOn(fill.value), false, fill.name);
+  assert.equal(lightTextOn('#000080'), true);
+  assert.equal(lightTextOn('#1f1e1d'), true);
+  assert.equal(lightTextOn('#ffff00'), false);
+  assert.equal(lightTextOn('#777777'), false);
+  assert.equal(lightTextOn('#666666'), true);
+  assert.equal(lightTextOn('navy'), false);
+});
+
+test('the colours only the page offers are kept from the page and refused from the agent', () => {
+  const { doc, session } = docOf('Hello world');
+  const chars = charsOf(doc.blocks[0]!);
+  const range = { kind: 'chars', range: [chars[0], chars[4]] };
+  const page = applyOps(doc, [{ op: 'format', target: range, add: [{ type: 'textColor', color: 'grey' }, { type: 'highlight', color: 'teal' }] }], session);
+  const marks = page.doc.blocks[0]!.inline![0]!.marks;
+  assert.equal(marks?.textColor, 'grey');
+  assert.equal(marks?.highlight, 'teal');
+  const text = refusal(() => applyOps(doc, [{ op: 'format', target: range, add: [{ type: 'textColor', color: 'orange' }] }], session, { guards: true }));
+  assert.equal(text.code, 'bad_op');
+  assert.match(text.message, /red, yellow, green, teal or purple \(got "orange"\)/);
+  assert.equal(refusal(() => applyOps(doc, [{ op: 'format', target: range, add: [{ type: 'highlight', color: 'red' }] }], session, { guards: true })).code, 'bad_op');
+});
+
+test('an agent writing words in a colour only the page offers is refused, in JSON or markdown', () => {
+  const { doc, session } = docOf('Hello world');
+  const at = { target: { kind: 'blocks', ids: [doc.blocks[0]!.id] }, side: 'after' };
+  const json = { as: 'blocks', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'Warm', marks: [{ type: 'textColor', attrs: { color: 'pink' } }] }] }] };
+  for (const source of [json, { as: 'markdown', content: '<span data-text-color="orange">Warm</span>' }]) {
+    assert.equal(refusal(() => applyOps(doc, [{ op: 'insert', ...at, source }], session, { guards: true })).code, 'bad_op');
+  }
+  const kept = applyOps(doc, [{ op: 'insert', ...at, source: json }], session);
+  assert.equal(kept.doc.blocks[1]!.inline![0]!.marks?.textColor, 'pink');
+  const red = applyOps(doc, [{ op: 'insert', ...at, source: { as: 'markdown', content: '<span data-text-color="red">Warm</span>' } }], session, { guards: true });
+  assert.equal(red.doc.blocks[1]!.inline![0]!.marks?.textColor, 'red');
 });

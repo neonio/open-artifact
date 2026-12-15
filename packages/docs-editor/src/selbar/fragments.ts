@@ -4,7 +4,7 @@
  * heading of the open tab by its words. Words in a block are linked as `#<block id>~<first id>-<last id>`, by the ids
  * of their first and last characters (a slug has no dots, so the two never meet).
  */
-import { pageSlug } from '@openartifactsai/docs-core';
+import { pageSlug, SUGGEST_ID } from '@openartifactsai/docs-core';
 import type { Node as PMNode } from 'prosemirror-model';
 
 const BLOCK_ID = /^([A-Za-z0-9]{1,16}\.\d{1,8})(?:~(.*))?$/;
@@ -68,6 +68,7 @@ export interface DocPlace {
   tab?: string;
   block?: string;
   slug?: string;
+  suggestion?: string;
   /** Words the link names, by the ids of their first and last characters. */
   words?: [string, string];
 }
@@ -77,6 +78,7 @@ export const blockPlaceHref = (block: string, words?: readonly [string, string])
 
 /** A place inside its tab, as a link writes it after `#` or `#<tab id>.`: empty for the tab itself. */
 export function placeFragment(place: DocPlace): string {
+  if (place.suggestion) return 'suggestion~' + place.suggestion;
   if (!place.block) return place.slug ?? '';
   if (place.words) return `${place.block}~${place.words[0]}-${place.words[1]}`;
   return place.slug ? `${place.block}~${place.slug}` : place.block;
@@ -98,6 +100,8 @@ export function parseDocHref(href: string): DocPlace | null {
 }
 
 function inTab(fragment: string): DocPlace {
+  const suggestion = fragment.startsWith('suggestion~') && fragment.slice('suggestion~'.length);
+  if (suggestion && SUGGEST_ID.test(suggestion)) return { suggestion };
   const id = BLOCK_ID.exec(fragment);
   if (!id) return { slug: fragment.toLowerCase() };
   if (!id[2]) return { block: id[1]! };

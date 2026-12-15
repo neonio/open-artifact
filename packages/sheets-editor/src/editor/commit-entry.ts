@@ -1,15 +1,6 @@
 import { cleanEnteredCellText, flattenEnteredText } from '../format/shown-text.ts';
 import { isMentionText, mentionQueryOf } from '../chips/people-typing.ts';
-import {
-  isPeopleListOnActiveCell,
-  activeAnchorCell,
-  mergedAreaOrCellOf,
-  moveActiveCellTo,
-  selectionAtCell,
-  keyMoveOriginOf,
-  selectedArea,
-  selectionOfArea,
-} from '../selection/model.ts';
+import { isPeopleListOnActiveCell, activeAnchorCell, mergedAreaOrCellOf, moveActiveCellTo, selectionAtCell, keyMoveOriginOf, selectedArea, selectionOfArea, scrollToShowActiveCell } from '../selection/model.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
 import { dropdownAtCell, isOptionText } from '../chips/dropdown-options.ts';
 import { usersOfCell, listLinesOfCell } from '../model/cell-values.ts';
@@ -29,17 +20,19 @@ import { selectionOfShownPieces } from '../tables/filtered-rows.ts';
 import { areasOfAllRanges, withoutOtherRanges, actOnEveryRange } from '../selection/several-ranges.ts';
 import { isCheckboxCell } from '../chips/checkboxes.ts';
 import { cellRefOf } from '../model/workbook.ts';
+import { markEntryBeingSaved } from './words-offered.ts';
 import { markEditByPage } from './unanswered-entries.ts';
 import { isFormulaUnfinishedInEntry, withFormulaBracketsClosed, isBareEqualsSign } from './formula-closing.ts';
-import { closeDropdownList } from '../chips/dropdowns.ts';
+import { FRESH_FORMULA_OFFER } from '../formulas/from-words/offer.ts';
+import { closeDropdownList, isOnlySearchingOptions } from '../chips/dropdowns.ts';
 import type { Edit, SheetId } from '@openartifactsai/sheets-core';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { CellArea, CellSelection } from '../selection/model.ts';
 import type { CellFoundBy } from '../grid/geometry.ts';
 import type { MoreOfAQueuedEdit } from '../model/edit-effects.ts';
-import type { DoneToCells, EntryEmptiedCell, OfferedWordsEnteredDone, PageState } from '../state/initial-state.ts';
+import type { DoneToCells, EntryEmptiedCell, FormulaFromWords, FormulaOffered, OfferedWordsEnteredDone, PageState } from '../state/initial-state.ts';
 import type { EditingMode, PageTransition } from '../state/transitions.ts';
-import type { CaretInEntry, EditTextChanged, IfQueued } from '../state/event-reducer.ts';
+import type { CaretInEntry, EditTextChanged, IfQueued, PageContext } from '../state/event-reducer.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import { isConnectedFormulaCell } from './connected-formula-edit.ts';
 /** What a typed entry tells once it is in, or that it changed nothing. */
@@ -58,7 +51,7 @@ export function isBareMentionEntry({ mode }: Pick<PageState, 'mode'>): boolean {
 export function isEntryRefusedByCell(state: PageState, reads: WorkbookReads): boolean {
   let { mode } = state;
   if (mode.kind !== 'editing') return false;
-  if (isPeopleListOnActiveCell(state, reads)) return true;
+  if (isPeopleListOnActiveCell(state, reads) || isOnlySearchingOptions(state)) return true;
   let cell = activeAnchorCell(state, reads);
   let text = cleanEnteredCellText(mode.text);
   if (text === '' || isFormulaText(text)) return false;
@@ -400,13 +393,13 @@ export function saveEntryLeavingItOpen(state: PageState, reads: WorkbookReads): 
   let stateWithTime = takeTimeFromList(state, reads, 'pointer');
   let edit = shouldDropEntry(stateWithTime, reads, false) ? null : entryEditToSave(stateWithTime, reads);
   if (state.mode.kind !== 'editing' || edit === null) return withNoEffects(state);
-  let stateSaved: PageState = {
+  let stateSaved: PageState = markEntryBeingSaved({
     ...state,
     mode: {
       ...state.mode,
       savedWhileOpen: 'typedText',
     },
-  };
+  });
   return queueEdit(stateSaved, markEditByPage(edit), {
     ...IF_QUEUED_DEFAULTS,
     select: null,
@@ -477,11 +470,53 @@ export function endEntryOnPointerPress(state: PageState, workbook: ReadsWithText
     effects: committed.effects.map((effect) => withIfQueued(effect, selectRequest)),
   };
 }
+
+export function leaveEntryAfterCommit(state: PageState, reads: ReadsWithTextMeasurer): PageState {
+  let left: PageState = {
+    ...leaveEntryEditing(state),
+    dropdown: null,
+    peopleList: null,
+  };
+  return state.mode.kind === 'editing' && isFormulaText(state.mode.text) ? scrollToShowActiveCell(left, reads) : left;
+}
+
+export function undoOrRedoOpenEntrySaves(
+  state: PageState,
+  { reads, refusalOfEveryEdit }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>,
+): PageTransition {
+  let { savesOfOpenEntry } = state.notesOfSteps;
+  if (savesOfOpenEntry !== 0 && savesOfOpenEntry !== 'underOtherSteps' && refusalOfEveryEdit === null)
+    return {
+      state: {
+        ...state,
+        wordsOffered: null,
+      },
+      effects: [
+        {
+          kind: 'undoOrRedo',
+          direction: 'undo',
+          savesLeftToTakeBack: savesOfOpenEntry - 1,
+        },
+      ],
+    };
+  let left = leaveEntryAfterCommit(state, reads),
+    entered = savesOfOpenEntry === 0 ? null : mergedAreaOrCellOf(reads, state.activeCell);
+  if (entered === null) return withNoEffects(left);
+  let cells = areaToA1AsStored(entered, ownRowOrderOfSheet(reads, state.sheetId));
+  return withNoEffects({
+    ...left,
+    lastDone: {
+      what: 'typedTextEntered',
+      cells,
+    },
+  });
+}
 export const isBlankText = (text: string): boolean => text !== '' && cleanEnteredCellText(text).trim() === '';
 export const isBlankEntryOverPicker = (state: PageState, reads: WorkbookReads): boolean =>
   state.mode.kind === 'editing' && isBlankText(state.mode.text) && cellHasPicker(reads, activeAnchorCell(state, reads));
 export const isEntryForPicker = (state: PageState, reads: WorkbookReads): boolean =>
-  isBlankEntryOverPicker(state, reads) || isBareMentionEntry(state) || isPeopleListOnActiveCell(state, reads);
+  isBlankEntryOverPicker(state, reads) || isBareMentionEntry(state) || isPeopleListOnActiveCell(state, reads) ||
+  isOnlySearchingOptions(state);
 export const entryCellTextAsEdited = ({ mode, textToEditOfEntryCell }: Pick<PageState, 'mode' | 'textToEditOfEntryCell'>): string =>
   mode.kind === 'editing' && mode.isInBoxOfOneLine === true ? flattenEnteredText(textToEditOfEntryCell) : textToEditOfEntryCell;
 export const isEntryUnchanged = (state: PageState, reads: WorkbookReads): boolean =>
@@ -561,3 +596,18 @@ export const pointerSelectRequest = (target: CellSelection): Partial<IfQueued> =
   isSelectedAlone: true,
   keepsWordsOnEntryBefore: true,
 });
+
+export const FRESH_FIX_OF_AGENT: FormulaFromWords = {
+  agent: 'unchecked',
+  hasAgentBeenMissed: !1,
+  askCount: 0,
+  isWavedOff: !1,
+  stage: null,
+  ownWords: new Map<string, string>(),
+  fixThatCameToNothing: null,
+};
+
+export const RESTED_FORMULA_OFFER: FormulaOffered = {
+  ...FRESH_FORMULA_OFFER,
+  hasRested: !0,
+};

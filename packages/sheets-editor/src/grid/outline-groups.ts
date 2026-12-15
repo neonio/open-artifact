@@ -12,20 +12,22 @@ import {
 } from '../selection/model.ts';
 import { shownLineAtOrBefore, shownLineAtOrAfter, collapseLineSizes, nearestShownLine } from '../model/line-sizes.ts';
 import { isSelectionOneCell } from '../selection/keyboard.ts';
-import { withoutOtherRanges } from '../selection/several-ranges.ts';
-import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
+import { withoutOtherRanges, hasOtherRanges, rangesOfOtherKindsDropped, rangesForLineAxis } from '../selection/several-ranges.ts';
+import { queueEdit, IF_QUEUED_DEFAULTS, queueEdits } from '../model/edit-effects.ts';
 import { withNoEffects } from '../state/transitions.ts';
 import { defaultRowHeightAtDensity, ROW_HEADER_WIDTH } from './cell-metrics-values.ts';
 import { COLUMN_HEADER_HEIGHT } from './cell-metrics.ts';
 import { rowPanes, columnPanes, rowRunSpanOnScreen, columnRunSpanOnScreen } from './geometry.ts';
+import { filteredRowRunsIn } from '../tables/filtered-rows.ts';
+import { mergedIndexSpans } from '../model/line-ids.ts';
 import { rowLabelEnds, columnLabelEnds } from '../model/a1-references.ts';
 import type { GroupOnGrid, SheetSummary, WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import type { LineSpan } from '../model/line-ids.ts';
 import type { LineSizes } from '../model/line-sizes.ts';
 import type { LabelEnds } from '../model/a1-references.ts';
-import type { CellArea } from '../selection/model.ts';
-import type { GroupDone, GroupsDone, PageState, ShownToLevelDone } from '../state/initial-state.ts';
+import type { CellArea, CellSelection } from '../selection/model.ts';
+import type { GroupDone, GroupsDone, LastDone, Menu, PageState, ShownToLevelDone } from '../state/initial-state.ts';
 import type { PageContext } from '../state/event-reducer.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { OutlineGroupAct } from '../keys/key-acts.ts';
@@ -50,9 +52,13 @@ export type OutlineCommand =
   | 'hideRows'
   | 'hideColumns';
 /** What is said to be done when groups are collapsed, expanded or shown to a level. */
-export type GroupCollapsingDone = GroupDone | GroupsDone | ShownToLevelDone;
+export type GroupCollapsingDone = GroupDone | GroupsDone | ShownToLevelDone | Extract<LastDone, { what: 'hiddenApart' }>;
 /** What of the page the outline groups are read and changed with. */
 export type OutlineContext = Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>;
+/** What of the page an outline act reads: the outline context, and whether polished behaviour is on. */
+export type OutlineActContext = OutlineContext & Pick<PageContext, 'isPolishOn'>;
+/** The menu an outline command was chosen from, and whether it was opened on cells apart from the selected lines. */
+export type MenuPointedAt = Pick<Menu, 'isOnCellsApart'> | null;
 /** Of the view, what places the outline on screen. */
 export type OutlineScreenView = Pick<PageState, 'scrollTop' | 'scrollLeft' | 'gridHeight' | 'gridWidth'>;
 /** Of the view, what the outline margin is drawn from. */
@@ -186,32 +192,43 @@ export function moveSelectionClearOfHiddenLines(view: PageState, reads: ReadsWit
     movedClearOfColumnsTo,
   };
 }
-export function queueCollapseEditKeepingSelection(view: PageState, next: PageState, edit: Edit, done: GroupCollapsingDone): PageTransition {
-  if (next.activeCell === view.activeCell)
-    return queueEdit(next, edit, {
-      ...IF_QUEUED_DEFAULTS,
-      select: null,
-      done,
-    });
-  let {
+export function queueCollapseEditKeepingSelection(
+  view: PageState,
+  next: PageState,
+  edits: readonly Edit[],
+  done: GroupCollapsingDone,
+  keptIfRefused: Partial<Pick<PageState, 'ownCollapsing'>> = {},
+): PageTransition {
+  let eachPointedAt = {
+    isEachPointedAt: true,
+  };
+  if (next.activeCell === view.activeCell && next.otherRanges === view.otherRanges)
+    return queueEdits(
+      next,
+      edits,
+      {
+        ...IF_QUEUED_DEFAULTS,
+        select: null,
+        done,
+      },
+      eachPointedAt,
+    );
+  let { activeCell, selectionCorner, rangeWalked, otherRanges, movedClearOfColumnsTo } = view;
+  let selectionIfRefused = {
     activeCell,
     selectionCorner,
     rangeWalked,
     otherRanges,
     movedClearOfColumnsTo,
-  } = view;
-  return queueEdit(next, edit, {
+    ...keptIfRefused,
+  };
+  let ifQueued = {
     ...IF_QUEUED_DEFAULTS,
     select: selectionAtCell(next.activeCell),
     done,
-    selectionIfRefused: {
-      activeCell,
-      selectionCorner,
-      rangeWalked,
-      otherRanges,
-      movedClearOfColumnsTo,
-    },
-  });
+    selectionIfRefused,
+  };
+  return queueEdits(next, edits, ifQueued, eachPointedAt);
 }
 export function nextOwnCollapsing(
   { ownCollapsing }: Pick<PageState, 'ownCollapsing'>,
@@ -258,7 +275,7 @@ export function changeGroupCollapsing(
     let differsFromShown = (group: GroupOnGrid) =>
       isCollapsedOf(group) !== (view.ownCollapsing.get(group.groupId) ?? group.isCollapsed);
     let ownCollapsing = nextOwnCollapsing(view, groups.filter(differsFromShown), (group: GroupOnGrid) => group.isCollapsed);
-    return queueCollapseEditKeepingSelection(view, applyOwnCollapsing(moved, reads, ownCollapsing), edit, done);
+    return queueCollapseEditKeepingSelection(view, applyOwnCollapsing(moved, reads, ownCollapsing), [edit], done);
   }
   if (wouldHideEveryLine(collapsedRuns, layoutLinesOnAxis(layoutOfView(view, reads), axis).count))
     return withNoEffects({
@@ -397,7 +414,7 @@ export function queueGroupingEdit(view: PageState, context: OutlineContext, act:
     ? queueCollapseEditKeepingSelection(
         viewOneRange,
         moveSelectionClearOfHiddenLines(viewOneRange, reads, axis, [span]),
-        edit,
+        [edit],
         done,
       )
     : queueEdit(viewOneRange, edit, {
@@ -405,17 +422,6 @@ export function queueGroupingEdit(view: PageState, context: OutlineContext, act:
         select: null,
         done,
       });
-}
-export function actOnOutlineGroups(view: PageState, context: OutlineContext, act: OutlineGroupAct, axis: LinesAxisName): PageTransition {
-  let { reads } = context;
-  if (act !== 'collapse' && act !== 'expand') return queueGroupingEdit(view, context, act, axis);
-  return setOutlineGroupsCollapsed(
-    view,
-    context,
-    axis,
-    GROUP_TOGGLE_FINDERS[act](view, reads, axis).map(({ groupId }: GroupOnGrid) => groupId),
-    act === 'collapse',
-  );
 }
 export function outlineGroupsById(reads: WorkbookReads): Map<string, GroupOnGrid> {
   let byId = new Map<string, GroupOnGrid>();
@@ -654,6 +660,116 @@ export function outlineGutters(view: OutlineGutterView & LayoutView, reads: Read
     columns: outlineGutterOnAxis(view, reads, layout, 'columns'),
   };
 }
+
+/** How many lines the selected spans along an axis hold that are not collapsed or filtered out already. */
+export function outlineRunsOfSelection(view: PageState, reads: WorkbookReads, axis: LinesAxisName, menu: MenuPointedAt): number {
+  let collapsedRuns = collapsedIndexRuns(outlineGroupsOfView(view, reads, axis));
+  return selectedSpansOnAxis(view, reads, axis, menu).reduce((lineCount: number, span: LineSpan) => {
+    let rows = {
+        topRowIndex: span.firstIndex,
+        rowCount: span.count,
+      },
+      filteredRuns = axis === 'rows' ? filteredRowRunsIn(view, reads, rows) : [],
+      hiddenCount = mergedIndexSpans([...collapsedRuns, ...filteredRuns]).reduce(
+      (count: number, run: LineSpan) => count + overlapOfOutlineSpans(run, span),
+      0,
+    );
+    return lineCount + span.count - hiddenCount;
+  }, 0);
+}
+/** Hides the lines of every selected range along an axis, collapsing the groups that are exactly a range. */
+export function hideSelectedLines(view: PageState, context: OutlineActContext, axis: LinesAxisName, menu: MenuPointedAt): PageTransition {
+  let { reads } = context,
+    { sheetId } = view,
+    spans = selectedSpansOnAxis(view, reads, axis, menu),
+    sheet = sheetOfView(view, reads),
+    [firstSpan, ...otherSpans] = spans;
+  if (sheet === void 0 || firstSpan === void 0) return withNoEffects(view);
+  let groupOfSpan = (span: LineSpan) => outlineGroupsOnAxis(sheet, axis).find((group: GroupOnGrid) => isSpanWithin(span, group) && isSpanWithin(group, span)),
+    groupsOfSpans = spans.flatMap((span: LineSpan) => groupOfSpan(span) ?? []);
+  if (groupsOfSpans.length === spans.length) {
+    let groupIds = groupsOfSpans.map(({ groupId }: GroupOnGrid) => groupId);
+    return setOutlineGroupsCollapsed(view, context, axis, groupIds, !0);
+  }
+  let edits = spans.flatMap((span: LineSpan): Edit | Edit[] => {
+    let group = groupOfSpan(span);
+    if (group !== void 0) {
+      let kind = axis === 'rows' ? ('setRowGroupsCollapsed' as const) : ('setColumnGroupsCollapsed' as const);
+      return group.isCollapsed
+        ? []
+        : {
+            kind,
+            sheetId,
+            groupIds: [group.groupId],
+            isCollapsed: !0,
+          };
+    }
+    if (axis === 'rows') {
+      let rows = shownRowRunsOfSpan(view, reads, sheetId, span);
+      return rows === null
+        ? []
+        : {
+            kind: 'hideRows',
+            sheetId,
+            rows,
+          };
+    }
+    let firstCell = reads.cellIdAt(sheetId, 0, span.firstIndex),
+      lastCell = reads.cellIdAt(sheetId, 0, outlineSpanEnd(span) - 1);
+    return firstCell === null || lastCell === null
+      ? []
+      : {
+          kind: 'hideColumns',
+          sheetId,
+          oneColumn: firstCell.columnId,
+          otherColumn: lastCell.columnId,
+        };
+  });
+  if (edits.length === 0) return withNoEffects(view);
+  let done: GroupCollapsingDone =
+    otherSpans.length === 0
+      ? {
+          what: 'hidden',
+          of: axis,
+          ...spanLabelEnds(firstSpan, axis),
+        }
+      : {
+          what: 'hiddenApart',
+          of: axis,
+          lineCount: outlineRunsOfSelection(view, reads, axis, menu),
+        },
+    moved = moveSelectionClearOfHiddenLines(withoutOtherRanges(view), reads, axis, spans),
+    groupsHidden = outlineGroupsOnAxis(sheet, axis).filter((group: GroupOnGrid) => spans.some((span: LineSpan) => isSpanWithin(group, span))),
+    ownCollapsing = nextOwnCollapsing(view, groupsHidden, (group: GroupOnGrid) => group.isCollapsed);
+  return queueCollapseEditKeepingSelection(view, applyOwnCollapsing(moved, reads, ownCollapsing), edits, done, {
+    ownCollapsing: view.ownCollapsing,
+  });
+}
+export function actOnOutlineGroups(
+  view: PageState,
+  context: OutlineActContext,
+  act: OutlineGroupAct,
+  axis: LinesAxisName,
+  menu: MenuPointedAt = null,
+): PageTransition {
+  let { reads, isPolishOn, refusalOfEveryEdit } = context;
+  if (act === 'hide' && isPolishOn && refusalOfEveryEdit === null && hasOtherRanges(view)) return hideSelectedLines(view, context, axis, menu);
+  if (act !== 'collapse' && act !== 'expand') return queueGroupingEdit(view, context, act, axis);
+  return setOutlineGroupsCollapsed(
+    view,
+    context,
+    axis,
+    GROUP_TOGGLE_FINDERS[act](view, reads, axis).map(({ groupId }: GroupOnGrid) => groupId),
+    act === 'collapse',
+  );
+}
+export const selectedSpansOnAxis = (view: PageState, reads: WorkbookReads, axis: LinesAxisName, menu: MenuPointedAt): LineSpan[] =>
+  mergedIndexSpans(
+    rangesOfOtherKindsDropped(rangesForLineAxis(view, reads, axis), reads, axis, menu).flatMap((range: CellSelection) => {
+      let area = selectedArea(range, reads);
+      return area === null ? [] : areaSpanOnAxis(area, axis);
+    }),
+  );
 export const outlineGroupsOnAxis = ({ rowGroups, columnGroups }: Pick<SheetSummary, 'rowGroups' | 'columnGroups'>, axis: LinesAxisName): GroupOnGrid[] =>
   axis === 'rows' ? rowGroups : columnGroups;
 export const layoutLinesOnAxis = (layout: GridLayout, axis: LinesAxisName): LinesOnAxis =>
@@ -698,6 +814,8 @@ export const spanLabelEnds = ({ firstIndex, count }: LineSpan, axis: LinesAxisNa
         leftColumnIndex: firstIndex,
         columnCount: count,
       } as CellArea);
+export const overlapOfOutlineSpans = (one: LineSpan, other: LineSpan): number =>
+  Math.max(0, Math.min(outlineSpanEnd(one), outlineSpanEnd(other)) - Math.max(one.firstIndex, other.firstIndex));
 export const GROUP_TOGGLE_FINDERS: Record<GroupToggleAct, (view: PageState, reads: ReadsWithTextMeasurer, axis: LinesAxisName) => GroupOnGrid[]> = {
   collapse: collapsibleGroupsAtSelection,
   expand: expandableGroupsAtSelection,
@@ -734,8 +852,8 @@ export const OUTLINE_COMMAND_ACTS: Record<OutlineCommand, [OutlineGroupAct, Line
   hideRows: ['hide', 'rows'],
   hideColumns: ['hide', 'columns'],
 };
-export const runOutlineCommand = (view: PageState, context: OutlineContext, command: OutlineCommand): PageTransition =>
-  actOnOutlineGroups(view, context, ...OUTLINE_COMMAND_ACTS[command]);
+export const runOutlineCommand = (view: PageState, context: OutlineActContext, command: OutlineCommand, menu: MenuPointedAt): PageTransition =>
+  actOnOutlineGroups(view, context, ...OUTLINE_COMMAND_ACTS[command], menu);
 export const NO_NEWLY_COLLAPSED_GROUPS: ReadonlySet<string> = new Set<string>();
 export const ownCollapsingAfterReadsChange = (
   view: PageState,

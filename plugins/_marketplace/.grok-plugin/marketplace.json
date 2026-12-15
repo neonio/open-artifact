@@ -2,7 +2,7 @@
   "name": "open-artifacts",
   "description": "Open Artifacts: decks, design canvases, whiteboards, spreadsheets, dashboards, docs, animated films and free pages you comment on, with comments sent back to the agent.",
   "owner": {
-    "name": "Jim Liu 宝玉"
+    "name": "openartifactsai"
   },
   "plugins": [
     {

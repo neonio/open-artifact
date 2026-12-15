@@ -156,6 +156,38 @@ describe('live store retries', () => {
     assert.equal(calls(), 4);
   });
 
+  it('forgets earlier versions and ignores a pending answer when a connector changes hands', async () => {
+    let finish!: (result: LoadResult) => void;
+    const pending = new Promise<LoadResult>((resolve) => { finish = resolve; });
+    let calls = 0;
+    const store = createLiveDatasetStore({
+      load: async () => {
+        calls++;
+        if (calls === 2) return pending;
+        return calls === 1 ? ok : { ok: false, kind: 'declined', message: 'No access' };
+      },
+      clock: new HeldClock(),
+    });
+    const next = { ...orders, source: { ...orders.source, args: '{"year":2025}' } } as Dataset;
+    await store.run(orders);
+    const loading = store.run(next);
+    await flush();
+    assert.equal(calls, 2);
+    store.resetAccess('other');
+    assert.equal(store.get('orders').status, 'running');
+    store.resetAccess('sales');
+    assert.equal(store.get('orders').status, 'idle');
+    store.sync([orders]);
+    assert.equal(store.get('orders').status, 'running');
+    finish(ok);
+    await loading;
+    await store.settled();
+    assert.equal(calls, 3);
+    const run = store.get('orders');
+    assert.equal(run.status, 'declined');
+    assert.ok(!('kept' in run));
+  });
+
   it('shows a version’s kept result again at once, keeping the live one however many others load', async () => {
     const { store, calls, setAside } = storeWith([ok]);
     const version = (sql: string): Dataset => ({ ...orders, source: { ...orders.source, args: JSON.stringify({ sql }) } }) as Dataset;

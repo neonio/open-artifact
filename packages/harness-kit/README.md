@@ -17,10 +17,15 @@ const harness = await createHarness({
   agentName: 'Assistant',
   commands: ['artifact'],
   runtime: { dir: '/path/to/@openartifactsai/cli', version: '0.16.1' }, // starts the daemon when none runs
+  // (update: 'bundled' when your package manager replaces that folder: the daemon then runs from a copy of it)
   // Give a message to a session: 'delivered' | 'resumed' | 'drafted' | 'queued' | 'held' (the daemon keeps it, you start
   // the turn) | 'failed' (the daemon keeps it),
   // or { status, session }. Only the owner's words (source.from.kind === 'owner') should become a user turn.
   // source.requests[] may carry userText and selectionSnapshot (feature wake.request.parts) for the chat to show.
+  // A comment's entry (source.threads[], or source.requests[] for a comment sent as a request) may carry its number n,
+  // target, space, newest annotation (marks) and picture, a PNG path on this computer (feature wake.comment.marks).
+  // source.requests[] from the Ask pane may carry attachments: name, type and path of each image the person added
+  // (feature wake.request.attachments); text names the paths for the agent.
   wake: async ({ session, text, source }) => ((await myApp.deliver(session, text, source)) ? 'delivered' : 'failed'),
   // Show a page in the app's own UI; return false when it was not shown.
   embed: { origins: [], mode: 'view', remote: 'ask' },
@@ -194,13 +199,20 @@ It answers `skill.get` (the protocol's template for your caps) and `commands.lis
 ## Entry points
 
 - `.`: `createHarness`, `HarnessClient`, `NO_REPLY`, `SAMPLE_REFUSAL_CODES`, `MCP_REFUSAL_CODES`, `ensureDaemon`, `readDaemon`, `daemonHealth`, `restartDaemon`, `stopDaemon`, `api`, `isOlderVersion`, `openArtifactsHome`,
-  the runtime choice (`selectRuntime`, `rankRuntimes`, `runtimeCandidates`, …), `remoteGate`, `contextBlock`,
+  the runtime choice (`selectRuntime`, `rankRuntimes`, `runtimeCandidates`, …) and copies (`keepRuntimeCopy`), `remoteGate`, `contextBlock`,
   `installSkill`, `renderSkill`, `commands`.
 - `./testing`: `startFakeDaemon` (with `sample()` and `sampleDeltas` for `sample.create`, `mcpCall()` for `mcp.callTool`, `startSession()` for `session.start`, and `sessionModels()` for `session.models`).
 - `./embed`: browser code with no Node imports, for the app's renderer: `embedArtifact` (a Shell page in an iframe or a
-  top-level view; `switcher` hides the Shell's artifact switcher, `onSaved` and `saved` give the page's save state,
-  `onModelUse` and `onModelNotice` what the hidden Shell bar's AI mark and notice would show) and
-  `embedLibrary` (the home page). Reference: [docs/spec/embed.md](../../docs/spec/embed.md).
+  top-level view; `switcher` hides the Shell's artifact switcher, `home` puts a home button that calls `onClose` in
+  place of its close button, `onOpenBrowser` gets the title menu's "Open in browser" in place of "Open in new tab",
+  `onSaved` and `saved` give the page's save state, `onModelUse` and `onModelNotice` what the hidden Shell bar's AI
+  mark and notice would show, `sidebar`, `setSidebar` and `onSidebar` let a page hide and show the app's sidebar with
+  its own side panel) and
+  `embedLibrary` (the home page). Store each artifact's `onPlace` hash intact and replay it with `goto(hash)`.
+  This preserves a Motion version and watch mode or a dashboard card. To edit a dashboard at a card, load the
+  base URL and then call `goto("#traffic")`. An outer iframe created with the card fragment requests a read-only
+  view. Clear the previous place on an empty hash.
+  Reference: [docs/spec/embed.md](../../docs/spec/embed.md).
 - `./legacy` (also exported from `.`): the names from before 0.23, when Open Artifacts was "Open Artifact", that
   installs still use. `adoptLegacyEnv(env)` copies each `OPEN_ARTIFACT_*` variable to its `OPEN_ARTIFACTS_*` name when
   that one is unset (call it first thing in a process's entry; `ensureDaemon` and `createHarness` also read both).

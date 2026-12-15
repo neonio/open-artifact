@@ -14,7 +14,7 @@ plain folders on disk.
 | `skills/open-artifacts/` | Unified `/open-artifacts <type>` skill + vendored daemon. |
 | `packages/` | Core platform (`daemon`, `shell`, `protocol`, `runtime`, `type-server`, `server-sdk`, `live-store`, `host*`, `harness-kit`, `library-page`, `model-gateway`), 8 type pairs (`<type>-core` + `<type>-editor`), shared UI/canvas/export kits, and `wasm-*` bindings. |
 | `crates/` | Rust crates compiled to WebAssembly (`packages/wasm-*/generated/` is committed). |
-| `plugins/` | Per-app agent plugins (`claude-code`, `codex`, `cursor`, `copilot`, `antigravity`, `grok`, `zcode`, `devin`, `workbuddy`, `kimi`, `dsh`, `pi`, `omp`, `hermes`, `chatgpt`, `minimax`, a light plugin whose launcher runs the computer's runtime, and `doubao`, a light skill uploaded as a ZIP) and the Orca app plugin (`orca`). |
+| `plugins/` | Per-app agent plugins (`claude-code`, `codex`, `cursor`, `copilot`, `antigravity`, `grok`, `zcode`, `devin`, `workbuddy`, `kimi`, `dsh`, `pi`, `omp`, `opencode`, `hermes`, `chatgpt`, `minimax`, a light plugin whose launcher runs the computer's runtime, and `doubao`, a light skill uploaded as a ZIP) and the Orca app plugin (`orca`). |
 | `examples/` | Runnable agent-app integrations (`harness-node`, `harness-electron`, `harness-stdio`) and host plugins. |
 | `apps/desktop/` | Open Artifacts Desktop (Electron, strict TypeScript): sidebar, tabs of artifacts, the library page as home, bundled runtime, no agent. Own `package.json`; not a workspace, not in `npm test`. |
 | `docs/` | Bilingual user & agent guides (`*.md` and `*.zh-CN.md`), `docs/types/`, the integrator guide (`docs/integrating*`, `docs/spec/`), and contributor `docs/references/`. |
@@ -24,9 +24,9 @@ plain folders on disk.
 ## Essential commands
 
 ```bash
-npm run build                  # Build CLI, support.js, all 8 editors, Shell, frame-host, DSH plugin
-npm run desktop                # Fresh local Desktop + Vite React/CSS hot updates; rebuild/restart main and runtime on edits (--shared-home: your real library)
-npm run build -- --only cli    # Partial build: cli|support|editors|types|shell|frame|dsh (sea: single executable, only when asked)
+npm run build                  # Build CLI, support.js, all 8 editors, Shell, frame-host, DSH plugin, OpenCode GUI part
+npm run desktop                # Fresh local Desktop + Vite React/CSS hot updates; runtime edits restart only the daemon, main/preload wait for `r` (--shared-home: your real library)
+npm run build -- --only cli    # Partial build: cli|support|editors|types|shell|frame|dsh|opencode (sea: single executable, only when asked)
 node scripts/build-plugins.mjs # Build unified skill + dist/plugins/<name>/ (the skill also carries vendor/agent-plugins/)
 npm run typecheck              # TypeScript check across the workspace
 npm test                       # Unit tests (node --test)
@@ -42,11 +42,16 @@ cd apps/desktop && npm run package:release      # Developer ID signed, notarized
 
 Node.js **22.18+** is required.
 
-The Check workflow (`.github/workflows/ci.yml`) runs `npm ci`, `npm run build` and `npm run check` on Node 24 (the
-release workflows' version), on Ubuntu, for every pull request and every push to
-`main`; it does not run `npm run e2e`. Check (Windows) (`ci-windows.yml`) runs the same steps on Windows, as a
-workflow of its own. Tests must pass on both: see "Tests that also run on Windows" in
-`docs/references/build-test-release.md`.
+Check (`.github/workflows/ci.yml`) and Check (Windows) (`ci-windows.yml`) run `npm ci`, `npm run build` and
+`npm run check` on Node 24 for every pull request and push to `main`. Ubuntu also runs `node scripts/build-skill.mjs`
+and `node scripts/build-npm.mjs` to catch package and declaration errors before release. Run `npm run e2e` locally.
+Tests must pass on both platforms. See "Tests that also run on Windows" in `docs/references/build-test-release.md`.
+
+## Issue attribution
+
+When a commit addresses a GitHub issue, include the issue author as a co-author by default. Leave a blank line after
+the commit message body, then add one `Co-authored-by: Name <ID+LOGIN@users.noreply.github.com>` trailer per distinct
+issue author. Use their login if they have no display name. Keep these trailers when squashing commits.
 
 ## Documentation sync rule (mandatory)
 
@@ -80,7 +85,7 @@ website's download on the previous Desktop. A release is done when both the Publ
 workflows have passed for `x.y.z`. The website (open-artifacts.ai) is maintained outside this repository and is deployed
 separately after a release.
 
-1. Raise the version everywhere it is kept (`@openartifactsai/*` packages, `plugins/dsh`, `plugins/pi`, `plugins/omp`, `plugins/hermes`, every plugin
+1. Raise the version everywhere it is kept (`@openartifactsai/*` packages, `plugins/dsh`, `plugins/pi`, `plugins/omp`, `plugins/opencode`, `plugins/hermes`, every plugin
    manifest including `plugins/orca/orca-plugin.json`, `plugins/doubao/plugin.json`, `plugins/kimi/kimi.plugin.json` and `plugins/minimax/.minimax-plugin/plugin.json`, the marketplaces, and `apps/desktop/package.json` with
    `apps/desktop/package-lock.json` share one version).
 2. Run `node scripts/changelog.mjs` to list commits since the last `v*` tag (`node scripts/changelog.mjs <from> <to>`
@@ -99,7 +104,9 @@ separately after a release.
    the two tags, and `gh release view desktop-vx.y.z` lists the DMG and the `-win32-x64-setup.exe`. When Desktop release
    fails, fix it and run its publish again (`apps/desktop/RELEASING.md`, Publish); a Desktop release skipped by mistake
    is published later from its existing tag with `gh workflow run desktop-release.yml --ref main -f mode=publish -f
-   tag=desktop-vx.y.z`.
+   tag=desktop-vx.y.z`. For 0.27.0 only, dispatch from main so the Windows checks use the two test fixes
+   documented in apps/desktop/RELEASING.md; for 0.28.0 only, dispatch from main for the macOS test timeout fix.
+   Both builds package the original tag.
 6. 0.23.0 only (the rename): new npm names are claimed first with `node scripts/publish-npm.mjs --claim`. Once the
    workflow has passed, from a computer signed in to npm: `node scripts/build-npm.mjs --legacy`,
    `node scripts/publish-npm.mjs --legacy` (the bridge packages under the old names), then

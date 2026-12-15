@@ -40,6 +40,19 @@ describe('table editor', () => {
     assert.equal(t.grid()[0]![0], 'Alpha');
   });
 
+  it('changes several cells as one step', () => {
+    const t = setup([['A', 'B'], ['1', '2']]);
+    const [r1, r2] = t.rows();
+    const [c1, c2] = t.cols();
+    assert.equal(t.editor.setCells('t1', [[r1!, c1!, 'A', '**A**'], [r2!, c2!, '2', '**2**']]), true);
+    assert.deepEqual(t.grid(), [['**A**', 'B'], ['1', '**2**']]);
+    assert.deepEqual(t.edits, ['Edit cell']);
+    t.editor.typeCell('t1', r2!, c2!, 'later');
+    t.history.undo();
+    assert.deepEqual(t.grid(), [['A', 'B'], ['1', 'later']], 'a cell changed since keeps its text');
+    assert.equal(t.editor.setCells('t1', []), false);
+  });
+
   it('keeps a later edit of the same cell on undo', () => {
     const t = setup([['A', 'B']]);
     const [r1] = t.rows();

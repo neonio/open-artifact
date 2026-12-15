@@ -1,7 +1,9 @@
 import type { LayerDrawn, LayerKind, LayerLook, LayerMotion } from '../../protocol.ts';
 import { RealMessageChannel } from '../determinism.ts';
 import type { StageRect } from '../kit/geometry.ts';
-import { SKIP, isPen } from './parts.ts';
+import { wordsIn } from './words-in.ts';
+
+export { wordsIn };
 
 /** Rows in the list, and texts of one row. */
 export const MOST = 24;
@@ -14,6 +16,9 @@ export interface Vary {
   ink: boolean;
   radius: boolean;
   size: boolean;
+  /** The film itself moves or turns it, by its translate or rotate. */
+  move: boolean;
+  turn: boolean;
   hidden: boolean;
   svgfill: boolean;
   svgstroke: boolean;
@@ -21,6 +26,8 @@ export interface Vary {
   drawn: boolean;
   /** Something under it changes how it is drawn. */
   within: boolean;
+  /** The film changes the outline of the shape (its path data or points). */
+  points: boolean;
   /** The number of parts of each tag it holds. */
   tags: Record<string, boolean>;
 }
@@ -47,6 +54,12 @@ export interface Item {
   /** The classes it has at every look. */
   always: string[] | null;
   hues: Record<string, string> | null;
+  /** A shape's outline as the film wrote it at the last look. */
+  line?: string | null;
+  /** A part's scale, translate and rotate at the last look. */
+  stood: [string, string, string] | null;
+  /** Turned or skewed by its own transform: a stretch would skew it. */
+  leans: boolean;
   vary: Vary;
   /** It draws something itself. */
   cand: boolean;
@@ -80,6 +93,10 @@ export interface Item {
   tally: Record<string, number> | null;
   most: number;
   head: Item | null;
+  /** A duplicate made by hand, drawn as one row. */
+  twin: boolean;
+  /** The duplicate it is drawn in, which stands for it. */
+  within: Item | null;
 }
 
 export function newItem(el: Element, key: string, path: number[], up: Item | null, named: boolean, unit: boolean): Item {
@@ -101,7 +118,9 @@ export function newItem(el: Element, key: string, path: number[], up: Item | nul
     round: null,
     always: null,
     hues: null,
-    vary: { fill: false, ink: false, radius: false, size: false, hidden: false, svgfill: false, svgstroke: false, drawn: false, within: false, tags: {} },
+    stood: null,
+    leans: false,
+    vary: { fill: false, ink: false, radius: false, size: false, move: false, turn: false, hidden: false, svgfill: false, svgstroke: false, drawn: false, within: false, points: false, tags: {} },
     cand: false,
     full: 0,
     shown: 0,
@@ -125,6 +144,8 @@ export function newItem(el: Element, key: string, path: number[], up: Item | nul
     tally: null,
     most: 0,
     head: null,
+    twin: false,
+    within: null,
   };
 }
 
@@ -136,6 +157,8 @@ export interface Layer {
   drawn: LayerDrawn;
   full: boolean;
   name: string;
+  /** The name is the class the film's code calls it by, not a label given for people. */
+  coded: boolean;
   texts: string[];
   spans: Array<[number, number]>;
   long: number;
@@ -208,56 +231,6 @@ export function breath(): Promise<void> {
   });
 }
 
-const GAP = '\u0001';
-const GAPS_AT_ENDS = /^\u0001+|\u0001+$/g;
-
-/** A tspan starts a line when it goes back to the last x set, or before it, and down: letters laid along a line, or nudged, don't. */
-function startsLine(n: Element, column: boolean | null, at: { x: string | null; y: string | null }): boolean {
-  if (/^br$/i.test(n.tagName)) return true;
-  if (/^tspan$/i.test(n.tagName)) {
-    const x = parseFloat(n.getAttribute('x') ?? '');
-    const y = parseFloat(n.getAttribute('y') ?? '');
-    return n.hasAttribute('x') && (at.x === null || x <= parseFloat(at.x)) && ((parseFloat(n.getAttribute('dy') ?? '') || 0) > 0 || (at.y !== null && y > parseFloat(at.y)));
-  }
-  const cs = getComputedStyle(n);
-  if (/^(absolute|fixed)$/.test(cs.position) || (cs.float || 'none') !== 'none') return false;
-  return column !== null ? column : /^(block|flex|grid|list-item|flow-root|table|table-row|table-caption)$/.test(cs.display);
-}
-
-/**
- * An element's words with a gap where a line breaks: textContent runs lines together. Items of a flex row or a grid,
- * floats and absolute elements also compute as display: block, so display alone can't tell.
- */
-function spaced(el: Element, deep: number): string {
-  const cs = getComputedStyle(el);
-  const grid = /grid$/.test(cs.display);
-  const column = /flex$/.test(cs.display)
-    ? /^column/.test(cs.flexDirection)
-    : grid
-      ? !/column/.test(cs.gridAutoFlow) && cs.gridTemplateColumns.replace(/\[[^\]]*\]/g, '').trim().split(/\s+/).length === 1
-      : null;
-  // An inline box keeps the spaces put round its lines inside it: letters each in a box of their own stay one word.
-  const words = (n: Element): string => {
-    const w = deep < 24 ? spaced(n, deep + 1) : (n.textContent ?? '');
-    return /^inline-/.test(getComputedStyle(n).display) ? w.replace(GAPS_AT_ENDS, '') : w;
-  };
-  let s = '';
-  const at = { x: el.getAttribute('x'), y: el.getAttribute('y') };
-  for (let n = el.firstChild; n; n = n.nextSibling) {
-    if (n instanceof Text) s += n.data;
-    else if (n instanceof Element && !SKIP.test(n.tagName) && !isPen(n)) {
-      // A tspan starts a line and runs on into what follows it: the gap goes before it alone.
-      s += startsLine(n, column, at) ? GAP + words(n) + (/^tspan$/i.test(n.tagName) ? '' : GAP) : words(n);
-    }
-    if (n instanceof Element && n.hasAttribute('x')) at.x = n.getAttribute('x');
-    if (n instanceof Element && n.hasAttribute('y')) at.y = n.getAttribute('y');
-  }
-  return s;
-}
-
-export function wordsIn(el: Element): string {
-  return tidy(el.firstElementChild ? spaced(el, 0).replace(/\u0001/g, ' ') : (el.textContent ?? ''));
-}
 
 /** What the list calls a drawing that has no name, where its kind does not say. */
 export const DRAWN: Record<string, LayerDrawn> = { svg: 'graphic', g: 'group', line: 'line', path: 'path', polyline: 'path', polygon: 'polygon' };

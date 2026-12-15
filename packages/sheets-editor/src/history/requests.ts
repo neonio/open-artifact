@@ -303,6 +303,7 @@ export const HELD_CONTENT_READERS = {
   boolean: ({ value }) => (typeof value === 'boolean' ? writtenHeldContent(booleanText(value)) : null),
   formula: (input, { formulaText }) => writtenHeldContent(formulaText),
   dropdownOption: (input, content) => shownTextHeldContent(content),
+  dropdownOptions: (input, content) => shownTextHeldContent(content),
   user: (input, content) => shownTextHeldContent(content),
   users: (input, content) => shownTextHeldContent(content),
   richText: (input, content) => shownTextHeldContent(content),

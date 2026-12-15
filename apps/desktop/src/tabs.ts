@@ -33,6 +33,10 @@ export interface TabsOptions {
   onSavedFile?: (path: string, id: string) => void;
   requestClose?: ((id: string) => MaybePromise<unknown>) | null;
   folderGone?: (id: string) => Promise<string | null>;
+  /** Whether the window's sidebar shows: each Shell is told, and told again on `layout()` when it changed. */
+  sidebarShown?: () => boolean;
+  /** A page asked to show or hide the sidebar (a motion film's ⌘\). */
+  showSidebar?: (show: boolean) => void;
   log: Log;
   testMode?: boolean;
 }
@@ -114,6 +118,8 @@ export class Tabs {
   openExternal: TabsOptions['openExternal'];
   onSavedFile: NonNullable<TabsOptions['onSavedFile']>;
   folderGone: NonNullable<TabsOptions['folderGone']>;
+  sidebarShown: TabsOptions['sidebarShown'];
+  showSidebar: TabsOptions['showSidebar'];
   log: Log;
   testMode: boolean;
   requestClose: NonNullable<TabsOptions['requestClose']>;
@@ -145,6 +151,8 @@ export class Tabs {
     onSavedFile = () => {},
     requestClose = null,
     folderGone = async () => null,
+    sidebarShown,
+    showSidebar,
     log,
     testMode = false,
   }: TabsOptions) {
@@ -157,6 +165,8 @@ export class Tabs {
     this.openExternal = openExternal;
     this.onSavedFile = onSavedFile;
     this.folderGone = folderGone;
+    this.sidebarShown = sidebarShown;
+    this.showSidebar = showSidebar;
     this.log = log;
     this.testMode = testMode;
     this.requestClose = requestClose ?? ((id) => this.close(id));
@@ -337,6 +347,7 @@ export class Tabs {
         void Promise.resolve(this.requestClose(tab.id)).catch((error: unknown) => this.log(`close ${tab.id}: ${errorInfo(error).message ?? error}`)),
       onOpenExternal: (url) => this.external(url),
       onSavedFile: (path) => this.onSavedFile(path, tab.id),
+      ...(this.sidebarShown && this.showSidebar ? { sidebar: this.sidebarShown(), onSidebar: this.showSidebar } : {}),
       // A window that is not on screen (test mode, minimized) has nothing to capture.
       capture: async () =>
         tab.view && !tab.view.webContents.isDestroyed() && this.window.isVisible() && this.current === tab.id
@@ -725,7 +736,9 @@ export class Tabs {
     const { width, height } = this.window.getContentBounds();
     const top = this.topInset();
     const left = Math.min(width, this.leftInset());
+    const sidebar = this.sidebarShown?.();
     for (const tab of this.tabs.values()) {
+      if (sidebar !== undefined) tab.embed?.setSidebar(sidebar);
       if (!tab.view) continue;
       const shown = tab.id === this.current && !this.overlay;
       tab.view.setVisible(shown);

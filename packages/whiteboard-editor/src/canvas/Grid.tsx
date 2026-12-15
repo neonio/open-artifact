@@ -6,6 +6,7 @@
 
 import { useEffect, useRef } from 'react';
 import { gridPitchAtZoom, snapCameraOffset, type Camera } from '../lib/camera.ts';
+import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 
 /** CSS property carrying the fade of the in-between grid lines (0–1). */
@@ -26,9 +27,10 @@ export function positionGridLayer(layer: HTMLElement, camera: Camera, pixelRatio
   layer.style.setProperty(GRID_GOING_PROPERTY, String(going));
 }
 
-/** The grid layer. */
+/** The grid layer; darker while the board snaps to it for everyone. */
 export function Grid() {
   const ref = useRef<HTMLDivElement>(null);
+  const snaps = useBoard((state) => state.board.content.snap === true);
   useEffect(() => {
     const layer = ref.current;
     if (!layer) return;
@@ -52,5 +54,5 @@ export function Grid() {
       query?.removeEventListener('change', onRatio);
     };
   }, []);
-  return <div ref={ref} className="wb-grid" aria-hidden />;
+  return <div ref={ref} className="wb-grid" data-snaps={snaps || undefined} aria-hidden />;
 }

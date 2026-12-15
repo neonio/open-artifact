@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { scrollByDelta } from './overlay-scrollbar.tsx';
 import type { OptionRowLetGo, ReorderedRowProps } from '../chips/dropdown-list.tsx';
 /** The way rows run in a list: one under another, or side by side. */
 export type ReorderWay = 'down' | 'across';
@@ -223,132 +224,111 @@ export function useReorderRows<Key extends string | number>({
     if (drag?.phase !== 'landing') return;
     let landing = drag;
     let animations = rows.find((row) => row.dataset.reorder !== undefined)?.getAnimations() ?? [];
-    Promise.allSettled(animations.map(({ finished }) => finished)).then(
-      () => setDrag((dragNow) => (dragNow === landing ? null : dragNow)),
+    Promise.allSettled(animations.map(({ finished }) => finished)).then(() =>
+      setDrag((dragNow) => (dragNow === landing ? null : dragNow)),
     );
   });
-  let latestRef = React.useRef({
-    keys,
-    onMoved,
-    onDragEnded,
-    isRowPutBackPressed,
-    roomKeptAtEnds,
-  });
-  React.useLayoutEffect(() => {
-    latestRef.current = {
-      keys,
-      onMoved,
-      onDragEnded,
-      isRowPutBackPressed,
-      roomKeptAtEnds,
+  let clampTravel = (pressNow: RowPress<Key>, travel: number) => {
+    let [list, rowLength] = [listRef.current, pressNow.lengths[pressNow.from] ?? 0];
+    if (list === null || pressNow.scroller === null) return travel;
+    let roomKept = roomKeptAtEnds?.(pressNow.scroller, rowLength) ?? null;
+    if (roomKept === null) return travel;
+    let { start: startSide, end: endSide } = REORDER_AXES[way];
+    let bounds = pressNow.scroller.getBoundingClientRect();
+    let room = {
+      start: bounds[startSide] + roomKept.start,
+      end: bounds[endSide] - roomKept.end,
     };
+    let rowStart = list.getBoundingClientRect()[startSide] + sumOf(pressNow.lengths.slice(0, pressNow.from));
+    pressNow.reachWhenTaken ??= reachOutside(
+      {
+        start: rowStart,
+        length: rowLength,
+      },
+      room,
+    );
+    let wantedStart = rowStart + travel;
+    return (
+      clampTravelToRoom(
+        {
+          wanted: wantedStart,
+          length: rowLength,
+        },
+        room,
+        pressNow.reachWhenTaken,
+      ) - rowStart
+    );
+  };
+  let followPointer = React.useEffectEvent(() => {
+    let pressNow = pressRef.current;
+    if (pressNow === null || !pressNow.isRowTaken) return;
+    let scrolledSincePress = (pressNow.scroller?.[REORDER_AXES[way].scrolled] ?? 0) - pressNow.scrolledAtPress;
+    let { travel, to, stoppedAt } = reorderTarget({
+      from: pressNow.from,
+      lengths: pressNow.lengths.slice(0, keys.length),
+      travel: pressNow.pointerAt - pressNow.pressedAt + scrolledSincePress,
+    });
+    pressNow.row.style.setProperty(REORDER_TRAVEL_PROPERTY, `${clampTravel(pressNow, travel)}px`);
+    [pressNow.to, pressNow.stoppedAt] = [to, stoppedAt];
+    pressNow.hasLeftItsPlace ||= to !== pressNow.from;
+    setDrag((dragNow) =>
+      dragNow === null || dragNow.to === to
+        ? dragNow
+        : {
+            ...dragNow,
+            to,
+          },
+    );
+  });
+  let endPress = React.useEffectEvent((view: Window, how: RowLetGoHow, isByKey: boolean = false, letGoAt: Pick<PointerEvent, 'clientX' | 'clientY'> | null = null) => {
+    let pressNow = pressRef.current;
+    if (pressNow === null) return;
+    pressRef.current = null;
+    if (!pressNow.isRowTaken) {
+      setDrag(null);
+      return;
+    }
+    let isLetGoOverRow = letGoAt !== null && isPointInRect(pressNow.row.getBoundingClientRect(), letGoAt);
+    let { key, from, to, lengths, holder, pointerId, hasMoved } = pressNow;
+    if (holder.hasPointerCapture(pointerId)) holder.releasePointerCapture(pointerId);
+    let isPutBack = isPutBackPress({
+      how,
+      isBackInItsPlace: to === from,
+      isRowPutBackPressed,
+    });
+    if (pressNow.pressed === 'rowItself' && !isPutBack) swallowNextClick(view, isByKey);
+    let land = () => {
+      startsBeforeRef.current = rowStartsOf(listRef.current, way);
+      pressNow.row.style.transition = 'none';
+      setDrag({
+        key,
+        from,
+        to,
+        lengths,
+        phase: 'landing',
+      });
+    };
+    if (how === 'dropped' && hasMoved && to !== from) onMoved(key, to, land);
+    else land();
+    let { hasLeftItsPlace } = pressNow;
+    onDragEnded?.({
+      key,
+      how,
+      hasLeftItsPlace,
+      isLetGoOverRow,
+    });
   });
   let isHeld = drag?.phase === 'held';
   let isPressed = isHeld || drag?.phase === 'pressed';
   React.useEffect(() => {
     let view = listRef.current?.ownerDocument.defaultView ?? null;
     if (!isPressed || view === null) return;
-    let clampTravel = (pressNow: RowPress<Key>, travel: number) => {
-      let [list, rowLength] = [listRef.current, pressNow.lengths[pressNow.from] ?? 0];
-      if (list === null || pressNow.scroller === null) return travel;
-      let roomKept = latestRef.current.roomKeptAtEnds?.(pressNow.scroller, rowLength) ?? null;
-      if (roomKept === null) return travel;
-      let { start: startSide, end: endSide } = REORDER_AXES[way];
-      let bounds = pressNow.scroller.getBoundingClientRect();
-      let room = {
-        start: bounds[startSide] + roomKept.start,
-        end: bounds[endSide] - roomKept.end,
-      };
-      let rowStart = list.getBoundingClientRect()[startSide] + sumOf(pressNow.lengths.slice(0, pressNow.from));
-      pressNow.reachWhenTaken ??= reachOutside(
-        {
-          start: rowStart,
-          length: rowLength,
-        },
-        room,
-      );
-      let wantedStart = rowStart + travel;
-      return (
-        clampTravelToRoom(
-          {
-            wanted: wantedStart,
-            length: rowLength,
-          },
-          room,
-          pressNow.reachWhenTaken,
-        ) - rowStart
-      );
-    };
-    let followPointer = () => {
-      let pressNow = pressRef.current;
-      if (pressNow === null || !pressNow.isRowTaken) return;
-      let scrolledSincePress = (pressNow.scroller?.[REORDER_AXES[way].scrolled] ?? 0) - pressNow.scrolledAtPress;
-      let {
-        travel,
-        to,
-        stoppedAt,
-      } = reorderTarget({
-        from: pressNow.from,
-        lengths: pressNow.lengths.slice(0, latestRef.current.keys.length),
-        travel: pressNow.pointerAt - pressNow.pressedAt + scrolledSincePress,
-      });
-      pressNow.row.style.setProperty(REORDER_TRAVEL_PROPERTY, `${clampTravel(pressNow, travel)}px`);
-      [pressNow.to, pressNow.stoppedAt] = [to, stoppedAt];
-      pressNow.hasLeftItsPlace ||= to !== pressNow.from;
-      setDrag(
-        (dragNow) =>
-          dragNow === null || dragNow.to === to
-            ? dragNow
-            : {
-                ...dragNow,
-                to,
-              },
-      );
-    };
-    let endPress = (how: RowLetGoHow, isByKey: boolean = false, letGoAt: Pick<PointerEvent, 'clientX' | 'clientY'> | null = null) => {
-      let pressNow = pressRef.current;
-      if (pressNow === null) return;
-      pressRef.current = null;
-      if (!pressNow.isRowTaken) {
-        setDrag(null);
-        return;
-      }
-      let isLetGoOverRow = letGoAt !== null && isPointInRect(pressNow.row.getBoundingClientRect(), letGoAt);
-      let { key, from, to, lengths, holder, pointerId, hasMoved } = pressNow;
-      if (holder.hasPointerCapture(pointerId)) holder.releasePointerCapture(pointerId);
-      let isPutBack = isPutBackPress({
-        how,
-        isBackInItsPlace: to === from,
-        isRowPutBackPressed: latestRef.current.isRowPutBackPressed,
-      });
-      if (pressNow.pressed === 'rowItself' && !isPutBack) swallowNextClick(view, isByKey);
-      let land = () => {
-        startsBeforeRef.current = rowStartsOf(listRef.current, way);
-        pressNow.row.style.transition = 'none';
-        setDrag({
-          key,
-          from,
-          to,
-          lengths,
-          phase: 'landing',
-        });
-      };
-      if (how === 'dropped' && hasMoved && to !== from) latestRef.current.onMoved(key, to, land);
-      else land();
-      let { hasLeftItsPlace } = pressNow;
-      latestRef.current.onDragEnded?.({
-        key,
-        how,
-        hasLeftItsPlace,
-        isLetGoOverRow,
-      });
-    };
     let isOwnPointer = ({ pointerId }: PointerEvent) => pointerId === pressRef.current?.pointerId;
     let onPointerMove = (event: PointerEvent) => {
       let pressNow = pressRef.current;
       if (pressNow === null || !isOwnPointer(event)) return;
       if (event.buttons === 0) {
-        endPress('canceled');
+        endPress(view, 'canceled');
         return;
       }
       pressNow.pointerAt = event[REORDER_AXES[way].pointer];
@@ -357,14 +337,13 @@ export function useReorderRows<Key extends string | number>({
         if (!isFarEnoughToTake(travel)) return;
         pressNow.isRowTaken = true;
         pressNow.holder.setPointerCapture(pressNow.pointerId);
-        setDrag(
-          (dragNow) =>
-            dragNow === null
-              ? dragNow
-              : {
-                  ...dragNow,
-                  phase: 'held',
-                },
+        setDrag((dragNow) =>
+          dragNow === null
+            ? dragNow
+            : {
+                ...dragNow,
+                phase: 'held',
+              },
         );
       }
       pressNow.hasMoved ||= Math.abs(travel) >= REORDER_MOVE_SLOP;
@@ -374,12 +353,12 @@ export function useReorderRows<Key extends string | number>({
       followPointer();
     };
     let onPointerUp = (event: PointerEvent) => {
-      if (isOwnPointer(event)) endPress('dropped', false, event);
+      if (isOwnPointer(event)) endPress(view, 'dropped', false, event);
     };
     let onPointerCancel = (event: PointerEvent) => {
-      if (isOwnPointer(event)) endPress('canceled');
+      if (isOwnPointer(event)) endPress(view, 'canceled');
     };
-    let cancel = () => endPress('canceled');
+    let cancel = () => endPress(view, 'canceled');
     let noteMoved = () => {
       if (pressRef.current !== null) pressRef.current.hasMoved = true;
     };
@@ -388,7 +367,7 @@ export function useReorderRows<Key extends string | number>({
       if (event.key !== 'Escape' || pressRef.current?.isRowTaken !== true) return;
       event.preventDefault();
       event.stopPropagation();
-      endPress('canceled', true);
+      endPress(view, 'canceled', true);
     };
     let onScroll = () => followPointer();
     let listenerOptions = {
@@ -422,7 +401,7 @@ export function useReorderRows<Key extends string | number>({
       let scrollStep = Math.trunc(scrollCarry);
       if (scrollStep === 0) return;
       scrollCarry -= scrollStep;
-      pressNow.scroller.scrollBy({
+      scrollByDelta(pressNow.scroller, {
         [REORDER_AXES[way].start]: scrollStep,
         behavior: 'instant',
       });
@@ -443,14 +422,16 @@ export function useReorderRows<Key extends string | number>({
       let pressNow = pressRef.current;
       pressRef.current = null;
       pressNow?.row.style.removeProperty(REORDER_TRAVEL_PROPERTY);
-      if (pressNow?.holder.hasPointerCapture(pressNow.pointerId) === true) pressNow.holder.releasePointerCapture(pressNow.pointerId);
+      if (pressNow?.holder.hasPointerCapture(pressNow.pointerId) === true)
+        pressNow.holder.releasePointerCapture(pressNow.pointerId);
     };
   }, [isPressed, listRef, way]);
   React.useEffect(() => {
     let view = listRef.current?.ownerDocument.defaultView ?? null;
     if (!areHandleTooltipsShut || isHeld || view === null) return;
     let onPointerMove = ({ target }: PointerEvent) => {
-      if (!(target instanceof view.Element) || target.closest(`[${REORDER_HANDLE_ATTRIBUTE}]`) === null) setHandleTooltipsShut(false);
+      if (!(target instanceof view.Element) || target.closest(`[${REORDER_HANDLE_ATTRIBUTE}]`) === null)
+        setHandleTooltipsShut(false);
     };
     view.addEventListener('pointermove', onPointerMove);
     return () => view.removeEventListener('pointermove', onPointerMove);
@@ -476,7 +457,7 @@ export function useReorderRows<Key extends string | number>({
     let takesRowAtOnce = phase === 'held';
     let { pointer: pointerSide, length: lengthSide, scrolled: scrolledSide } = REORDER_AXES[way];
     let scroller = scrollerAround(row, way);
-    let lengths = rows.map((rowOfList) => rowOfList.getBoundingClientRect()[lengthSide]);
+    let lengths = rows.map((eachRow) => eachRow.getBoundingClientRect()[lengthSide]);
     if (takesRowAtOnce) event.currentTarget.setPointerCapture(event.pointerId);
     pressRef.current = {
       pointerId: event.pointerId,
@@ -517,7 +498,7 @@ export function useReorderRows<Key extends string | number>({
     }),
     isRowHeld: isHeld,
     pressOnRowItself: (event: React.PointerEvent<HTMLElement>, key: Key, index: number) => press(event, key, index, 'rowItself'),
-    ofHandle: (key: Key, index: number) => ({
+    ofHandle: (key: Key, index: number): ReorderHandleProps => ({
       className: 'cursor-grab touch-none',
       [REORDER_HANDLE_ATTRIBUTE]: true,
       onPointerDown: (event: React.PointerEvent<HTMLElement>) => press(event, key, index, 'handle'),

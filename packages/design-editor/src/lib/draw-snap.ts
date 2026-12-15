@@ -30,7 +30,7 @@ export interface SnapTargets {
 }
 
 /** Tools that snap while drawing. */
-export type DrawTool = 'board' | 'rect' | 'oval' | 'line' | 'arrow';
+export type DrawTool = 'board' | 'section' | 'rect' | 'oval' | 'line' | 'arrow';
 
 /** Lines within this of the press point's own coordinate are left out under Shift. */
 const SAME_LINE = 0.5;

@@ -93,7 +93,7 @@ export async function checkShorterScene(input: { sceneIndex: number; playDur: Pl
   const playDur: number = input.playDur;
   if (needsNoCheck(nat, playDur)) return { kind: 'safe' };
   const outcome = await checks.check(job.key, inspector(job));
-  return flashVerdict({ outcome, nat, playDur, uncheckedScale: SCENE_SETTINGS.flashUncheckedPct / 100 });
+  return flashVerdict({ outcome, nat, playDur, uncheckedScale: SCENE_SETTINGS.flashUncheckedPct / 100, speed: usePlayback.getState().rate });
 }
 
 /** Checks the scene at `sceneIndex` in the background, so a later {@link checkShorterScene} answers at once. */

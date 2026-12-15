@@ -1,7 +1,7 @@
 import { AGENT_NAME } from '../agent/agent-name.ts';
 import { translateMessage, localeForSheetFormatting } from '../i18n/messages.ts';
 import type { HistoryWhy, VersionNotTakenNotice, VersionRestoredOffer } from '../state/initial-state.ts';
-import { MOST_VERSION_NAMES, type ShownAuthor } from './version-history.ts';
+import { MOST_VERSION_NAMES, type ShownAuthor, capitalizeFirst } from './version-history.ts';
 import type { VersionNameOutcome } from './requests.ts';
 
 /** Why a history could not be read, in words: a title, a hint under it, and whether trying again may help. */
@@ -50,9 +50,11 @@ export function versionTimeText(atMs: number, nowMs: number): string {
         id: 'nsfitrZH80',
       },
       {
-        weekday: new Intl.DateTimeFormat(localeForSheetFormatting('DateTimeFormat'), {
-          weekday: 'long',
-        }).format(atMs),
+        weekday: capitalizeFirst(
+          new Intl.DateTimeFormat(localeForSheetFormatting('DateTimeFormat'), {
+            weekday: 'long',
+          }).format(atMs),
+        ),
         time: timeOfDay,
       },
     );

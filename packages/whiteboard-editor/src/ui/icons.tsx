@@ -4,6 +4,7 @@
  * with, so a tray icon always matches what it places.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import {
   Frame,
   Hand,
@@ -17,7 +18,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { SHAPE_KIND_LABELS, shapePathData, type ShapeKind } from '@openartifactsai/whiteboard-core';
-import type { ToolName, ToolPick } from '../lib/tools.ts';
+import { shownShapeKind, type ToolName, type ToolPick } from '../lib/tools.ts';
 
 /** Width × height each shape kind's icon is drawn at (others use 180 × 120). */
 const SHAPE_ICON_ASPECTS: Partial<Record<ShapeKind, readonly [number, number]>> = {
@@ -65,7 +66,7 @@ export const TOOL_ICONS: Readonly<Record<Exclude<ToolName, 'shape'>, LucideIcon>
 
 /** The icon of a tool pick. */
 export function ToolPickIcon({ pick }: { pick: ToolPick }) {
-  if (pick.tool === 'shape') return <ShapeKindIcon kind={pick.kind ?? 'rounded'} />;
+  if (pick.tool === 'shape') return <ShapeKindIcon kind={shownShapeKind(pick.kind ?? 'rect')} />;
   const Icon = TOOL_ICONS[pick.tool];
   return <Icon aria-hidden="true" />;
 }
@@ -74,12 +75,23 @@ export function ToolPickIcon({ pick }: { pick: ToolPick }) {
 export function toolPickLabel(pick: ToolPick): string {
   switch (pick.tool) {
     case 'shape':
-      return SHAPE_KIND_LABELS[pick.kind ?? 'rounded'];
+      return uiText(SHAPE_KIND_LABELS[shownShapeKind(pick.kind ?? 'rect')]);
     case 'container':
-      return 'Section';
+      return uiText('Section');
     case 'note':
-      return 'Note';
+      return uiText('Note');
     default:
       return pick.tool.charAt(0).toUpperCase() + pick.tool.slice(1);
   }
+}
+
+/** Three lines of growing weight: the border and line thickness control. */
+export function LineWeightIcon() {
+  return (
+    <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeLinecap="round" aria-hidden="true">
+      <path d="M3.2 3H12.8" strokeWidth={1} />
+      <path d="M3.2 8H12.8" strokeWidth={1.5} />
+      <path d="M3.2 13H12.8" strokeWidth={2} />
+    </svg>
+  );
 }

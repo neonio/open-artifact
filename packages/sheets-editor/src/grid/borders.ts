@@ -6,7 +6,7 @@ import type { PaintPair } from './cell-drawing.tsx';
 import type { GridLayout } from './layout.ts';
 import { shownLineAtOrBefore, shownLineAtOrAfter } from '../model/line-sizes.ts';
 import { colorKey, NO_COLOR } from '../model/colors.ts';
-import { textColorsOnFill } from '../format/cell-colors.ts';
+import { isCellPaletteRefreshed, textColorsOnFill } from '../format/cell-colors.ts';
 import { isInSpan } from './geometry.ts';
 import { DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
 /** A border that is drawn. */
@@ -105,11 +105,11 @@ export function borderLineKey(line: BorderLine): string {
   return key;
 }
 export function borderPaint({ color }: BorderLine): PaintPair | null {
-  let cached = BORDER_PAINT_CACHE.get(colorKey(color));
-  if (cached !== undefined) return cached;
+  let key = `${colorKey(color)}|${isCellPaletteRefreshed()}`,
+    cached = BORDER_PAINT_CACHE.get(key);
+  if (cached !== void 0) return cached;
   let paint = textColorsOnFill(color, NO_COLOR);
-  BORDER_PAINT_CACHE.set(colorKey(color), paint);
-  return paint;
+  return (BORDER_PAINT_CACHE.set(key, paint), paint);
 }
 export function borderRunsAlongLine({ before, indexes, after }: ShownLines, lineAt: (index: number) => BorderLine | null): BorderRun[] {
   let runs: BorderRun[] = [];
@@ -389,6 +389,19 @@ export const NO_AREA_BORDERS: AreaBorderLines = {
   horizontal: null,
   vertical: null,
 };
+export const mergedBorderLine = (one: AreaBorderState, other: AreaBorderState): AreaBorderState =>
+  one === null || other === null || one === other ? (one ?? other) : 'part';
+export const mergedBorderLines = (one: AreaBorders, other: AreaBorders): AreaBorders => ({
+  lines: {
+    top: mergedBorderLine(one.lines.top, other.lines.top),
+    bottom: mergedBorderLine(one.lines.bottom, other.lines.bottom),
+    left: mergedBorderLine(one.lines.left, other.lines.left),
+    right: mergedBorderLine(one.lines.right, other.lines.right),
+    horizontal: mergedBorderLine(one.lines.horizontal, other.lines.horizontal),
+    vertical: mergedBorderLine(one.lines.vertical, other.lines.vertical),
+  },
+  isFromSample: one.isFromSample || other.isFromSample,
+});
 export const OUTER_BORDER_SIDES: readonly BorderSide[] = ['top', 'bottom', 'left', 'right'];
 export const INNER_BORDER_SIDES: readonly ('horizontal' | 'vertical')[] = ['horizontal', 'vertical'];
 export const MAX_BORDER_SAMPLES = 500;

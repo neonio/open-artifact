@@ -59,36 +59,43 @@ fn sort_order(a: &Value, b: &Value, direction: Direction) -> Ordering {
 
 /// For each key column whose sorted cells hold options of one dropdown of the sheet (and of no other): the
 /// dropdown's labels without capitals and their places (the first of a label), and the options' places by position.
+/// A cell holding several options has the places of all of them, in order: it sorts as they do one by one,
+/// after the cell holding the first of them alone.
 struct Options {
-    at: HashMap<(usize, usize), usize>,
+    at: HashMap<(usize, usize), Vec<usize>>,
     labels: HashMap<usize, HashMap<String, usize>>,
 }
 
 impl Options {
     fn of(s: &Sheet, columns: &[usize], top: usize, bottom: usize) -> Options {
         let mut by_id: HashMap<&str, (usize, usize)> = HashMap::new();
-        for (d, (_, options)) in s.dropdowns.values().enumerate() {
+        for (d, (_, options, _)) in s.dropdowns.values().enumerate() {
             for (i, o) in options.iter().enumerate() {
                 by_id.entry(o.option_id.as_str()).or_insert((d, i));
             }
         }
-        let mut found: HashMap<usize, Vec<(usize, usize, usize)>> = HashMap::new();
+        let mut found: HashMap<usize, Vec<(usize, usize, Vec<usize>)>> = HashMap::new();
         for (&(r, c), cell) in &s.cells {
-            let Input::DropdownOption { option_id, .. } = &cell.input else { continue };
+            if !matches!(cell.input, Input::DropdownOption { .. } | Input::DropdownOptions { .. }) {
+                continue;
+            }
             let (Some(row), Some(column)) = (s.rows.position(r), s.columns.position(c)) else { continue };
             if (top..=bottom).contains(&row) && columns.contains(&column) {
-                if let Some(&(d, i)) = by_id.get(option_id.as_str()) {
-                    found.entry(column).or_default().push((row, d, i));
-                }
+                let places: Vec<(usize, usize)> =
+                    crate::typing::option_ids(&cell.input).filter_map(|id| by_id.get(id).copied()).collect();
+                let Some(&(d, _)) = places.first() else { continue };
+                let mut places: Vec<usize> = places.iter().map(|&(_, i)| i).collect();
+                places.sort_unstable();
+                found.entry(column).or_default().push((row, d, places));
             }
         }
         let mut options = Options { at: HashMap::new(), labels: HashMap::new() };
         for (column, cells) in found {
             let d = cells[0].1;
-            if cells.iter().any(|&(_, e, _)| e != d) {
+            if cells.iter().any(|(_, e, _)| *e != d) {
                 continue;
             }
-            let (_, of_d) = s.dropdowns.values().nth(d).expect("a dropdown of the sheet");
+            let (_, of_d, _) = s.dropdowns.values().nth(d).expect("a dropdown of the sheet");
             let mut labels = HashMap::new();
             for (i, o) in of_d.iter().enumerate() {
                 labels.entry(o.label.to_lowercase()).or_insert(i);
@@ -102,7 +109,7 @@ impl Options {
     /// Two texts of a column in ascending order, either of them a dropdown's option or not.
     fn compare(&self, (p, a): (&str, (usize, usize)), (q, b): (&str, (usize, usize))) -> Ordering {
         let Some(labels) = self.labels.get(&a.1) else { return compare_texts(p, q) };
-        let place = |t: &str, at| self.at.get(&at).or_else(|| labels.get(&t.to_lowercase())).copied();
+        let place = |t: &str, at| self.at.get(&at).cloned().or_else(|| labels.get(&t.to_lowercase()).map(|&i| vec![i]));
         match (place(p, a), place(q, b)) {
             (Some(i), Some(j)) => i.cmp(&j),
             (Some(_), None) => Ordering::Less,
@@ -413,7 +420,7 @@ pub(super) fn sort_cells(
             let old = s.cells.get(&to).map(|cell| &cell.input);
             if new.as_ref() != old {
                 // An option's id is written again only when it is well formed.
-                if let Some(Input::DropdownOption { option_id, .. }) = &new {
+                for option_id in new.iter().flat_map(crate::typing::option_ids) {
                     super::well_formed(option_id, "opt")?;
                 }
                 cells.push(CellToSet { r: bases.text(to.0), c: bases.text(to.1), input: new });

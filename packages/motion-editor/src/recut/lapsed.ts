@@ -18,10 +18,10 @@ export interface HandLength {
  * by hand, after its first, comes on from the piece before it with a cut of its own.
  */
 export const recutParts = (parts: readonly ClockPart[], scenes: readonly SceneEntry[] | null = null): RecutPart[] =>
-  parts.map((part) => {
+  parts.map((part, index) => {
     const at = scenes === null || part.key === null ? -1 : scenes.findIndex((scene) => scene.id === part.key);
     const laterPiece = scenes !== null && part.piece !== undefined && part.key !== part.piece.of;
-    const enter = laterPiece ? 'cut' : at > 0 ? (scenes?.[at]?.enter?.kind ?? 'cut') : undefined;
+    const enter = laterPiece ? 'cut' : at > 0 || (at === 0 && index > 0) ? (scenes?.[at]?.enter?.kind ?? 'cut') : undefined;
     return {
       key: part.key,
       own: part.own,

@@ -28,6 +28,10 @@ export function latinKeyOf(
   let letter = KEY_LETTER_CODE_PATTERN.exec(code)?.[1];
   if (letter !== undefined && !isAsciiKey(key)) return letter.toLowerCase();
   if (code === 'Semicolon' && !isAsciiKey(key)) return isShiftHeld ? ':' : ';';
+  if (code === 'Period' && !isAsciiKey(key)) return '.';
+  if (code === 'Comma' && !isAsciiKey(key)) return ',';
+  if (code === 'Slash' && isShiftHeld && key === ',') return '.';
+  if ((code === 'IntlBackslash' || code === 'Backquote') && (key === '<' || key === '>')) return code;
   let isShiftWithoutCtrl = isShiftHeld && !isCtrlHeld;
   if (isShiftWithoutCtrl && key === ';' && code !== 'Comma') return ':';
   if (isShiftWithoutCtrl && key === ':' && code === 'Period') return code;
@@ -77,7 +81,16 @@ export function isFillDownOrRightKey(event: KeyWithModifiers, isMac: boolean): b
 export function isBrowserReservedKey(event: KeyWithModifiers): boolean {
   if (/^F(?:5|11|12)$/.test(event.key)) return event.key !== 'F11' || !event.shiftKey;
   let latinKey = latinKeyOf(event, true);
-  return (event.ctrlKey || event.metaKey) && (/^[tnwq]$/i.test(latinKey) || isZoomKey(event));
+  return (event.ctrlKey || event.metaKey) && (/^[tnwq]$/i.test(latinKey) || zoomOfKeyPress(event) !== null);
+}
+
+/** The zoom step a key press asks for; the key's place counts only when it does not type a plain letter or sign. */
+export function zoomOfKeyPress({ key, code, altKey }: Pick<KeyboardEvent, 'key' | 'code' | 'altKey'>): 'in' | 'out' | 'fullSize' | null {
+  if (altKey) return null;
+  let place = isAsciiKey(key) ? null : code;
+  if (key === '+' || key === '=' || place === 'Equal') return 'in';
+  if (key === '-' || key === '_' || place === 'Minus') return 'out';
+  return key === '0' || place === 'Digit0' ? 'fullSize' : null;
 }
 export const ALT_COMMAND_ACTS = ['insertRowsOrColumns', 'deleteRowsOrColumns',
   'hideRows',
@@ -126,11 +139,9 @@ export const isTypingKey = (
   event: Pick<KeyEventFields, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'getModifierState'>,
   allowsAlt: boolean,
 ): boolean =>
-  event.key.length === 1 && !isCommandHeld(event) && (allowsAlt || !event.altKey || event.getModifierState('AltGraph'));
+  event.key.length === 1 && !isCommandHeld(event) && (allowsAlt ? !event.ctrlKey : !event.altKey || event.getModifierState('AltGraph'));
 export const isAltCommandPress = ({ key, isModifierHeld, isAltHeld }: KeyPress, isMac: boolean): boolean =>
   isMac && isModifierHeld && isAltHeld && isAltCommandKey(key);
-export const isZoomKey = ({ key, code, altKey }: Pick<KeyWithModifiers, 'key' | 'code' | 'altKey'>): boolean =>
-  !altKey && (/^[-+=_0]$/.test(key) || (/^(?:Minus|Equal|Digit0)$/.test(code) && !isAsciiKey(key)));
 /** Whether the key sets the selection's alignment to the right: the command key (Control off a Mac) with Shift and R. */
 export const isAlignRightKey = (event: KeyWithModifiers, isMac: boolean): boolean =>
   (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey) &&

@@ -46,6 +46,7 @@ import {
   type RuntimeStatus,
   type TypeView,
 } from '@openartifactsai/protocol';
+import { listenLibraryStream, type LibraryStreamOptions } from '../../lib/api.ts';
 import { syncFolderAddress, type FolderAddress, type FolderStore } from '../folder-address.ts';
 import { forHost } from '../model.ts';
 
@@ -67,7 +68,7 @@ export async function libraryCall<T>(fetcher: typeof fetch, name: string, init?:
   const out = (await response.json().catch(() => ({}))) as T & { message?: unknown; code?: unknown };
   if (!response.ok) {
     const preview = (out as { preview?: unknown }).preview;
-    throw new RouteError(typeof out.message === 'string' && out.message ? out.message : `HTTP ${response.status}`, typeof out.code === 'string' ? out.code : undefined, preview !== undefined ? { preview } : undefined);
+    throw new RouteError(typeof out.message === 'string' && out.message ? out.message : `HTTP ${response.status}`, typeof out.code === 'string' ? out.code : undefined, { preview, status: response.status });
   }
   return out;
 }
@@ -75,10 +76,12 @@ export async function libraryCall<T>(fetcher: typeof fetch, name: string, init?:
 /**
  * The page's routes, over the daemon's Library API (same-origin writes need no token). `app`: the app that frames the
  * page now; the list is the artifacts its hello asks for, and its harness's sessions are the ones the page can open.
+ * `stream`: where its events come from (the stream the daemon's pages share, by default; tests pass fakes).
  */
 export function daemonApi(
   fetcher: typeof fetch = (...args) => fetch(...args),
   app: () => Pick<LibraryHostApp, 'harness' | 'library'> | null = () => null,
+  stream: Pick<LibraryStreamOptions, 'shared' | 'EventSource'> = {},
 ): PageApi {
   const get = <T>(name: string, query?: Record<string, string>) => libraryCall<T>(fetcher, name, query ? { query } : undefined);
   const post = <T>(name: string, body: unknown) => libraryCall<T>(fetcher, name, { body });
@@ -115,7 +118,7 @@ export function daemonApi(
       const out = (await response.json().catch(() => ({}))) as { thumbnail?: string };
       return response.ok ? (thumbnailStamp(out.thumbnail) ?? version) : null;
     },
-    thumbnailUrl: (id, version) => routeUrl(LIBRARY_ROUTES.thumbnail, { id, v: version }),
+    thumbnailUrl: (id, version, scheme) => routeUrl(LIBRARY_ROUTES.thumbnail, { id, v: version, ...(scheme ? { scheme } : {}) }),
     // The library's folders (`folders*`): a refusal throws a RouteError with the daemon's code.
     folders: {
       list: async () => folderList(await get<{ folders?: FolderView[]; limits?: never }>(LIBRARY_ROUTES.folders)),
@@ -144,20 +147,21 @@ export function daemonApi(
       },
     },
     events(onEvent, onError) {
-      if (typeof EventSource === 'undefined') return null;
-      const source = new EventSource(routeUrl(LIBRARY_ROUTES.events));
-      // Each event's data goes with it (a folder's share progress is read from it); one that is not JSON goes as nothing.
-      source.onmessage = (message: MessageEvent) => {
-        let event: unknown;
-        try {
-          event = typeof message.data === 'string' && message.data ? JSON.parse(message.data) : undefined;
-        } catch {
-          event = undefined;
-        }
-        onEvent(event);
-      };
-      source.onerror = () => onError();
-      return () => source.close();
+      // The stream the Shell pages of this daemon share (one connection for all its pages, of the browser's six).
+      // Each event's data goes with it (a folder's share progress is read from it); one that is not JSON, and the
+      // stream opening again after a break, go as nothing: the page reads its list again.
+      return listenLibraryStream(
+        (data) => {
+          let event: unknown;
+          try {
+            event = data ? JSON.parse(data) : undefined;
+          } catch {
+            event = undefined;
+          }
+          onEvent(event);
+        },
+        { ...stream, onError },
+      );
     },
   };
 }
@@ -231,6 +235,8 @@ export interface LibraryHostEnv {
   toApp(message: HomeToHost, origin: string): void;
   /** Goes to an address in the page's own place (unframed, or the app does not show artifacts). */
   navigate(url: string): void;
+  /** The library's tab is about to navigate to this artifact. */
+  opening?(id: string, from?: string): void;
   /** Says a failure where the person sees it. */
   failed(message: string): void;
   copy(text: string): Promise<void>;
@@ -245,14 +251,18 @@ export interface LibraryHostEnv {
 }
 
 /** Shows an artifact: in the app that frames the page when it shows artifacts, else its Shell in the page's place. */
-function showArtifact(env: LibraryHostEnv, artifact: { id: string; title: string; type: string }): void {
+function showArtifact(env: LibraryHostEnv, artifact: { id: string; title: string; type: string }, from?: string, share = false): void {
   const app = env.app();
   if (app?.caps.artifacts) {
     env.toApp(
       { openArtifacts: 'open_artifact', url: `open-artifacts://artifact/${artifact.id}`, id: artifact.id, title: artifact.title, type: artifact.type },
       app.origin,
     );
-  } else env.navigate(shellPath(artifact.id));
+  } else {
+    if (!app) env.opening?.(artifact.id, from);
+    // Keep the browser's own origin (which may be a forwarded port), and only the panel the card asked for.
+    env.navigate(shellPath(artifact.id) + (share ? '?panel=share' : ''));
+  }
 }
 
 /**
@@ -271,21 +281,22 @@ export function libraryHost(env: LibraryHostEnv): PageHost {
         body: { type: type.id, title: env.untitled(type.title), ...(blank ? { blank: true } : {}), ...(into ? { folderId: into } : {}) },
       }).then(
         (made) => {
-          if (typeof made.id === 'string') showArtifact(env, { id: made.id, title: made.title || type.title, type: made.typeTitle || type.title });
+          if (typeof made.id === 'string') showArtifact(env, { id: made.id, title: made.title || type.title, type: made.typeTitle || type.title }, into ?? undefined);
         },
         (error: unknown) => env.failed(error instanceof Error ? error.message : String(error)),
       );
     },
     away: () => false,
     pendingWindow: () => null,
-    async show(answer) {
+    async show(answer, _pending, from) {
       const app = env.app();
       // One of the app's own sessions made it: the app shows that session first (the artifact then opens beside it).
       if (answer.sessionId && app?.caps.sessions) env.toApp({ openArtifacts: 'open_session', session: answer.sessionId, harness: app.harness }, app.origin);
       const id = /\/a\/([^/?#]+)/.exec(answer.url)?.[1];
       if (id) {
         const artifact = decodeURIComponent(id);
-        showArtifact(env, { id: artifact, title: answer.title, type: env.typeOf(artifact) });
+        const share = new URL(answer.url, 'http://localhost').searchParams.get('panel') === 'share';
+        showArtifact(env, { id: artifact, title: answer.title, type: env.typeOf(artifact) }, from, share);
       } else env.navigate(answer.url);
       return { sessionGone: false };
     },

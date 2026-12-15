@@ -6,7 +6,7 @@
 
 import { TEST_HOME, tempDir } from './helpers.ts';
 import assert from 'node:assert/strict';
-import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { beforeEach, test } from 'node:test';
 import { daemonStartPlan, missingRuntimes, rankRuntimes, readRuntimesFile, runtimeCandidates, runtimeEnv, satisfies, compareVersions } from '@openartifactsai/harness-kit';
@@ -82,6 +82,22 @@ test('uninstalling a host does not downgrade: the daemon keeps a copy of the new
   assert.equal(readRuntimesFile(TEST_HOME).runtimes.some((r) => r.harness === 'liar'), false);
   // The idle daemon (1.0.0) switches to the newest.
   assert.equal(manager.pendingSwitch()?.version, '5.0.0');
+  manager.close();
+});
+
+// 2026-12-10: a host's runtime folder under node_modules (a DSH plugin) was never copied: the copy left out every path
+// with node_modules in it, the folder's own path included, so nothing was copied and the rename failed (issue #145).
+test('a host whose runtime folder is under node_modules is kept too, without the node_modules inside it', async () => {
+  const host = makeRuntime(join(tempDir('open-artifacts-profile-'), 'node_modules', 'host-plugin'), '6.0.0');
+  mkdirSync(join(host, 'node_modules', 'dep'), { recursive: true });
+  writeFileSync(join(host, 'node_modules', 'dep', 'index.js'), '');
+  const lines: string[] = [];
+  const manager = new RuntimeManager({ version: '1.0.0', log: (line) => lines.push(line), broadcast: () => undefined, idle: () => true, connected: () => ['app'], switchTo: () => undefined });
+  manager.hello('app', { protocols: P1, runtime: { dir: host, version: '6.0.0', update: 'bundled' } });
+  await manager.settled();
+  assert.equal(existsSync(join(SHARED, '6.0.0', 'scripts', 'open-artifacts.mjs')), true, lines.join('\n'));
+  assert.equal(existsSync(join(SHARED, '6.0.0', 'vendor', 'open-artifacts.mjs')), true);
+  assert.equal(existsSync(join(SHARED, '6.0.0', 'node_modules')), false);
   manager.close();
 });
 

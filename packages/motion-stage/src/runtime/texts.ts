@@ -4,10 +4,12 @@ import { captionBox } from './caption-box.ts';
 import { srect } from './kit/geometry.ts';
 import { say } from './port.ts';
 import { inOwnColors } from './snapshot/serialize.ts';
+import { copiedText, type CopiedLinesMemo } from './retouch/copies.ts';
 import { lineFor } from './retouch/retouch.ts';
 import type { LineMemo } from './retouch/seat.ts';
 import { fitIfResized, laidOut, stageParts } from './stage.ts';
 import { stretchOf } from './stretch.ts';
+import { untype } from './typing/index.ts';
 
 /*
  * While the page watches, it is sent the stage's text nodes in document order: at 'watch', after each paused frame,
@@ -44,6 +46,7 @@ export function setWatch(on: boolean, places: boolean): void {
 export function tellTexts(): void {
   const stage = stageParts()?.stage;
   if (!watch.on || !stage) return;
+  untype();
   // Seen is a hit test, so the stage must fit the frame, which has its new size before it hears 'resize'.
   fitIfResized();
   if (!laidOut()) {
@@ -171,6 +174,7 @@ export function textNodes(stage: HTMLElement, places: boolean): StageText[] {
     return at;
   };
   const memo = new Map<Element, boolean>();
+  const copies: CopiedLinesMemo = new Map();
   const walker = document.createTreeWalker(stage, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
   for (let node = walker.nextNode(); node && out.length < MOST_NODES && chars < MOST_CHARS; node = walker.nextNode()) {
@@ -184,6 +188,13 @@ export function textNodes(stage: HTMLElement, places: boolean): StageText[] {
     const item: StageText = { text: node.data.slice(0, LONGEST_NODE) };
     chars += item.text.length;
     out.push(item);
+    if (holder.closest('[data-film-copy]') !== null) {
+      const copy = copiedText(node, copies);
+      if (copy !== null) {
+        item.copy = copy;
+        chars += copy.text?.length ?? 0;
+      }
+    }
     range.selectNodeContents(node);
     const bounds = range.getBoundingClientRect();
     if (!(bounds.width > 0 && bounds.height > 0)) continue;

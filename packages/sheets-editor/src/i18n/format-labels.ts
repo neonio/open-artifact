@@ -3,8 +3,10 @@ import type { CellType, CurrencyCode } from '../format/number-format-choices.ts'
 import { translateMessage, localeForSheetFormatting, usesBaseMessageLocale } from './messages.ts';
 import { sheetMessages } from './sheet-messages.ts';
 import { CUSTOM_FORMAT_PLACEHOLDERS, isCurrencyCodeOffered } from '../format/number-format-choices.ts';
+import { capitalizeFirst } from '../history/version-history.ts';
 import { colorsEqual, WHITE_COLOR, BLACK_COLOR, LIGHT_GRAY_COLOR } from '../model/colors.ts';
 import { menuMatchCountChooseRowWords } from '../messages/command-search.ts';
+import { isCellPaletteRefreshed } from '../format/cell-colors.ts';
 /** The groups of the number format menu. */
 export type NumberFormatGroup = 'numbers' | 'percents' | 'currencies' | 'datesAndTimes';
 /** A format that can be chosen for cells from the number format menu, or `mixed` when the cells' formats differ. */
@@ -100,14 +102,42 @@ export function cellTypeLabel(cellType: CellType): string {
   }
 }
 export function currencyName(currency: CurrencyCode): string {
-  currencyNamesKnown ??= new Intl.DisplayNames(localeForSheetFormatting('DisplayNames'), {
-    type: 'currency',
-  });
-  let name = currencyNamesKnown.of(currency) ?? currency;
+  let locale = localeForSheetFormatting('DisplayNames'),
+    names =
+      currencyNamesKnown.get(locale) ??
+      new Intl.DisplayNames(locale, {
+        type: 'currency',
+      });
+  currencyNamesKnown.set(locale, names);
+  let name = names.of(currency) ?? currency;
   return usesBaseMessageLocale() ? name.replace(/ \S+$/u, (lastWord) => lastWord.toLowerCase()) : name;
 }
+
+/** The label of a color tool and its color; with the polish on, the fill color is so called and no text color is the default. */
+export function colorToolLabel(property: ColorProperty, color: Color | null, isPolishOn = !1): string {
+  if (isPolishOn && property === 'fillColor')
+    return translateMessage(
+      {
+        defaultMessage: 'Fill color, {color}',
+        id: 'sIMcel/PXO',
+      },
+      {
+        color: cellColorName(property, color),
+      },
+    );
+  return translateMessage(
+    {
+      defaultMessage: '{property, select, fillColor {Cell color, {color}} other {Text color, {color}}}',
+      id: '6jdqajSVqt',
+    },
+    {
+      property,
+      color: cellColorName(property, color, isPolishOn),
+    },
+  );
+}
 export function numberFormatChoiceLabel(choice: CellFormatChoiceName): string {
-  if (isCurrencyCodeOffered(choice)) return currencyName(choice);
+  if (isCurrencyCodeOffered(choice)) return capitalizeFirst(currencyName(choice));
   switch (choice) {
     case 'general':
       return translateMessage({
@@ -312,7 +342,12 @@ export function textWrappingLabel(wrapping: TextWrapping): string {
       });
   }
 }
-export function cellColorName(property: ColorProperty, color: Color | null): string {
+export function cellColorName(property: ColorProperty, color: Color | null, isPolishOn = false): string {
+  if (isPolishOn && property === 'textColor' && color?.kind === 'none')
+    return translateMessage({
+      defaultMessage: 'Default',
+      id: 'jZVfTzPpck',
+    });
   if (color === null)
     return translateMessage({
       defaultMessage: 'Mixed',
@@ -342,20 +377,8 @@ export function cellColorName(property: ColorProperty, color: Color | null): str
     case 'rgb':
       return colorsEqual(color, LIGHT_GRAY_COLOR) ? standardColorName('gray', 40) : color.hex.toUpperCase();
     case 'standard':
-      return standardColorName(color.hue, color.shade);
+      return isPinkHue(color.hue) ? pinkShadeLabel(color.shade) : standardColorName(color.hue, color.shade);
   }
-}
-export function colorButtonLabel(property: ColorProperty, color: Color | null): string {
-  return translateMessage(
-    {
-      defaultMessage: '{property, select, fillColor {Cell color, {color}} other {Text color, {color}}}',
-      id: '6jdqajSVqt',
-    },
-    {
-      property,
-      color: cellColorName(property, color),
-    },
-  );
 }
 export function borderEdgesLabel(edges: Edges | 'clear'): string {
   switch (edges) {
@@ -462,13 +485,15 @@ export const commandSearchStopWords = (): string =>
     defaultMessage: 'a an the and as format formats formatted formatting please',
     id: 'zs1LWZOMWE',
   });
-export const checkboxAndDropdownSearchWords = (): string =>
+/** Other words the checkbox and dropdown formats are found by. */
+export const customFormatOfferLabel = (): string =>
   translateMessage({
     defaultMessage:
       'todo, to do, todos, task, tasks, task list, checklist, check list, done, complete, completed, checked, yes no, true false, boolean, list, options, choices, multiple choice, data validation, validation, status, category, categories, tags, labels',
-    id: 'uCuuCQSEwp',
+    id: '/u71wIqI1a',
   });
-export const customFormatOfferLabel = (typed: string): string =>
+/** The row that offers what was typed as a custom format. */
+export const customFormatTypedLabel = (typed: string): string =>
   translateMessage(
     {
       defaultMessage: 'Custom format: {typed}',
@@ -499,7 +524,8 @@ export const chosenCellTypeHeardAs = (cellType: string): string =>
       type: cellType,
     },
   );
-export let currencyNamesKnown: Intl.DisplayNames | null = null;
+/** The names of currencies by the locale they are named in. */
+export const currencyNamesKnown = new Map<string, Intl.DisplayNames>();
 export const formatPreviewText = (example: string): string =>
   translateMessage(
     {
@@ -525,6 +551,26 @@ export const textWrappingButtonLabel = (wrapping: TextWrapping | null): string =
           choice: textWrappingLabel(wrapping),
         },
       );
+
+/** With the refreshed palette, magenta is named pink. */
+export const isPinkHue = (hue: Hue): boolean => hue === 'magenta' && isCellPaletteRefreshed();
+
+export const pinkLabel = (): string =>
+  translateMessage({
+    defaultMessage: 'Pink',
+    id: 'CM+UMjZGfO',
+  });
+
+export const pinkShadeLabel = (shade: number): string =>
+  translateMessage(
+    {
+      defaultMessage: 'Pink {shade}',
+      id: '7PoXw/w7Ge',
+    },
+    {
+      shade: String(shade),
+    },
+  );
 export const standardColorName = (hue: Hue, shade: number): string =>
   translateMessage(
     {
@@ -537,11 +583,51 @@ export const standardColorName = (hue: Hue, shade: number): string =>
       shade: String(shade),
     },
   );
+
+export const fillOrCellColorLabel = (isPolishOn: boolean): string =>
+  isPolishOn ? sheetMessages.fillColor() : sheetMessages.cellColor();
 export const sampleNumberText = (): string =>
   translateMessage({
     defaultMessage: '1,200',
     id: 'ZmomhS4XmP',
   });
+
+export const toolMixedLabel = (tool: string): string =>
+  translateMessage(
+    {
+      defaultMessage: '{tool}: mixed',
+      id: 'MbvjSCEIIS',
+    },
+    {
+      tool,
+    },
+  );
+
+/** What sets the color the cells show over their own: a color rule, a dropdown, or the header's ground. */
+export type ColorSetBy = 'rule' | 'dropdown' | 'header';
+export const toolSetByLabel = (tool: string, by: ColorSetBy): string =>
+  translateMessage(
+    {
+      defaultMessage:
+        '{by, select, rule {{tool}: set by a color rule} dropdown {{tool}: set by the dropdown} other {{tool}: default}}',
+      id: '9N8qFv1WKi',
+    },
+    {
+      tool,
+      by,
+    },
+  );
+
+export const setByLabel = (by: Exclude<ColorSetBy, 'header'>): string =>
+  by === 'rule'
+    ? translateMessage({
+        defaultMessage: 'Set by a color rule',
+        id: 'g+c2Y0mX3F',
+      })
+    : translateMessage({
+        defaultMessage: 'Set by the dropdown',
+        id: '3mHeUNEBvp',
+      });
 export const borderMenuMessages = {
   style: () =>
     translateMessage({
@@ -590,14 +676,14 @@ export const borderThicknessButtonLabel = (style: BorderStyle): string =>
       style: borderStyleLabel(style),
     },
   );
-export const borderColorButtonLabel = (color: Color | null): string =>
+export const borderColorButtonLabel = (color: Color | null, isPolishOn = false): string =>
   translateMessage(
     {
       defaultMessage: 'Border color, {color}',
       id: 'q7kvj6Npe2',
     },
     {
-      color: cellColorName('textColor', color),
+      color: cellColorName('textColor', color, isPolishOn),
     },
   );
 export const dropdownPaneMessages = {
@@ -660,6 +746,11 @@ export const dropdownPaneMessages = {
     translateMessage({
       defaultMessage: 'Header row',
       id: 'fp4+096hL1',
+    }),
+  multipleOptions: () =>
+    translateMessage({
+      defaultMessage: 'Multiple options',
+      id: 'l7afVDuuV8',
     }),
   optionName: () =>
     translateMessage({

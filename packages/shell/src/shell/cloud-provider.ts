@@ -64,6 +64,9 @@ export function saveInBrowser(file: { name: string; data: Blob }, env: DownloadE
 export interface CloudPolicy {
   /** Whether the person may download or export now (their role, and for a viewer the owner's setting). */
   mayExport(): boolean | Promise<boolean>;
+  /** For live controls. Only mayExport can authorize a save. */
+  exportAllowed?(): boolean;
+  onExportAllowed?(listener: (allowed: boolean) => void): () => void;
   /** Saves a file in the browser; default {@link saveInBrowser}. */
   save?: (file: { name: string; data: Blob }) => { savedTo?: string };
   /** The editor's `sample` with the viewer's key, when this site answers it so (null or absent: the type server's). */
@@ -74,20 +77,32 @@ export interface CloudPolicy {
 export const EXPORT_REFUSED = 'The owner has not let viewers download or export this artifact.';
 
 /** A `downloads` that saves each file as this browser's own download, when `policy` lets the person export. */
-function browserDownloads(policy: Pick<CloudPolicy, 'mayExport' | 'save'>): DownloadsCapability {
+function browserDownloads(policy: Pick<CloudPolicy, 'mayExport' | 'save' | 'exportAllowed' | 'onExportAllowed'>): DownloadsCapability {
   const save = policy.save ?? ((file) => saveInBrowser(file));
-  return {
+  const check = async (): Promise<void> => {
+    let allowed: boolean;
+    try {
+      allowed = await policy.mayExport();
+    } catch (error) {
+      // A failed permission lookup must never offer a manual download as a fallback.
+      throw new ArtifactError('not_granted', error instanceof Error ? error.message : EXPORT_REFUSED);
+    }
+    if (!allowed) throw new ArtifactError('not_writer', EXPORT_REFUSED);
+  };
+  const downloads: DownloadsCapability = {
     save: async (file) => {
-      if (!(await policy.mayExport())) throw new ArtifactError('not_writer', EXPORT_REFUSED);
+      await check();
       return save(file);
     },
     // The page reads it from the grant: every role then saves through here, so the export rule above is the only one.
     browser: true,
     // A print is no download: the page asks first, so its own button follows the same switch.
-    check: async () => {
-      if (!(await policy.mayExport())) throw new ArtifactError('not_writer', EXPORT_REFUSED);
-    },
+    check,
   };
+  const { exportAllowed, onExportAllowed } = policy;
+  return exportAllowed && onExportAllowed
+    ? { ...downloads, get allowed() { return exportAllowed(); }, onPermission: onExportAllowed }
+    : downloads;
 }
 
 /**

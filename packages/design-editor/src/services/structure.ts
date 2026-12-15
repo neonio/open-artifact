@@ -7,6 +7,7 @@
  * layout back (`lib/layout-write-back.ts`), as one undo step.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { attributeValue, elementChildren, elementPath, resolveElement, styleMap, type HtmlElement, type MeasuredBox, type StylePatch, type TemplateModel } from '@openartifactsai/dc';
 import { toast } from '@openartifactsai/ui';
 import {
@@ -216,7 +217,7 @@ function finishGroup(board: string, run: () => ReturnType<typeof tryEdit>): void
   const model = source ? templateOf(source) : null;
   const group = model?.elements.find((element) => attributeValue(element, 'data-dc-group') !== undefined && outcome.created.some((address) => address.tid === model.tidOf.get(element)));
   if (model && group) useView.getState().select({ kind: 'elements', board, items: [{ ...addressOf(model, group), instance: 0 }] });
-  announce('Grouped');
+  announce(uiText('Grouped'));
 }
 
 /* -------------------------------------------------------------------------- */
@@ -233,6 +234,17 @@ function ungroupRefusal(element: HtmlElement): string | null {
   if (group) return null;
   const ownWords = element.children.some((node) => node.type === 'text' && node.value.trim() !== '');
   if (!elementChildren(element).length || ownWords || element.tag === 'a') return UNGROUP_REFUSALS.nothing;
+  return null;
+}
+
+/** Why Ungroup does not apply to the selected elements (the menu leaves it out then), or null. */
+export function ungroupMenuRefusal(): string | null {
+  const selected = selectedElements();
+  if (!selected) return UNGROUP_REFUSALS.nothing;
+  for (const element of selected.elements) {
+    const refusal = ungroupRefusal(element);
+    if (refusal) return refusal;
+  }
   return null;
 }
 
@@ -336,7 +348,7 @@ export function ungroupSelection(): void {
     .filter((element): element is HtmlElement => Boolean(element))
     .map((element) => ({ ...addressOf(after, element), instance: 0 }));
   if (items.length) useView.getState().select({ kind: 'elements', board, items });
-  announce('Ungrouped');
+  announce(uiText('Ungrouped'));
 }
 
 /** What decides whether a flow element placed in `parent` leaves the flow to stay put. */

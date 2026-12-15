@@ -20,6 +20,8 @@ export interface AskMark {
   /** Board units. */
   box: Box;
   color: string;
+  /** Corner radius, board units, when the mark is around one item with its own corners (a table). */
+  radius?: number;
 }
 
 /** A framed claim, as {@link visibleAskMarks} reads it. */

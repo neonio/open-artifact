@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { followView } from '@openartifactsai/editor-kit';
 import type { ArrowElement, BoardElement, NoteElement } from '@openartifactsai/whiteboard-core';
-import { FOLLOW_AGENT_ANNOUNCEMENTS, FOLLOW_AGENT_LABELS, followBoxes, followScreen, fromFollowCamera, isArrowKey, toFollowCamera } from '../src/lib/follow-agent.ts';
+import { agentViewDescription, FOLLOW_AGENT_ANNOUNCEMENTS, FOLLOW_AGENT_LABELS, followBoxes, followScreen, fromFollowCamera, isArrowKey, toFollowCamera } from '../src/lib/follow-agent.ts';
 
 const note = (id: string, x: number, extra: Partial<NoteElement> = {}): NoteElement => ({ type: 'note', id, x, y: 0, w: 100, h: 100, color: 'yellow', text: '', tilt: 0, ...extra });
 /** An id in the form a page mints: eight base-36 digits of time, a dash, five more. */
@@ -49,5 +49,17 @@ describe('the words', () => {
     assert.equal(FOLLOW_AGENT_LABELS.count(3), '3 new');
     assert.equal(FOLLOW_AGENT_ANNOUNCEMENTS.outOfView(1, 's'), '1 new item below, out of view.');
     assert.equal(FOLLOW_AGENT_ANNOUNCEMENTS.outOfView(2, 'w', FOLLOW_AGENT_ANNOUNCEMENTS.beganHere), 'Following the agent. Press Escape to stop. 2 new items to the left, out of view.');
+  });
+});
+
+describe('the area the agent is showing', () => {
+  it('names the largest visible section, its neighbors, the whole page and empty space', () => {
+    const section: BoardElement = { type: 'container', id: 'Team', x: 0, y: 0, w: 260, h: 160, text: 'Team', color: 'white' };
+    const items = [section, note('a', 52), note('b', 460), note('c', 760)];
+    const here = (x: number, w: number) => agentViewDescription(items, { x, y: -60, w, h: 300 }, item => item.id);
+    assert.equal(here(-10, 400), 'The agent is showing Team');
+    assert.equal(here(-10, 600), 'The agent is showing Team, and 1 more item');
+    assert.equal(here(-10, 960), 'The agent is showing the whole board');
+    assert.equal(here(1000, 240), 'The agent is showing an empty part of the board');
   });
 });

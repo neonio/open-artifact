@@ -6,17 +6,19 @@
  * - an emoji (named or bare): Noto's still art (`lib/noto-emoji.ts`); the
  *   animation where Noto animates it only on hover in the picker
  *   (`animate`) and once when the shared timer ends (`play`); the system
- *   emoji font when the art does not load.
+ *   emoji font when the art does not load;
+ * - a sticker with a picture of its own: `ui/DrawnSticker.tsx`.
  *
  * Each sits on a white die-cut rim (`.wb-sticker-art`) so it reads as a
  * sticker on any background. Sizes follow the font size (`1em` = the art).
  */
 
 import { useState } from 'react';
-import { FACE_STICKER_ART, iconStickerOf, isEmojiStickerArt, STICKER_EMOJI } from '@openartifactsai/whiteboard-core';
+import { FACE_STICKER_ART, iconStickerOf, isEmojiStickerArt, STICKER_EMOJI, type StickerDrawing } from '@openartifactsai/whiteboard-core';
 import { notoEmojiArt } from '../lib/noto-emoji.ts';
 import { avatarColor, avatarInk, hashString, initialsOf } from '../lib/avatar.ts';
 import { stickerIconComponent } from '../lib/sticker-icons.ts';
+import { DrawnSticker } from './DrawnSticker.tsx';
 
 /** Marker colors icon stickers are drawn in (picked per icon). */
 const MARKER_COLORS = ['#e5484d', '#f76b15', '#e2a336', '#30a46c', '#0090ff', '#8e4ec6'] as const;
@@ -31,7 +33,9 @@ export interface StickerGlyphProps {
   /** A catalog key or the face art; absent for a bare emoji. */
   art?: string;
   /** The emoji glyph (bare emoji stickers, and the fallback of catalog keys). */
-  glyph?: string;
+  glyph?: string | undefined;
+  /** A picture of its own, drawn in place of the art. */
+  drawing?: StickerDrawing | undefined;
   /** For the face sticker: whose face. */
   who?: { id: string; name: string };
   /** Size in CSS pixels (sets the font size). */
@@ -44,7 +48,8 @@ export interface StickerGlyphProps {
 }
 
 /** Draws one sticker's art. */
-export function StickerGlyph({ art, glyph, who, size, className, animate = 'never', play }: StickerGlyphProps) {
+export function StickerGlyph({ art, glyph, drawing, who, size, className, animate = 'never', play }: StickerGlyphProps) {
+  if (drawing !== undefined) return <DrawnSticker drawing={drawing} size={size} hoverMove={animate === 'hover'} {...(className !== undefined ? { className } : {})} />;
   const style = { fontSize: size, width: size, height: size };
   if (art === FACE_STICKER_ART) {
     const name = who?.name ?? '?';

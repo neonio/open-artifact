@@ -4,6 +4,8 @@ import type { LastDone, OneRangeAct, PageState } from '../state/initial-state.ts
 import type { PageEvent } from '../state/event-reducer.ts';
 import type { PageTransition, QueueEditEffect } from '../state/transitions.ts';
 import type { GridHit } from '../grid/geometry.ts';
+import type { LineSpan } from '../model/line-ids.ts';
+import type { MenuPointedAt } from '../grid/outline-groups.ts';
 import type { CellArea, CellSelection, RangeWalked, SelectionKind } from './model.ts';
 import { isInSpan } from '../grid/geometry.ts';
 import { layoutOfView } from '../grid/layout.ts';
@@ -20,7 +22,7 @@ import {
 } from './model.ts';
 import { areaToA1AsStored, areasToA1AsStored } from '../formulas/from-words/where.ts';
 import { isQueueEditOfOneAct } from '../history/steps-together.ts';
-import { ownRowOrderOfSheet } from '../model/line-ids.ts';
+import { ownRowOrderOfSheet, mergedIndexSpans } from '../model/line-ids.ts';
 import { areaToA1 } from '../model/a1-references.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 /** A selection's ranges: the one being made, and the others selected with it. */
@@ -339,7 +341,8 @@ export function keepLastDoneAfterEdit(
       }
     : refreshed;
 }
-export function refreshLastDoneCounts(selection: PageState, reads: WorkbookReads, change: Edit): PageState {
+/** The last-done line after an edit of several ranges, counting every range; `isPastedInEveryRange` counts a paste into each. */
+export function refreshLastDoneCounts(selection: PageState, reads: WorkbookReads, change: Edit, isPastedInEveryRange: boolean = false): PageState {
   let { lastDone } = selection;
   if (hasOtherRanges(selection) && (lastDone?.what === 'rowsSized' || lastDone?.what === 'columnsSized')) {
     let axis: Exclude<SelectionKind, 'cells'> = lastDone.what === 'rowsSized' ? 'rows' : 'columns';
@@ -355,11 +358,13 @@ export function refreshLastDoneCounts(selection: PageState, reads: WorkbookReads
           },
         };
   }
-  let isFormatChange = change.kind === 'formatCells' || change.kind === 'setBorders' || change.kind === 'clearCells';
+  let isFormatChange =
+    change.kind === 'formatCells' || change.kind === 'setBorders' || change.kind === 'clearCells' || isPastedInEveryRange;
   if (!hasOtherRanges(selection) || !isFormatChange || lastDone === null) return selection;
   if (
     !(
       lastDone.what === 'formatted' ||
+      lastDone.what === 'pasted' ||
       lastDone.what === 'bordersDrawn' ||
       lastDone.what === 'bordersCleared' ||
       lastDone.what === 'checkboxesMade' ||
@@ -378,6 +383,39 @@ export function refreshLastDoneCounts(selection: PageState, reads: WorkbookReads
       rangeCount: areas.length,
     },
   };
+}
+
+/** The area that takes in every range selected, when they cover the same columns of their rows, with the rows between them. */
+export function unionOfRowAlignedRanges(selection: SeveralRanges, reads: WorkbookReads): { area: CellArea; rowsBetween: LineSpan[] } | null {
+  let [firstArea, ...otherAreas] = areasOfAllRanges(selection, reads);
+  if (firstArea === void 0) return null;
+  let union = otherAreas.reduce(unionOfAreas, firstArea),
+    areas = [firstArea, ...otherAreas];
+  if (coveredCellCount(areas) !== coveredLineCount(areas, 'rows') * union.columnCount) return null;
+  let rowSpans = mergedIndexSpans(
+      areas.map(({ topRowIndex, rowCount }) => ({
+        firstIndex: topRowIndex,
+        count: rowCount,
+      })),
+    ),
+    rowsBetween = rowSpans.slice(1).map(({ firstIndex }, index) => {
+      let endBefore = (rowSpans[index]?.firstIndex ?? 0) + (rowSpans[index]?.count ?? 0);
+      return {
+        firstIndex: endBefore,
+        count: firstIndex - endBefore,
+      };
+    });
+  return {
+    area: union,
+    rowsBetween,
+  };
+}
+
+/** The ranges left once ranges of cells are dropped from among whole lines of `axis`, unless the menu opened on cells apart from them. */
+export function rangesOfOtherKindsDropped(ranges: CellSelection[], reads: WorkbookReads, axis: SelectionKind, menu: MenuPointedAt): CellSelection[] {
+  let kinds = ranges.map((range) => selectionAreaAndKind(range, reads)?.kind),
+    isOnCells = menu?.isOnCellsApart ?? kinds.at(-1) === 'cells';
+  return kinds.includes(axis) && !isOnCells ? ranges.filter((_range, index) => kinds[index] !== 'cells') : ranges;
 }
 export const NO_OTHER_RANGES: CellSelection[] = [];
 export const hasOtherRanges = ({ otherRanges }: Pick<SeveralRanges, 'otherRanges'>): boolean => otherRanges.length > 0;
@@ -414,6 +452,14 @@ export const areaHasCell = (area: CellArea, rowIndex: number, columnIndex: numbe
   columnIndex < area.leftColumnIndex + area.columnCount;
 export const someAreaHasCell = (areas: readonly CellArea[], rowIndex: number, columnIndex: number): boolean =>
   areas.some((area) => areaHasCell(area, rowIndex, columnIndex));
+
+/** Whether a cell pressed lies outside every range of whole lines selected. */
+export let isCellOutsideLineRanges = (selection: SeveralRanges, hit: GridHit, reads: WorkbookReads): boolean =>
+  hit.kind === 'cell' &&
+  !allRangesOf(selection).some((range) => {
+    let placed = selectionAreaAndKind(range, reads);
+    return placed !== null && placed.kind !== 'cells' && areaHasCell(placed.area, hit.rowIndex, hit.columnIndex);
+  });
 export const withCurrentRangeAmongOthers = <S extends SeveralRanges>(selection: S) => ({
   ...selection,
   otherRanges: allRangesOf(selection),

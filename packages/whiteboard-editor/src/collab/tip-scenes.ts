@@ -14,6 +14,7 @@
  * function that stops it. Nothing here runs at import time.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { SHAPE_FILL_COLORS } from '@openartifactsai/whiteboard-core';
 import { TIP_SCENE_MS, type TipSceneKey } from './empty-tips.ts';
 
@@ -24,15 +25,15 @@ export const TIP_SCENE_HEIGHT = 76;
 /** The words the scenes type and label things with. */
 export const TIP_SCENE_WORDS = {
   keys: { cmd: '⌘', ctrl: 'Ctrl', k: 'K', slash: '/' },
-  cmdk: { ask: 'a launch plan', blocks: ['Plan', 'Build', 'Ship'] },
-  drag: { ask: 'an org chart', top: 'Team', kids: ['Design', 'Build', 'Sales'] },
-  slash: { ask: 'organize this' },
-  prototype: { title: 'Guests', counts: ['2', '3', '4'], button: 'Book' },
-  flowchart: { start: 'Idea', step: 'Draft', test: 'OK?', yes: 'yes', no: 'no', done: 'Ship', redo: 'Fix' },
-  brainstorm: ['Hike', 'Tacos', 'Quiz', 'Music', 'Yoga', 'Film'],
-  explain: { title: 'How tides work', moon: 'Moon', tide: 'High tide' },
-  timeline: { months: ['Jan', 'Feb', 'Mar', 'Apr'], bars: ['Research', 'Design', 'Build', 'Launch'] },
-  retro: { sections: ['Went well', 'To improve', 'Actions'], example: 'Demo', note: ['Long', 'calls'] },
+  cmdk: { ask: uiText('a launch plan'), blocks: [uiText('Plan'), uiText('Build'), uiText('Ship')] },
+  drag: { ask: uiText('an org chart'), top: uiText('Team'), kids: [uiText('Design'), uiText('Build'), uiText('Sales')] },
+  slash: { ask: uiText('organize this') },
+  prototype: { title: uiText('Guests'), counts: ['2', '3', '4'], button: uiText('Book') },
+  flowchart: { start: uiText('Idea'), step: uiText('Draft'), test: uiText('OK?'), yes: 'yes', no: 'no', done: uiText('Ship'), redo: uiText('Fix') },
+  brainstorm: [uiText('Hike'), uiText('Tacos'), uiText('Quiz'), uiText('Music'), uiText('Yoga'), uiText('Film')],
+  explain: { title: uiText('How tides work'), moon: uiText('Moon'), tide: uiText('High tide') },
+  timeline: { months: [uiText('Jan'), uiText('Feb'), uiText('Mar'), uiText('Apr')], bars: [uiText('Research'), uiText('Design'), uiText('Build'), uiText('Launch')] },
+  retro: { sections: [uiText('Went well'), uiText('To improve'), uiText('Actions')], example: uiText('Demo'), note: [uiText('Long'), 'calls'] },
 } as const;
 
 /** How a scene plays. */

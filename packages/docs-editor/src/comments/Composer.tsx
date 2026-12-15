@@ -5,7 +5,7 @@
  * `assignBox` takes that checkbox's place while it shows.
  */
 import { ChromeButton, Tip } from '@openartifactsai/editor-kit/react';
-import { COMMENT_TEXT_MAX, MOD } from '@openartifactsai/editor-kit';
+import { authorColors, COMMENT_TEXT_MAX, MOD } from '@openartifactsai/editor-kit';
 import { cn, isComposingKey } from '@openartifactsai/ui';
 import { ArrowUp, Bot } from 'lucide-react';
 import { type KeyboardEvent, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -28,7 +28,12 @@ export interface SendBoxSpec {
   locked?: boolean;
   /** A checked box shows the `@agent` tag in front of the text (a new comment). */
   tag?: boolean;
+  /** The viewer cannot send comments to the agent: unchecked and disabled, and says why. */
+  editorsOnly?: boolean;
 }
+
+/** The send box of a viewer who may comment but not send to the agent. */
+export const EDITORS_ONLY_SEND_BOX: SendBoxSpec = { checked: false, onChange: () => {}, editorsOnly: true };
 
 /** "Assign to {who}": the text @mentions one person, and does not go to the agent. */
 export interface AssignBoxSpec {
@@ -53,16 +58,20 @@ export interface ComposerProps {
   sendBox?: SendBoxSpec;
   /** "Assign to {who}", in place of "Send to agent" (which is unchecked while it shows). */
   assignBox?: AssignBoxSpec;
+  /** It may be sent without words (marks go with it). */
+  allowEmpty?: boolean;
+  /** Shown under the field, over the buttons: the marks that go with the comment. */
+  extra?: ReactNode;
 }
 
 const MAX_HEIGHT = 240;
 /** From here on the composer counts what is left. */
 const COUNT_FROM = COMMENT_TEXT_MAX - 500;
 
-export function Composer({ value, onChange, onSubmit, onCancel, label, placeholder, submitLabel, busy = false, autoFocus = false, compact = false, sendBox, assignBox }: ComposerProps): ReactNode {
+export function Composer({ value, onChange, onSubmit, onCancel, label, placeholder, submitLabel, busy = false, autoFocus = false, compact = false, sendBox, assignBox, allowEmpty = false, extra }: ComposerProps): ReactNode {
   const field = useRef<HTMLTextAreaElement>(null);
   const tagRef = useRef<HTMLSpanElement>(null);
-  const tagged = !!sendBox?.tag && sendBox.checked && !sendBox.locked;
+  const tagged = !!sendBox?.tag && sendBox.checked && !sendBox.locked && !sendBox.editorsOnly;
   const [tagWidth, setTagWidth] = useState(0);
   const candidates = useMentionCandidates();
   const [caret, setCaret] = useState(value.length);
@@ -125,8 +134,9 @@ export function Composer({ value, onChange, onSubmit, onCancel, label, placehold
   };
 
   const over = value.length > COMMENT_TEXT_MAX;
+  const empty = !value.trim() && !allowEmpty;
   const submit = () => {
-    if (busy || !value.trim() || over) return;
+    if (busy || empty || over) return;
     onSubmit(value);
   };
 
@@ -222,6 +232,7 @@ export function Composer({ value, onChange, onSubmit, onCancel, label, placehold
           ))}
         </ul>
       ) : null}
+      {extra}
       {showButtons ? (
         <div className="mt-1.5 flex items-center justify-end gap-1">
           {assignBox ? <AssignBox box={assignBox} disabled={busy} /> : sendBox ? <SendBox box={sendBox} disabled={busy} /> : null}
@@ -237,7 +248,7 @@ export function Composer({ value, onChange, onSubmit, onCancel, label, placehold
             <ChromeButton
               square
               aria-label={submitLabel}
-              disabled={busy || !value.trim() || over}
+              disabled={busy || empty || over}
               onMouseDown={event => event.preventDefault()}
               onClick={submit}
               className="h-6 w-6 rounded-full bg-chrome-accent text-white hover:bg-chrome-accent hover:brightness-110"
@@ -262,11 +273,17 @@ export function useAssignBox(who: string | null): { spec: AssignBoxSpec; reset()
   return { spec: { who, checked, onChange: next => setChoice({ who, checked: next }) }, reset: () => setChoice(null) };
 }
 
-/** A person's first letter, or the agent's mark. */
+/** A person's first letter on their colour (`authorColors`: the same as on their comments in every editor), or the agent's mark. */
 export function Initial({ name, agent = false, size = 'sm' }: { name: string; agent?: boolean; size?: 'sm' | 'md' }): ReactNode {
   const box = size === 'md' ? 'size-6 text-[12px]' : 'size-5 text-[11px]';
+  const colors = agent ? null : authorColors(name, false);
   return (
-    <span aria-hidden="true" className={cn('inline-flex shrink-0 items-center justify-center rounded-full font-medium', box, agent ? 'bg-chrome-pressed text-chrome-pressed-fg' : 'bg-chrome-hover text-chrome-fg')}>
+    <span
+      aria-hidden="true"
+      data-author-fill={colors?.fill}
+      className={cn('inline-flex shrink-0 items-center justify-center rounded-full font-medium', box, agent ? 'bg-chrome-pressed text-chrome-pressed-fg' : colors ? null : 'bg-chrome-hover text-chrome-fg')}
+      style={colors ? { background: colors.fill, color: colors.ink } : undefined}
+    >
       {agent ? <Bot className="size-3.5" /> : (name.trim()[0] ?? '?').toUpperCase()}
     </span>
   );
@@ -296,7 +313,7 @@ function AssignBox({ box, disabled }: { box: AssignBoxSpec; disabled: boolean })
 function SendBox({ box, disabled }: { box: SendBoxSpec; disabled: boolean }): ReactNode {
   const name = agentName();
   const control = (
-    <label className={cn('mr-auto flex h-6 min-w-0 items-center gap-1.5 text-[12px] text-chrome-muted select-none', box.locked || disabled ? 'cursor-default' : 'cursor-pointer hover:text-chrome-fg')}
+    <label className={cn('mr-auto flex h-6 min-w-0 items-center gap-1.5 text-[12px] text-chrome-muted select-none', box.locked || box.editorsOnly || disabled ? 'cursor-default' : 'cursor-pointer hover:text-chrome-fg')}
       // The text box keeps the focus (a reply box hides its buttons without it).
       onMouseDown={event => event.preventDefault()}
       data-send-to-agent=""
@@ -305,14 +322,14 @@ function SendBox({ box, disabled }: { box: SendBoxSpec; disabled: boolean }): Re
         type="checkbox"
         className="size-3.5 shrink-0 accent-[var(--color-chrome-accent)]"
         checked={box.checked}
-        disabled={disabled || box.locked}
+        disabled={disabled || box.locked || box.editorsOnly}
         onChange={event => box.onChange(event.target.checked)}
       />
       <span className="truncate">Send to {name}</span>
     </label>
   );
-  return box.locked ? (
-    <Tip label={`Your comment mentions @${name}. Remove the mention to uncheck.`} side="bottom">
+  return box.editorsOnly || box.locked ? (
+    <Tip label={box.editorsOnly ? `Only people with edit access can send a comment to ${name}.` : `Your comment mentions @${name}. Remove the mention to uncheck.`} side="bottom">
       {control}
     </Tip>
   ) : (

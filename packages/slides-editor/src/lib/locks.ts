@@ -4,13 +4,14 @@
  * The lock rules themselves live in slides-core (`locks.ts`).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { isLocked, lockToggle, nodeAt, selectionLocks, sweepUnlocked, type NodePath, type Slide } from '@openartifactsai/slides-core';
 import { shortcutLetter, type ShortcutKeyLike } from '@openartifactsai/ui/keys';
 import { layerMoveKey } from './shortcut-keys.ts';
 
-export const LOCKED_REFUSAL = 'Locked. Unlock to make changes';
-export const ALL_LOCKED_REFUSAL = 'Every element on this slide is locked';
-export const GENERATED_REFUSAL = "Content added by the slide's styles can't be locked";
+export const LOCKED_REFUSAL = uiText('Locked. Unlock to make changes');
+export const ALL_LOCKED_REFUSAL = uiText('Everything on this slide is locked');
+export const GENERATED_REFUSAL = uiText("Content added by the slide's styles can't be locked");
 
 /**
  * What a command does to the selection, as locks see it:
@@ -75,8 +76,8 @@ export function lockMenuRow(slide: Slide, paths: readonly NodePath[]): { label: 
 
 /** What is read out after locking or unlocking `count` elements. */
 export function lockAnnouncement(locked: boolean, count: number): string {
-  const what = count === 1 ? 'Element' : `${count} elements`;
-  return `${what} ${locked ? 'locked' : 'unlocked'}`;
+  if (count === 1) return locked ? uiText('Element locked') : uiText('Element unlocked');
+  return locked ? uiFormat`${count} elements locked` : uiFormat`${count} elements unlocked`;
 }
 
 /** The key event fields {@link isLockShortcut} reads. */

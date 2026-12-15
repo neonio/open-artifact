@@ -39,6 +39,9 @@ test('scrubber refusals, in order', () => {
 
 test('clock time and the height a replaced video gives', () => {
   assert.equal(clockTime(0), '0:00');
+  assert.equal(clockTime(3599.99), '59:59');
+  assert.equal(clockTime(3600), '1:00:00');
+  assert.equal(clockTime(3742.8), '1:02:22');
   assert.equal(clockTime(75.9), '1:15');
   assert.equal(clockTime(Number.NaN), '0:00');
   assert.equal(heightForVideo(320, { w: 400, h: 200 }, 90), 160);

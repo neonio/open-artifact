@@ -10,7 +10,8 @@ import {
   importQuestionExamples,
   isImportPlanComing,
   openImportQuestionIds,
-  importNotesToShow,
+  importNotesKept,
+  stoodByHandChanges,
   importLinesLeftOut,
 } from './import-review.ts';
 import {
@@ -26,11 +27,10 @@ import {
 import {
   importQuestionHeading,
   rowsAndColumnsLabel,
-  columnsToCheckLabel,
   columnNthLabel,
+  addBackColumnLabel,
   PICTURE_BOX_CLASS,
   importDialogLabels,
-  addBackColumnLabel,
   notInSheetLabel,
   addBackLineLabel,
 } from './import-picture.tsx';
@@ -42,27 +42,17 @@ import {
   importSettingsToCheck,
   questionsNotAboutColumns,
   importColumnsComingInCount,
-  importDestinationSort,
-  columnsLeftOutOfSheetChanges,
   betterReadingForTextColumn,
 } from './settings-to-check.ts';
-import { importColumnsLeftOut, NOTHING_DRAWN_ANYWAY, importRecordCount, importMergeKeyColumn } from './bring-in.ts';
+import { importColumnsLeftOut, NOTHING_DRAWN_ANYWAY, importRecordCount } from './bring-in.ts';
 import { joinImportWordsWithMiddleDots, importReviewMessages, cellsFitFormatWords, columnReadingKindLabel } from './csv-file.tsx';
-import { importPlacesLeft } from './import-flow.ts';
+import { isImportWithoutRoom } from '../chips/calendar-under-cell.tsx';
 import { ImportHeadingsRow, PICTURE_ORIGIN, ImportRowNumbers } from './picture-headings.tsx';
-import {
-  importSettingsLabels,
-  NewSheetNameField,
-  ImportDestinationRows,
-  sheetToImportInto,
-  importLineLabel,
-  summaryByAgentLabel,
-} from './destination.tsx';
+import { importSettingsLabels, NewSheetNameField, importLineLabel, summaryByAgentLabel } from './destination.tsx';
 import { LeftOutLinesMenu, ImportQuestionRow } from './settings-aside.tsx';
 import { ColumnKindMenu } from './preview-table.tsx';
-import { columnsNotImportedWords } from '../messages/import.ts';
 import type { ImportOfAFile, ImportPlan, PageState } from '../state/initial-state.ts';
-import type { ImportChangeByHand, ImportDestinationPick, ImportReading } from '../state/event-reducer.ts';
+import type { ImportChangeByHand, ImportReading } from '../state/event-reducer.ts';
 import type { GridOfPage } from '../view/page-view.ts';
 import type { ImportTextOnRow } from './csv-file.tsx';
 import type { ColumnsAskedAgain } from './settings-pane.tsx';
@@ -73,11 +63,6 @@ import { createTabKeyFocusTracker } from '../ui/sheet-tabs/tab-strip.tsx';
 export type ImportReviewTab = 'settings' | 'preview';
 /** How a row of the settings came to be pointed at. */
 export type HowRowIsPointedAt = 'pointer' | 'caret' | 'atOnce';
-/** What the review says of the outcome of the import: at its foot, and to a screen reader. */
-export interface ImportOutcomeWords {
-  atTheFoot: string;
-  heard: string;
-}
 /** An option of a question about the order of dates or the decimal sign, by the example it reads. */
 export interface OptionOfDateOrder {
   optionIndex: number;
@@ -91,7 +76,6 @@ export interface SettledAnnouncement {
 export interface SettledAnnouncerProps extends SettledAnnouncement {
   /** Something in the page whose focus moves are waited out. */
   inPageOf: React.RefObject<HTMLElement | null>;
-  isFocusYetToMove?: boolean;
 }
 /** What a row of the settings shows in the picture while it is pointed at. */
 interface PointableRow {
@@ -105,12 +89,6 @@ interface DateOrderSegmentedRowProps {
   inForce: number;
   isOff: boolean;
   onAnswered: (questionId: string, optionIndex: number) => void;
-}
-interface ColumnSheetLacksRowProps {
-  where: string;
-  what: string;
-  whyInShort: string;
-  why: string;
 }
 interface LeftOutAddBackRowProps {
   where: string;
@@ -129,22 +107,20 @@ interface ImportReviewInDialogProps {
   shimmer: React.ReactNode;
   columnsRevealed: number | null;
   lastRow: number;
-  isPlanDrawn: boolean;
   hasPictureLinesUnfolded: boolean;
   onRoomMeasured: (room: Pick<PageState, 'gridWidth' | 'gridHeight'>) => void;
   keepButton: React.ReactNode;
-  outcome: ImportOutcomeWords | null;
+  /** What stands in the way of the import, said in place of the size of the sheet. */
+  whyNot: string | null;
   agentAtWork: React.ReactNode;
   agentAtWorkInWords: string;
   wishToAgent: React.ReactNode | null;
-  underBothTabs: React.ReactNode | null;
   onDiscarded: () => void;
   wordOfAgent: string | null;
   onAskedAgain: (() => void) | null;
   onAnswered: (questionId: string, optionIndex: number) => void;
   onChangedByHand: (change: ImportChangeByHand) => void;
   onKindsWanted: (columnIndex: number) => void;
-  onDestinationPicked: (picked: ImportDestinationPick) => void;
   onColumnsPointedAt: (columns: number[]) => void;
   onNoRowPointedAt: () => void;
   onColumnWanted: (columnNumber: number) => void;
@@ -223,10 +199,6 @@ export function DateOrderSegmentedRow(props: DateOrderSegmentedRowProps) {
               if (value !== '') onAnswered(asked.questionId, Number(value));
             }} /></div></PaneRow></>;
 }
-export function ColumnSheetLacksRow(props: ColumnSheetLacksRowProps) {
-  let { where, what, whyInShort, why } = props;
-  return <PaneRow label={where}><span dir="auto" title={why} className="min-w-[40%] flex-1 truncate ps-md text-body text-secondary">{what}</span><span dir="auto" title={why} className="min-w-0 truncate text-footnote text-secondary">{whyInShort}</span></PaneRow>;
-}
 export function LeftOutAddBackRow({ where, what, addBack, isOff, onAddedBack }: LeftOutAddBackRowProps) {
   return <PaneRow label={where} trailing={<span className="flex translate-x-[7px]"><Button variant="ghost" iconOnly icon="Add" aria-label={addBack} title={addBack} className="text-secondary" disabled={isOff} {...{
           [ADDS_BACK_ATTRIBUTE]: where,
@@ -277,12 +249,12 @@ export function useMinHeightSince(heardCount: number | null) {
     },
   };
 }
-export function useSettledAnnouncement({ words, timesSaid, inPageOf, isFocusYetToMove = false }: SettledAnnouncerProps): SettledAnnouncement {
+export function useSettledAnnouncement({ words, timesSaid, inPageOf }: SettledAnnouncerProps): SettledAnnouncement {
   let [announcement, setAnnouncement] = React.useState(NOTHING_TO_ANNOUNCE);
   let hasWords = typeof words === 'string' && words !== '';
   if (!hasWords && announcement !== NOTHING_TO_ANNOUNCE) setAnnouncement(NOTHING_TO_ANNOUNCE);
   React.useEffect(() => {
-    if (!hasWords || isFocusYetToMove) return;
+    if (!hasWords) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let announce = () => {
       clearTimeout(timer);
@@ -301,7 +273,7 @@ export function useSettledAnnouncement({ words, timesSaid, inPageOf, isFocusYetT
       stopWaiting();
       clearTimeout(timer);
     };
-  }, [hasWords, words, timesSaid, inPageOf, isFocusYetToMove]);
+  }, [hasWords, words, timesSaid, inPageOf]);
   return hasWords ? announcement : NOTHING_TO_ANNOUNCE;
 }
 export function SettledAnnouncer(props: SettledAnnouncerProps) {
@@ -329,22 +301,19 @@ export function ImportReviewInDialog({
   shimmer,
   columnsRevealed,
   lastRow,
-  isPlanDrawn,
   hasPictureLinesUnfolded,
   onRoomMeasured,
   keepButton,
-  outcome,
+  whyNot: outcome,
   agentAtWork,
   agentAtWorkInWords,
   wishToAgent,
-  underBothTabs,
   onDiscarded,
   wordOfAgent,
   onAskedAgain,
   onAnswered,
   onChangedByHand,
   onKindsWanted,
-  onDestinationPicked,
   onColumnsPointedAt,
   onNoRowPointedAt,
   onColumnWanted,
@@ -498,7 +467,7 @@ export function ImportReviewInDialog({
   });
   let pointedKey = rowPointedAt === null ? null : `${rowPointedAt} ${pointedRow?.unfolded === NOTHING_DRAWN_ANYWAY}`;
   React.useEffect(() => tellRowPointed(pointedKey), [pointedKey]);
-  let isOff = isRead || open.agent.kind === 'isAsked';
+  let isOff = isImportPlanComing(open) || open.agent.kind === 'isAsked';
   let paneRef = React.useRef<HTMLDivElement>(null);
   let previewRef = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
@@ -514,7 +483,7 @@ export function ImportReviewInDialog({
     observer.observe(previewElement);
     return () => observer.disconnect();
   }, [onRoomMeasured]);
-  let notes = importNotesToShow(open);
+  let notes = importNotesKept(open);
   let { summary, isSummaryWhole } = importPlanSoFar(open);
   let hasSummary = (isRead || summary !== null || notes.length > 0) && wordOfAgent === null;
   let turnClasses = importSectionTurnClasses({
@@ -526,32 +495,19 @@ export function ImportReviewInDialog({
   let openCount =
     columnsToCheck.filter(({ columnIndex }) => isColumnQuestionOpen(columnIndex)).length +
     questionsWithoutColumn.filter(({ isOpen }) => isOpen).length;
-  let outcomeHeard = outcome?.heard ?? sheetNoteWords;
-  let heardNow = openCount === 0 ? outcomeHeard : joinImportWordsWithMiddleDots([outcomeHeard, columnsToCheckLabel(openCount)]);
+  let outcomeHeard = outcome ?? sheetNoteWords;
+  let heardNow = openCount === 0 ? outcomeHeard : joinImportWordsWithMiddleDots([outcomeHeard, columnNthLabel(openCount)]);
   /** What was heard when the agent's plan was last read in, to tell when it changes. */
   let [heardAtReading, setHeardAtReading] = React.useState<string | null>(null);
   if (isRead !== (heardAtReading === null)) setHeardAtReading(isRead ? null : heardNow);
   let [isHeardSaid, setHeardSaid] = React.useState(false);
   let hasHeardChanged = heardAtReading !== null && heardNow !== heardAtReading;
   if (isHeardSaid ? isRead : hasHeardChanged) setHeardSaid(!isHeardSaid);
-  let { destinationChosen } = open;
-  let [destinationPicks, setDestinationPicks] = React.useState({
-    destinationChosen,
-    timesPicked: 0,
-  });
-  if (destinationPicks.destinationChosen !== destinationChosen) {
-    setDestinationPicks({
-      destinationChosen,
-      timesPicked: destinationPicks.timesPicked + (destinationChosen === null ? 0 : 1),
-    });
-    if (destinationChosen !== null && !isRead) setHeardSaid(true);
-  }
-  let { timesPicked } = destinationPicks;
   let [lastChange, setLastChange] = React.useState<ColumnsAskedAgain | null>(null);
   if (isOff && lastChange !== null) setLastChange(null);
   let outcomeAnnouncement = useSettledAnnouncement({
     words: (isHeardSaid || hasHeardChanged) && heardNow,
-    timesSaid: timesPicked,
+    timesSaid: 0,
     inPageOf: paneRef,
   });
   let changeAnnouncement = useSettledAnnouncement({
@@ -571,7 +527,7 @@ export function ImportReviewInDialog({
   /** The place of the add back button to focus once it is drawn. */
   let focusAfterAddBackRef = React.useRef<string | null>(null);
   let changeColumn = (change: ImportChangeByHand) => {
-    if (change.kind === 'column' && change.isLeftOut === true) focusAfterAddBackRef.current = columnNthLabel(change.columnIndex + 1);
+    if (change.kind === 'column' && change.isLeftOut === true) focusAfterAddBackRef.current = addBackColumnLabel(change.columnIndex + 1);
     changeByHand(change);
   };
   React.useEffect(() => {
@@ -581,30 +537,8 @@ export function ImportReviewInDialog({
     focusAfterAddBackRef.current = null;
     addBackButton.focus();
   });
-  let hasPlacesLeft = importPlacesLeft(open).length > 0;
-  let isChangesToASheet = importDestinationSort(open) === 'changesToASheet';
-  let linesLeftOutShown = isChangesToASheet ? [] : linesLeftOut;
-  let columnsLeftOutShown = [
-    ...columnsLeftOut.map(
-      (columnIndex) => ({
-        columnIndex,
-        nameTheSheetLacks: null,
-      }),
-    ),
-    ...(isRead ? [] : columnsLeftOutOfSheetChanges(open))
-      .filter(({ columnIndexInTheFile }) => !columnsLeftOut.includes(columnIndexInTheFile))
-      .map(
-        ({ columnIndexInTheFile, name }) => ({
-          columnIndex: columnIndexInTheFile,
-          nameTheSheetLacks: name,
-        }),
-      ),
-  ].toSorted((left, right) => left.columnIndex - right.columnIndex);
-  let nameSheet = (sheetName: string) =>
-    changeByHand({
-      kind: 'sheetName',
-      name: sheetName,
-    });
+  let isWithoutRoom = isImportWithoutRoom(open);
+  let linesLeftOutShown = isWithoutRoom ? [] : linesLeftOut;
   let lineTextOf = (lineNumber: number) =>
     (open.table.lines[lineNumber - 1] ?? []).filter((field) => field.trim() !== '').join(', ');
   let wishArea =
@@ -615,24 +549,26 @@ export function ImportReviewInDialog({
         <Tabs.Root value={tab} onValueChange={(chosen: ImportReviewTab) => setTabChosen(chosen)} onFocus={() => setTabChosen((chosen) => chosen ?? tab)} className="shrink-0 pb-md"><Tabs.List flush aria-label={importReviewMessages.settingsOrPreview()} activateOnFocus={false} onKeyDownCapture={tabKeyFocus.keyPressed}><Tabs.Tab value="settings" id={`${tabsId}-settings`} aria-controls={`${tabsId}-panel-settings`} onFocus={chooseTabOnKeyFocus('settings')}>{importReviewMessages.settingsTab()}</Tabs.Tab><Tabs.Tab value="preview" id={`${tabsId}-preview`} aria-controls={`${tabsId}-panel-preview`} onFocus={chooseTabOnKeyFocus('preview')}>{importReviewMessages.previewTab()}</Tabs.Tab></Tabs.List></Tabs.Root>}<div role="presentation" className="sheet-import-in-dialog -mx-[var(--ui-pad-xl)]" data-is-in-tabs={isInTabs || undefined}><div ref={previewRef} {...tabPanelPropsOf('preview')} className={PICTURE_BOX_CLASS}>{proposal}{picture !== null &&
                 <ImportHeadingsRow open={open} picture={picture} place={PICTURE_ORIGIN} zoom={zoom} columnsRevealed={columnsRevealed} columnsUnfolded={columnsUnfolded} onKindsWanted={onKindsWanted} onChangedByHand={changeByHand} onColumnWanted={onColumnWanted} />}{picture !== null &&
                 !hasLinesUnfolded &&
-                <ImportRowNumbers open={open} picture={picture} lastRow={lastRow} place={PICTURE_ORIGIN} zoom={zoom} onChangedByHand={isOff ? null : (change: ImportChangeByHand) => (isPlanDrawn ? changeByHand(change) : undefined)} onRowWanted={onRowWanted} />}{shimmer}</div><div {...tabPanelPropsOf('settings')} className={IMPORT_PANE_CLASS} data-is-read={isRead || undefined} data-comes-in-turn={(hasBeenRead && !isRead && !isTurnSettled) || undefined}><SidePane ref={paneRef} title={importDialogLabels.importTitle()} takesNoTyping={false} width={SIDE_PANE_DEFAULT_WIDTH} onWidthChange={() => {
+                <ImportRowNumbers open={open} picture={picture} lastRow={lastRow} place={PICTURE_ORIGIN} zoom={zoom} onChangedByHand={isOff ? null : changeByHand} onRowWanted={onRowWanted} />}{shimmer}</div><div {...tabPanelPropsOf('settings')} className={IMPORT_PANE_CLASS} data-is-read={isRead || undefined} data-comes-in-turn={(hasBeenRead && !isRead && !isTurnSettled) || undefined}><SidePane ref={paneRef} title={importDialogLabels.importTitle()} width={SIDE_PANE_DEFAULT_WIDTH} onWidthChange={() => {
                 return;
               }} onClose={() => {
                 return;
               }} onKeyDown={() => {
                 return;
-              }} wasPointerPressedLast={() => false} {...(wishArea !== false &&
+              }} isRingAlwaysShown isInDialog {...(wishArea !== false &&
                 !isInTabs && {
                   foot: wishArea,
                 })}><div role="presentation" className="shrink-0" style={summaryBox}><div ref={summaryRef} role="presentation" className="flex flex-col">{hasSummary &&
                         <AgentsReadSection summary={summary} isSummaryWhole={isSummaryWhole} isPlanIn={!isRead} notes={notes} agentAtWorkInWords={agentAtWorkInWords} />}{wordOfAgent !== null &&
-                        <AgentsReadFailed why={wordOfAgent} onAskedAgain={onAskedAgain} />}</div></div><PaneSection title={importDialogLabels.sheet()} className={`sheet-import-is-there-from-the-start sheet-import-waits-for-agent border-t-0! ${turnClasses.sheet}`} {...(!isRead && paneSectionNoteActions(sheetNoteWords))}>{!hasPlacesLeft &&
-                      <PaneRow label={importSettingsLabels.name()}><NewSheetNameField name={open.newSheet?.name ?? ''} isOff={isOff} onNamed={nameSheet} /></PaneRow>}<PaneRow label={importSettingsLabels.headings()}><HeadingsLineSelect table={open.table} headerLine={plan.headerLine} linesLeftOut={plan.linesLeftOut} isOff={isOff} onPicked={(headerLine) =>
+                        <AgentsReadFailed why={wordOfAgent} onAskedAgain={onAskedAgain} />}</div></div><PaneSection title={importDialogLabels.sheet()} className={`sheet-import-is-there-from-the-start sheet-import-waits-for-agent border-t-0! ${turnClasses.sheet}`} {...(!isRead && paneSectionNoteActions(sheetNoteWords))}><PaneRow label={importSettingsLabels.name()} isPointedAt={stoodByHandChanges(open).some(({ kind }) => kind === 'sheetName')}><NewSheetNameField name={open.newSheet.name} isOff={isOff} onNamed={(sheetName) =>
+                          changeByHand({
+                            kind: 'sheetName',
+                            name: sheetName,
+                          })} /></PaneRow><PaneRow label={importSettingsLabels.headings()}><HeadingsLineSelect table={open.table} headerLine={plan.headerLine} linesLeftOut={plan.linesLeftOut} isOff={isOff} onPicked={(headerLine) =>
                           changeByHand({
                             kind: 'headings',
                             line: headerLine,
-                          })} /></PaneRow>{hasPlacesLeft &&
-                      <ImportDestinationRows open={open} isRead={isRead} onPicked={onDestinationPicked} onSheetNamed={nameSheet} />}{isChangesToASheet &&
+                          })} /></PaneRow>{isWithoutRoom &&
                       importLinesLeftOut(open).lines.length > 0 &&
                       (<LeftOutLinesMenu open={open} isOff={isOff} onSet={(line, isLeftOut) =>
                           changeByHand({
@@ -663,8 +599,7 @@ export function ImportReviewInDialog({
                                       first: firstTextCells.get(columnIndex) ?? NO_FIRST_TEXT_CELLS_IN_REVIEW,
                                       digits: countDigits,
                                     }} onAnswered={(answer) => answerQuestion(question.id, answer)} />)
-                                : (<><PaneRow label={columnName} labelInFull={columnName} hasDot={isColumnQuestionOpen(columnIndex)}><ColumnKindMenu column={column} kinds={open.kinds[columnIndex]} isLeftOut={columnsLeftOutOfImport.includes(columnIndex)} mustComeIn={columnIndex === importMergeKeyColumn(open) ||
-                                            columnsLeftOutOfImport.length === open.table.columnCount - 1} isTabStop={null} isLeftOpen={isColumnQuestionOpen(columnIndex)} onKindsWanted={onKindsWanted} onChanged={isOff ? null : changeColumn} nameField={null} noteUnderText={textCellsNote === null
+                                : (<><PaneRow label={columnName} labelInFull={columnName} hasDot={isColumnQuestionOpen(columnIndex)}><ColumnKindMenu column={column} kinds={open.kinds[columnIndex]} isLeftOut={columnsLeftOutOfImport.includes(columnIndex)} mustComeIn={columnsLeftOutOfImport.length === open.table.columnCount - 1} isTabStop={null} isLeftOpen={isColumnQuestionOpen(columnIndex)} onKindsWanted={onKindsWanted} onChanged={isOff ? null : changeColumn} nameField={null} noteUnderText={textCellsNote === null
                                               ? null
                                               : cellsFitFormatWords(
                                                   textCellsNote.fitting,
@@ -679,19 +614,17 @@ export function ImportReviewInDialog({
                         return question === undefined
                           ? null
                           : <ImportQuestionRow key={questionId} open={open} plan={plan} question={question} examples={importQuestionExamples(open, questionId)} isOpen={openQuestionIds.includes(questionId)} isOff={isOff} isShortInBox onAnswered={(answer) => answerQuestion(questionId, answer)} />;
-                      })}</PaneSection>)}{columnsLeftOutShown.length + linesLeftOutShown.length > 0 &&
-                  (<PaneSection title={importSettingsLabels.leftOut()} className={turnClasses.leftOut}>{columnsLeftOutShown.map(
-                        ({ columnIndex, nameTheSheetLacks }) =>
-                          nameTheSheetLacks === null
-                            ? (<PointableImportRow key={columnIndex} id={`out ${columnIndex}`} onPointedAt={pointAtRow}><LeftOutAddBackRow where={columnNthLabel(columnIndex + 1)} what={reviewRows.columnsThatAreEmpty.includes(columnIndex)
-                                      ? importDialogLabels.empty()
-                                      : (plan.columns[columnIndex]?.name ?? '')} addBack={addBackColumnLabel(columnIndex + 1)} isOff={isOff} onAddedBack={() =>
-                                      changeByHand({
-                                        kind: 'column',
-                                        columnIndex,
-                                        isLeftOut: false,
-                                      })} /></PointableImportRow>)
-                            : <ColumnSheetLacksRow key={columnIndex} where={columnNthLabel(columnIndex + 1)} what={nameTheSheetLacks} whyInShort={notInSheetLabel(sheetToImportInto(open)?.table.name ?? '')} why={columnsNotImportedWords([nameTheSheetLacks], sheetToImportInto(open)?.table.name ?? '')} />,
+                      })}</PaneSection>)}{columnsLeftOut.length + linesLeftOutShown.length > 0 &&
+                  (<PaneSection title={importSettingsLabels.leftOut()} className={turnClasses.leftOut}>{columnsLeftOut.map(
+                        (columnIndex) =>
+                          (<PointableImportRow key={columnIndex} id={`out ${columnIndex}`} onPointedAt={pointAtRow}><LeftOutAddBackRow where={addBackColumnLabel(columnIndex + 1)} what={reviewRows.columnsThatAreEmpty.includes(columnIndex)
+                                  ? importDialogLabels.empty()
+                                  : (plan.columns[columnIndex]?.name ?? '')} addBack={notInSheetLabel(columnIndex + 1)} isOff={isOff} onAddedBack={() =>
+                                  changeByHand({
+                                    kind: 'column',
+                                    columnIndex,
+                                    isLeftOut: false,
+                                  })} /></PointableImportRow>),
                       )}{linesLeftOutShown.map(
                         (lineNumber) =>
                           (<PointableImportRow key={lineNumber} id={`line ${lineNumber}`} onPointedAt={pointAtRow}><LeftOutAddBackRow where={importLineLabel(lineNumber)} what={lineTextOf(lineNumber)} addBack={addBackLineLabel(lineNumber)} isOff={isOff} onAddedBack={() =>
@@ -701,10 +634,8 @@ export function ImportReviewInDialog({
                                     isLeftOut: false,
                                   })} /></PointableImportRow>),
                       )}</PaneSection>)}</SidePane></div></div><LiveAnnouncer words={isAgentAtWorkSaid && agentAtWorkInWords} /><LiveAnnouncer words={isRead && isSummaryWhole && summary !== null && summaryByAgentLabel(summary)} /><LiveAnnouncer {...outcomeAnnouncement} /><LiveAnnouncer {...changeAnnouncement} />{isInTabs &&
-        underBothTabs !== null &&
-        <div className="-mx-[var(--ui-pad-xl)] shrink-0 border-t border-alpha-2 px-xl py-md">{underBothTabs}</div>}{isInTabs &&
         wishArea !== false &&
-        <div className="-mx-[var(--ui-pad-xl)] flex shrink-0 flex-col gap-sm border-t border-alpha-2 bg-surface-panel px-xl py-md">{wishArea}</div>}<div className="-mx-[var(--ui-pad-xl)] -mb-[var(--ui-pad-xl)] shrink-0 border-t border-alpha-2 px-xl py-md"><Dialog.Footer align="end" className="mt-0"><div role="presentation" className="flex flex-1 items-center justify-between gap-lg max-sm:flex-col max-sm:items-stretch max-sm:gap-sm" onPointerEnter={() => pointAtRow(null, 'atOnce')} onFocus={() => pointAtRow(null, 'atOnce')}><Dialog.Description className="mt-0 min-w-0 text-balance"><ImportFooterSentence sentence={importFooterSentence(isInTabs ? tab : null, errorForPicture, outcome)} isHeldBack={isImportFooterSentenceHeldBack(isInTabs ? tab : null, errorForPicture, isRead)} /></Dialog.Description><div className="flex shrink-0 items-center justify-end gap-sm"><Button variant="secondary" onClick={onDiscarded}>{importDialogLabels.discard()}</Button>{keepButton}</div></div></Dialog.Footer></div></TooltipGroup>;
+        <div className="-mx-[var(--ui-pad-xl)] flex shrink-0 flex-col gap-sm border-t border-alpha-2 bg-surface-panel px-xl py-md">{wishArea}</div>}<div className="-mx-[var(--ui-pad-xl)] -mb-[var(--ui-pad-xl)] shrink-0 border-t border-alpha-2 px-xl py-md"><Dialog.Footer align="end" className="mt-0"><div role="presentation" className="flex flex-1 items-center justify-between gap-lg max-sm:flex-col max-sm:items-stretch max-sm:gap-sm" onPointerEnter={() => pointAtRow(null, 'atOnce')} onFocus={() => pointAtRow(null, 'atOnce')}><Dialog.Description className="mt-0 min-w-0 text-balance"><ImportFooterSentence sentence={importFooterSentence(isInTabs ? tab : null, errorForPicture)} isHeldBack={isImportFooterSentenceHeldBack(isInTabs ? tab : null, errorForPicture, isRead)} /></Dialog.Description><div className="flex shrink-0 items-center justify-end gap-sm"><Button variant="secondary" onClick={onDiscarded}>{importDialogLabels.discard()}</Button>{keepButton}</div></div></Dialog.Footer></div></TooltipGroup>;
 }
 export const NO_COLUMNS_POINTED_AT: number[] = [];
 export const ROW_POINTING_DELAY_MS = 200;
@@ -736,10 +667,10 @@ export const IMPORT_PANE_CLASS = 'sheet-import-pane';
 export const BEHIND_OTHER_TAB_ATTRIBUTE = 'data-is-behind-the-other-tab';
 export const PICTURE_BOX_ENABLED_BUTTONS_SELECTOR = `.${PICTURE_BOX_CLASS}:not([${BEHIND_OTHER_TAB_ATTRIBUTE}]) button:enabled`;
 export const IMPORT_PANE_ENABLED_BUTTONS_SELECTOR = `.${IMPORT_PANE_CLASS}:not([${BEHIND_OTHER_TAB_ATTRIBUTE}]) button:enabled`;
-export const importFooterSentence = (tab: ImportReviewTab | null, errorForPicture: string | null, outcome: ImportOutcomeWords | null) =>
-  tab !== null && errorForPicture !== null
-    ? errorForPicture
-    : (outcome?.atTheFoot ?? (errorForPicture !== null ? '' : importDialogLabels.whatToDo()));
+export const importFooterSentence = (tab: ImportReviewTab | null, errorForPicture: string | null) => {
+  if (errorForPicture === null) return importDialogLabels.whatToDo();
+  return tab === null ? '' : errorForPicture;
+};
 export const isImportFooterSentenceHeldBack = (tab: ImportReviewTab | null, errorForPicture: string | null, isRead: boolean) =>
   tab !== null && errorForPicture !== null ? tab === 'preview' : isRead;
 export const ImportFooterSentence = ({ sentence, isHeldBack }: ImportFooterSentenceProps) =>

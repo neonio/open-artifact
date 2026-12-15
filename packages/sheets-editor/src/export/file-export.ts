@@ -1,5 +1,5 @@
 import type { DownloadsCapability } from '@openartifactsai/runtime';
-import { saveFile } from '@openartifactsai/editor-kit';
+import { assertMayExport, saveFile } from '@openartifactsai/editor-kit';
 import type { ExportFormat, FrameChrome } from '../shell/frame-chrome.ts';
 import { isNonNullObject } from '../utils/objects.ts';
 
@@ -12,7 +12,7 @@ export interface MadeFile {
 export type MakeFile = (title: string | null) => Promise<MadeFile | null | 'threw'>;
 
 export interface FileExportDeps {
-  shell: Pick<FrameChrome, 'offerExport' | 'declineExport' | 'exportIsDone'>;
+  shell: Pick<FrameChrome, 'offerExport' | 'declineExport' | 'exportFailed' | 'exportIsDone'>;
   downloads: () => DownloadsCapability | null;
   report: (error: unknown) => void;
 }
@@ -33,6 +33,7 @@ export function createFileExport(format: ExportFormat, { shell, downloads, repor
     filesOnTheirWay += 1;
     let onSaved: (() => void) | undefined;
     try {
+      await assertMayExport(downloads());
       const made = await makeFile(title);
       if (made === 'threw' || made === null) {
         shell.declineExport(request);
@@ -43,8 +44,12 @@ export function createFileExport(format: ExportFormat, { shell, downloads, repor
       shell.exportIsDone(request);
       onSaved = made.onSaved;
     } catch (error) {
-      if (!isErrorWithCode(error)) report(error);
-      shell.declineExport(request);
+      if ((isErrorWithCode(error) && error.code === 'declined') || (error instanceof Error && error.name === 'AbortError')) {
+        shell.declineExport(request);
+      } else {
+        if (!isErrorWithCode(error)) report(error);
+        shell.exportFailed(request, error instanceof Error ? error.message : 'The file could not be saved.');
+      }
     } finally {
       filesOnTheirWay -= 1;
     }
@@ -63,6 +68,8 @@ export function createFileExport(format: ExportFormat, { shell, downloads, repor
 export interface CsvFile {
   filename: string;
   csv: string;
+  /** Called once the file is saved. */
+  onSaved?: () => void;
 }
 
 export interface CsvExport {
@@ -81,12 +88,32 @@ export function createCsvExport(deps: FileExportDeps): CsvExport {
           : async (title) => {
               const csvFile = await makeCsv(title);
               if (csvFile === null) return null;
-              return { filename: csvFile.filename, data: new TextEncoder().encode(UTF8_BOM + csvFile.csv) };
+              return {
+                filename: csvFile.filename,
+                data: new TextEncoder().encode(UTF8_BOM + csvFile.csv),
+                ...(csvFile.onSaved !== undefined && {
+                  onSaved: csvFile.onSaved,
+                }),
+              };
             },
       ),
   };
 }
 
 export const isErrorWithCode = (error: unknown): error is { code: string } => isNonNullObject(error) && typeof error.code === 'string';
+
+/** The downloads capability an agent object offers through `use('downloads')`, if it offers one. */
+export async function findAgentDownloads(agent: unknown): Promise<DownloadsCapability | null> {
+  if (!isNonNullObject(agent)) return null;
+  let { use } = agent;
+  if (typeof use !== 'function') return null;
+  let downloads: unknown = await use.call(agent, 'downloads');
+  return isDownloadsCapability(downloads) ? downloads : null;
+}
+const isDownloadsCapability = (capability: unknown): capability is DownloadsCapability =>
+  isNonNullObject(capability) && typeof capability.save === 'function';
+/** Whether files can be saved: always when no agent object is there to ask, else when it offers downloads. */
+export const canDownloadFromHost = async (agent: unknown): Promise<boolean> =>
+  !isNonNullObject(agent) || (await findAgentDownloads(agent)) !== null;
 
 export const UTF8_BOM = '﻿';

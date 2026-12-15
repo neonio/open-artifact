@@ -457,7 +457,7 @@ function itemSteps(a: readonly Inline[], b: readonly Inline[]): ItemStep[] {
 
 // ---- words for changes ---------------------------------------------------------------------------------------------
 
-const ATOM_LABELS: Record<string, string> = { hardBreak: 'Line break', mention: 'Mention', media: 'Image', date: 'Date', dropdown: 'Dropdown' };
+const ATOM_LABELS: Record<string, string> = { hardBreak: 'Line break', mention: 'Mention', media: 'Image', date: 'Date', dropdown: 'Dropdown', footnote: 'Footnote' };
 
 const BLOCK_LABELS: Record<string, string> = {
   listItem: 'List item',
@@ -474,19 +474,50 @@ const BLOCK_LABELS: Record<string, string> = {
 
 const LIST_LABELS: Record<string, string> = { bullet: 'Bulleted list', ordered: 'Numbered list', check: 'Checklist' };
 
+const isToggleList = (block: Pick<Block, 'attrs'> & { children?: Block[] }) =>
+  (block.attrs?.kind ?? 'bullet') === 'bullet' && !!block.children?.length && block.children.every(item => item.attrs?.toggle === true);
+
 const headingLabel = (heading: unknown) => (typeof heading === 'number' && heading > 0 ? `Heading ${heading}` : 'Paragraph');
 const listLabel = (kind: unknown) => LIST_LABELS[typeof kind === 'string' ? kind : 'bullet'] ?? 'List';
 
 /** "Paragraph", "Heading 2", "Numbered list", "Code block"… */
-export function nodeLabel(block: Pick<Block, 'type' | 'attrs'>): string {
+export function nodeLabel(block: Pick<Block, 'type' | 'attrs'> & { children?: Block[] }): string {
   if (block.type === 'paragraph') return headingLabel(block.attrs?.heading);
-  if (block.type === 'list') return listLabel(block.attrs?.kind);
+  if (block.type === 'list') return isToggleList(block) ? 'Toggle list' : listLabel(block.attrs?.kind);
   if (block.type === 'codeBlock' && isContentsLanguage(block.attrs?.language)) return 'Table of contents';
   return BLOCK_LABELS[block.type] ?? 'Block';
 }
 
 const valueKey = (value: unknown) => JSON.stringify(value ?? null);
 const orText = (fallback: string) => (value: unknown) => (typeof value === 'string' && value !== '' ? value : typeof value === 'number' ? String(value) : fallback);
+
+const alignWord = (value: unknown) => (value === 'justify' ? 'justified' : typeof value === 'string' && value !== '' ? value : 'none');
+
+const SPACING_KEYS = ['indent', 'lineSpacing', 'spaceBefore', 'spaceAfter'] as const;
+type SpacingKey = (typeof SPACING_KEYS)[number];
+const pointsWord = (value: number | null) => (value === null ? 'default' : `${value} pt`);
+/** A paragraph's spacing as a change says it; `word` takes the value as stored, `null` for none. */
+const SPACING: Record<SpacingKey, { lead: string; word: (value: number | null) => string }> = {
+  // An indent counts in steps of half an inch (36 pt).
+  indent: { lead: 'Indent', word: value => (value === null ? 'none' : value % 36 === 0 ? String(value / 36) : `${value} pt`) },
+  lineSpacing: { lead: 'Line spacing', word: value => (value === null ? 'default' : value === 100 ? 'single' : value === 200 ? 'double' : String(value / 100)) },
+  spaceBefore: { lead: 'Space before', word: pointsWord },
+  spaceAfter: { lead: 'Space after', word: pointsWord },
+};
+/** A stored spacing: a whole number, 0 counting as none but for line spacing; anything else `null`. */
+function spacingValue(key: SpacingKey, value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isInteger(value) || value < 0 || value > 65535) return null;
+  return value === 0 && key !== 'lineSpacing' ? null : value;
+}
+
+const TABLE_LOOK = {
+  align: { lead: 'Table alignment', unset: 'none', words: { left: 'left', center: 'center', right: 'right', full: 'full page width' } as Record<string, string> },
+  borders: { lead: 'Table borders', unset: 'all', words: { none: 'none', horizontal: 'row lines only' } as Record<string, string> },
+};
+function tableWord(key: keyof typeof TABLE_LOOK, value: unknown): string | null {
+  if (value === null || value === undefined) return TABLE_LOOK[key].unset;
+  return typeof value === 'string' && Object.hasOwn(TABLE_LOOK[key].words, value) ? TABLE_LOOK[key].words[value]! : null;
+}
 
 /** What changed in a kept block's settings ("Paragraph → Heading 2", "Code language: plain → js"); `null`: nothing. */
 export function attrsSummary(old: Pick<Block, 'type' | 'attrs'>, fresh: Pick<Block, 'type' | 'attrs'>): string | null {
@@ -502,6 +533,15 @@ export function attrsSummary(old: Pick<Block, 'type' | 'attrs'>, fresh: Pick<Blo
   switch (fresh.type) {
     case 'paragraph':
       from('', headingLabel, 'heading');
+      from('Text alignment: ', alignWord, 'align');
+      for (const key of SPACING_KEYS) from(`${SPACING[key].lead}: `, value => SPACING[key].word(spacingValue(key, value)) ?? '', key);
+      break;
+    case 'table':
+      for (const key of ['align', 'borders'] as const) {
+        const before = tableWord(key, a[key]);
+        const after = tableWord(key, b[key]);
+        if (before !== null && after !== null && before !== after) items.push(`${TABLE_LOOK[key].lead}: ${before} → ${after}`);
+      }
       break;
     case 'list':
       from('', listLabel, 'kind');
@@ -510,6 +550,7 @@ export function attrsSummary(old: Pick<Block, 'type' | 'attrs'>, fresh: Pick<Blo
       break;
     case 'listItem':
       if (has('checked')) items.push(b.checked === true ? 'Checked' : b.checked === false ? 'Unchecked' : 'Checkbox removed');
+      if (has('toggle') && (a.toggle === true) !== (b.toggle === true)) items.push(b.toggle === true ? 'Made toggle' : 'Made bullet');
       break;
     case 'cell': {
       if (has('header')) items.push(b.header === true ? 'Made header cell' : 'Made body cell');
@@ -530,7 +571,7 @@ export function attrsSummary(old: Pick<Block, 'type' | 'attrs'>, fresh: Pick<Blo
 }
 
 const MARK_LABELS: Record<string, string> = { bold: 'Bold', italic: 'Italic', underline: 'Underline', strike: 'Strikethrough', code: 'Code', link: 'Link', highlight: 'Highlight', fontSize: 'Font size', fontFamily: 'Font', baseline: 'Superscript or subscript' };
-const SUMMARY_ORDER = ['bold', 'italic', 'underline', 'strike', 'code', 'link', 'highlight', 'textColor'] as const;
+const SUMMARY_ORDER = ['bold', 'italic', 'underline', 'strike', 'code', 'link', 'highlight', 'textColor', 'fontSize', 'fontFamily', 'baseline'] as const;
 
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
 const highlightColor = (value: unknown) => (typeof value === 'string' && value !== '' ? value : 'yellow');
@@ -552,6 +593,52 @@ export function shortLink(href: unknown): string | null {
   return url.protocol;
 }
 
+const FONT_WORDS: Record<string, string> = {
+  sans: 'Sans',
+  serif: 'Serif',
+  mono: 'Mono',
+  arial: 'Arial',
+  courier: 'Courier New',
+  georgia: 'Georgia',
+  helvetica: 'Helvetica',
+  times: 'Times New Roman',
+  verdana: 'Verdana',
+};
+const BASELINE_WORDS: Record<string, string> = { super: 'Superscript', sub: 'Subscript' };
+
+/** A size in points as the change says it ("10.5"): whole or half points from 1 to 400; else `null`. */
+function sizeWord(value: unknown): string | null {
+  const points = typeof value === 'string' ? Number(value) : NaN;
+  // Only the plain way of writing it counts: "10.5", not "10.50" or "010.5".
+  return String(points) === value && points >= 1 && points <= 400 && Number.isInteger(points * 2) ? value : null;
+}
+
+/** How a size, font or baseline reads in a change: its own words, or `null` when it has none. */
+const TEXT_STYLE_WORDS = {
+  fontSize: { noun: 'Font size', word: sizeWord, worn: (word: string) => `Font size ${word}`, swapped: (a: string, b: string) => `Font size ${a} → ${b}` },
+  fontFamily: {
+    noun: 'Font',
+    word: (value: unknown) => (typeof value === 'string' ? (FONT_WORDS[value] ?? null) : null),
+    worn: (word: string) => `${word} font`,
+    swapped: (a: string, b: string) => `Font ${a} → ${b}`,
+  },
+  baseline: {
+    noun: 'Superscript or subscript',
+    word: (value: unknown) => (typeof value === 'string' ? (BASELINE_WORDS[value] ?? null) : null),
+    worn: (word: string) => word,
+    swapped: (a: string, b: string) => `${a} → ${b}`,
+  },
+} as const;
+
+function textStyleChange(name: keyof typeof TEXT_STYLE_WORDS, was: unknown, now: unknown): string {
+  const words = TEXT_STYLE_WORDS[name];
+  const before = words.word(was);
+  const after = words.word(now);
+  if (was === undefined) return `${after === null ? words.noun : words.worn(after)} added`;
+  if (now === undefined) return `${before === null ? words.noun : words.worn(before)} removed`;
+  return before === null || after === null || before === after ? `${words.noun} changed` : words.swapped(before, after);
+}
+
 /** What changed in a run's formatting ("Bold added", "Link added: https://a.com", "Highlight yellow → green"); `null`: none. */
 export function marksSummary(before: Marks | undefined, after: Marks | undefined): string | null {
   const items: string[] = [];
@@ -560,6 +647,10 @@ export function marksSummary(before: Marks | undefined, after: Marks | undefined
     const now = after?.[name];
     if ((was ?? undefined) === (now ?? undefined)) continue;
     const label = MARK_LABELS[name] ?? capital(name);
+    if (name === 'fontSize' || name === 'fontFamily' || name === 'baseline') {
+      items.push(textStyleChange(name, was, now));
+      continue;
+    }
     if (was === undefined) {
       if (name === 'highlight') items.push(`${capital(highlightColor(now))} highlight added`);
       else if (name === 'textColor') items.push(textColor(now) ? `${capital(textColor(now)!)} text color added` : 'Text color added');

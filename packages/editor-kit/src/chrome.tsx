@@ -19,8 +19,8 @@
 import { Menu as BaseMenu } from '@base-ui/react/menu';
 import { Popover as BasePopover } from '@base-ui/react/popover';
 import { Tooltip as BaseTooltip } from '@base-ui/react/tooltip';
-import { Check, ChevronRight } from 'lucide-react';
-import { forwardRef, useEffect, useRef, useState, type ButtonHTMLAttributes, type CSSProperties, type HTMLAttributes, type ReactElement, type ReactNode } from 'react';
+import { Check, ChevronDown, ChevronRight } from 'lucide-react';
+import { forwardRef, useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type ComponentProps, type CSSProperties, type HTMLAttributes, type ReactElement, type ReactNode } from 'react';
 import type { ChromeDraw, ShellConnection } from '@openartifactsai/runtime';
 import {
   ariaPressed,
@@ -32,9 +32,11 @@ import {
   spokenShortcut,
   swallowFollowUpClicks,
   useMenuShortcutPopup,
+  useTipClosesOnDialogEscape,
   type KeyChord,
 } from '@openartifactsai/ui';
-import { menuFit } from './menu-fit.ts';
+import { menuFit, plannedSide, type SidePlan } from './menu-fit.ts';
+import { keepMenuFocus } from './menu-refocus.ts';
 
 /** A floating chrome card. */
 export const Card = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(function Card({ className, ...rest }, ref) {
@@ -70,9 +72,10 @@ export function Tip({
   disabled?: boolean;
   children: ReactElement<Record<string, unknown>>;
 }): ReactNode {
+  const escape = useTipClosesOnDialogEscape();
   return (
-    <BaseTooltip.Root disabled={disabled}>
-      <BaseTooltip.Trigger render={children} />
+    <BaseTooltip.Root disabled={disabled} actionsRef={escape.actionsRef} onOpenChange={escape.onOpenChange}>
+      <BaseTooltip.Trigger ref={escape.triggerRef} render={children} />
       <BaseTooltip.Portal>
         <BaseTooltip.Positioner side={side} sideOffset={8} className="z-[1000]">
           <BaseTooltip.Popup onMouseDown={keepFocusOnTipPress} className="flex max-w-80 items-center gap-1.5 rounded-[6px] bg-tip px-2 py-[5px] text-[13px] leading-[18px] text-tip-fg shadow-[0_1px_2px_rgb(11_11_11/0.06),0_2px_8px_rgb(11_11_11/0.08)] transition-opacity data-[ending-style]:opacity-0 data-[starting-style]:opacity-0">
@@ -177,11 +180,35 @@ export const ToolButton = forwardRef<HTMLButtonElement, ToolButtonProps>(functio
   );
 });
 
+/** Props of {@link SplitToolButton}. */
+export interface SplitToolButtonProps extends ToolButtonProps {
+  /** Name and tooltip of the caret part. */
+  caretLabel: string;
+  /** The menu or popover the caret opens, given the caret to use as its trigger. */
+  menu: (caret: ReactElement<Record<string, unknown>>) => ReactNode;
+  /** `data-*` marks of the wrapper around both parts. */
+  seat?: Record<`data-${string}`, string>;
+}
+
+/**
+ * A tool button split in two: the main part does what it shows (the last
+ * choice), and a narrow caret beside it opens the other choices.
+ */
+export const SplitToolButton = forwardRef<HTMLButtonElement, SplitToolButtonProps>(function SplitToolButton({ caretLabel, menu, seat, size = 'xl', ...main }, ref) {
+  const caret = <ToolButton size={size} label={caretLabel} tipSide={main.tipSide} className="!w-4" icon={<ChevronDown aria-hidden="true" className="!size-3 opacity-70" />} />;
+  return (
+    <span data-split-tool="" {...seat} className="me-0.5 inline-flex shrink-0 items-center gap-px">
+      <ToolButton ref={ref} size={size} {...main} />
+      {menu(caret)}
+    </span>
+  );
+});
+
 /* ---------------------------------- menus --------------------------------- */
 
 /** Classes of a chrome menu's popup. */
 export const POPUP =
-  'min-w-[128px] max-w-[320px] rounded-[14px] bg-chrome p-1.5 text-[14px] leading-5 font-control text-chrome-fg shadow-chrome-popup outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-100 data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0';
+  'min-w-[128px] max-w-[320px] rounded-[14px] bg-chrome p-1.5 text-[14px] leading-5 font-control text-chrome-fg shadow-chrome-popup outline-none origin-[var(--transform-origin)] transition-[opacity,transform] duration-100 motion-reduce:transition-none data-[starting-style]:scale-95 data-[starting-style]:opacity-0 data-[ending-style]:opacity-0';
 const ITEM =
   'flex h-7 cursor-default select-none items-center gap-2 rounded-[8px] px-2.5 outline-none data-[highlighted]:bg-chrome-hover data-[popup-open]:bg-chrome-hover data-[disabled]:opacity-40';
 
@@ -198,6 +225,10 @@ export function ChromeMenu({
   sideOffset = 6,
   mark,
   popupBase = POPUP,
+  tabCloses = false,
+  onClosed,
+  finalFocus,
+  label,
 }: {
   trigger: ReactElement<Record<string, unknown>>;
   children: ReactNode;
@@ -214,11 +245,28 @@ export function ChromeMenu({
   mark?: ChromeMark;
   /** Popup classes in place of {@link POPUP}. */
   popupBase?: string;
+  /** Tab closes the menu as Escape does, the focus going back to the trigger (a controlled menu only). */
+  tabCloses?: boolean;
+  /** Called once the menu has closed and given the focus back: a row that opens something focused waits for it. */
+  onClosed?: () => void;
+  /** Where the focus goes once the menu closes (default: the trigger). */
+  finalFocus?: ComponentProps<typeof BaseMenu.Popup>['finalFocus'];
+  /** The menu's name, for a menu opened from something that names it no other way. */
+  label?: string;
 }): ReactNode {
   const triggerElement = <BaseMenu.Trigger render={trigger} />;
   const { tree, popupProps } = useMenuShortcutPopup();
+  const stopKeeping = useRef<(() => void) | null>(null);
+  const keepFocus = (popup: HTMLDivElement | null): void => {
+    stopKeeping.current?.();
+    stopKeeping.current = popup === null ? null : keepMenuFocus(popup);
+  };
   return (
-    <BaseMenu.Root open={open} onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}>
+    <BaseMenu.Root
+      open={open}
+      onOpenChange={onOpenChange ? (next) => onOpenChange(next) : undefined}
+      onOpenChangeComplete={onClosed ? (next) => void (next || onClosed()) : undefined}
+    >
       {tip ? (
         <Tip label={tip.label} shortcut={tip.shortcut} side={tip.side ?? (side === 'top' ? 'top' : 'bottom')}>
           {triggerElement}
@@ -228,7 +276,25 @@ export function ChromeMenu({
       )}
       <BaseMenu.Portal>
         <BaseMenu.Positioner side={side} align={align} sideOffset={sideOffset} className="z-[1000]">
-          <BaseMenu.Popup {...marked(mark)} {...popupProps} className={cn(popupBase, className)} style={menuFit(className)}>
+          <BaseMenu.Popup
+            ref={keepFocus}
+            {...(finalFocus === undefined ? {} : { finalFocus })}
+            {...marked(mark)}
+            {...(label === undefined ? {} : { 'aria-label': label })}
+            {...popupProps}
+            onKeyDown={(event) => {
+              if (tabCloses && open === true && event.key === 'Tab' && !event.metaKey && !event.ctrlKey) {
+                event.preventDefault();
+                event.preventBaseUIHandler();
+                event.stopPropagation();
+                onOpenChange?.(false);
+                return;
+              }
+              popupProps.onKeyDown(event);
+            }}
+            className={cn(popupBase, className)}
+            style={menuFit(className)}
+          >
             <MenuTreeProvider value={tree}>{children}</MenuTreeProvider>
           </BaseMenu.Popup>
         </BaseMenu.Positioner>
@@ -242,6 +308,8 @@ export interface ChromeMenuItemProps {
   children: ReactNode;
   /** A second, muted line under the label. */
   description?: ReactNode;
+  /** Why the row is disabled: announced with the row, not shown. */
+  reason?: string;
   /** Keep the menu open after a click (default: close). */
   closeOnClick?: boolean;
   onSelect?: () => void;
@@ -251,18 +319,24 @@ export interface ChromeMenuItemProps {
   keys?: KeyChord;
   /** Shows a check column; `true` draws the mark. */
   checked?: boolean;
+  /** Where the mark goes: a column before the label (default), or after the label, before the shortcut, with no room kept for it. */
+  checkAt?: 'start' | 'end';
   disabled?: boolean;
   danger?: boolean;
   icon?: ReactNode;
   title?: string;
+  /** Told when the row gets and loses the menu's highlight (pointer or keyboard). */
+  onHighlight?: (on: boolean) => void;
 }
 
 /** One menu row. A row that closes the menu keeps the rest of a double click from reaching what the menu uncovers. */
-export function ChromeMenuItem({ children, onSelect, shortcut, keys, checked, disabled, danger, icon, title, description, closeOnClick }: ChromeMenuItemProps): ReactNode {
+export function ChromeMenuItem({ children, onSelect, shortcut, keys, checked, checkAt = 'start', disabled, danger, icon, title, description, reason, closeOnClick, onHighlight }: ChromeMenuItemProps): ReactNode {
   const chord = menuChordParts(keys);
-  const wraps = checked !== undefined && description === undefined;
+  const reasonId = useId();
+  const atEnd = checkAt === 'end';
+  const wraps = checked !== undefined && !atEnd && description === undefined;
   const cell = wraps ? 'flex h-5 w-4 shrink-0 items-center justify-center' : 'flex size-4 shrink-0 items-center justify-center';
-  return (
+  const row = (
     <BaseMenu.Item
       className={cn(
         ITEM,
@@ -277,9 +351,11 @@ export function ChromeMenuItem({ children, onSelect, shortcut, keys, checked, di
       }}
       closeOnClick={closeOnClick}
       title={title}
+      {...(onHighlight ? { onFocus: () => onHighlight(true), onBlur: () => onHighlight(false) } : {})}
+      aria-describedby={reason === undefined ? undefined : reasonId}
       {...chord?.rowProps}
     >
-      {checked !== undefined ? <span className={cell}>{checked ? <Check className="size-4 text-chrome-accent" strokeWidth={2.25} /> : null}</span> : null}
+      {checked !== undefined && !atEnd ? <span className={cell}>{checked ? <Check className="size-4 text-chrome-accent" strokeWidth={2.25} /> : null}</span> : null}
       {icon ? (
         <span data-chrome-icon="" className={cn(cell, 'text-chrome-muted')}>
           {icon}
@@ -293,6 +369,11 @@ export function ChromeMenuItem({ children, onSelect, shortcut, keys, checked, di
       ) : (
         <span className={cn('min-w-0 flex-1', wraps ? 'line-clamp-2 break-words' : 'truncate')}>{children}</span>
       )}
+      {atEnd && checked ? (
+        <span className="ml-4 flex size-4 shrink-0 items-center justify-center">
+          <Check className="size-4 text-chrome-accent" strokeWidth={2.25} />
+        </span>
+      ) : null}
       {chord ? (
         <span className="ml-6 max-w-40 shrink-0 truncate text-[13px] text-chrome-muted">
           <span aria-hidden="true">{chord.label}</span>
@@ -302,6 +383,15 @@ export function ChromeMenuItem({ children, onSelect, shortcut, keys, checked, di
         <span className="ml-6 max-w-40 shrink-0 truncate text-[13px] text-chrome-muted">{shortcut}</span>
       ) : null}
     </BaseMenu.Item>
+  );
+  if (reason === undefined) return row;
+  return (
+    <>
+      {row}
+      <span id={reasonId} hidden>
+        {reason}
+      </span>
+    </>
   );
 }
 
@@ -331,6 +421,97 @@ export function ChromeMenuCheckboxItem({ children, checked, onCheckedChange, dis
   );
 }
 
+/**
+ * A small icon-only menu row (a − or + beside a value): named by `label`, shown in a tip, and the menu stays open so it
+ * can be pressed again. Left and Right move between the icon rows next to it.
+ */
+export function ChromeMenuIconItem({
+  label,
+  onSelect,
+  disabled,
+  describedBy,
+  shortcut,
+  keyShortcuts,
+  children,
+  testId,
+}: {
+  label: string;
+  onSelect: () => void;
+  disabled?: boolean;
+  /** The id of what the row changes (the value it sits beside). */
+  describedBy?: string;
+  /** Shown in the tip. */
+  shortcut?: string;
+  /** `aria-keyshortcuts`. */
+  keyShortcuts?: string;
+  children: ReactNode;
+  testId?: string;
+}): ReactNode {
+  return (
+    <Tip label={label} shortcut={shortcut} side="top">
+      <BaseMenu.Item
+        className={cn(ITEM, 'w-auto min-w-0 shrink-0 justify-center px-1.5')}
+        aria-label={label}
+        aria-describedby={describedBy}
+        aria-keyshortcuts={keyShortcuts}
+        label={label}
+        disabled={disabled}
+        closeOnClick={false}
+        data-testid={testId}
+        onClick={() => onSelect()}
+        onKeyDown={(event) => {
+          if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+          const items = event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="menuitem"]');
+          const forward = (event.key === 'ArrowRight') === (getComputedStyle(event.currentTarget).direction !== 'rtl');
+          items?.[forward ? 1 : 0]?.focus();
+          event.preventDefault();
+        }}
+      >
+        {children}
+      </BaseMenu.Item>
+    </Tip>
+  );
+}
+
+/**
+ * A row of choices at the top of a menu that switch what the menu shows (Styles or Custom): picking one keeps the menu
+ * open, and Left and Right move between them.
+ */
+export function ChromeMenuSegments<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: ReadonlyArray<{ value: T; label: string }>;
+  onChange: (value: T) => void;
+}): ReactNode {
+  return (
+    <BaseMenu.RadioGroup aria-label={label} value={value} onValueChange={(next) => onChange(next as T)} className="mb-1 flex gap-1 px-1 pt-0.5" data-menu-segments="">
+      {options.map((option) => (
+        <BaseMenu.RadioItem
+          key={option.value}
+          value={option.value}
+          closeOnClick={false}
+          className="flex h-6 cursor-default select-none items-center rounded-[6px] px-2 text-[12px] font-medium text-chrome-muted outline-none data-[checked]:bg-chrome-hover data-[checked]:text-chrome-fg data-[highlighted]:text-chrome-fg"
+          onKeyDown={(event) => {
+            if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+            const items = [...(event.currentTarget.parentElement?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])];
+            const at = items.indexOf(event.currentTarget);
+            const forward = (event.key === 'ArrowRight') === (getComputedStyle(event.currentTarget).direction !== 'rtl');
+            items[(at + (forward ? 1 : items.length - 1)) % items.length]?.focus();
+            event.preventDefault();
+          }}
+        >
+          {option.label}
+        </BaseMenu.RadioItem>
+      ))}
+    </BaseMenu.RadioGroup>
+  );
+}
+
 /** A submenu row and its popup. */
 export function ChromeSubmenu({
   label,
@@ -340,6 +521,9 @@ export function ChromeSubmenu({
   className,
   mark,
   popupBase = POPUP,
+  compact = false,
+  triggerLabel,
+  chevronDown = false,
 }: {
   label: ReactNode;
   icon?: ReactNode;
@@ -351,14 +535,28 @@ export function ChromeSubmenu({
   mark?: ChromeMark;
   /** Popup classes in place of {@link POPUP}. */
   popupBase?: string;
+  /** A small trigger with a down chevron, to sit at the end of another row (a unit beside a field). */
+  compact?: boolean;
+  /** The trigger's accessible name, when its text alone doesn't say it. */
+  triggerLabel?: string;
+  /** A down chevron in place of the right one, for a row that picks a value (a font) rather than leading on. */
+  chevronDown?: boolean;
 }): ReactNode {
   const { popupProps } = useMenuShortcutPopup();
   return (
     <BaseMenu.SubmenuRoot>
-      <BaseMenu.SubmenuTrigger className={ITEM} disabled={disabled}>
+      <BaseMenu.SubmenuTrigger
+        className={compact ? cn(ITEM, 'w-auto shrink-0 gap-0.5 px-1 text-[12px] text-chrome-muted') : ITEM}
+        disabled={disabled}
+        aria-label={triggerLabel}
+      >
         {icon ? <span data-chrome-icon="" className="flex size-4 shrink-0 items-center justify-center text-chrome-muted">{icon}</span> : null}
-        <span className="min-w-0 flex-1 truncate">{label}</span>
-        <ChevronRight className="size-4 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        <span className={compact ? 'shrink-0' : 'min-w-0 flex-1 truncate'}>{label}</span>
+        {compact || chevronDown ? (
+          <ChevronDown className="size-3.5 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        ) : (
+          <ChevronRight className="size-4 shrink-0 text-chrome-muted" strokeWidth={1.5} />
+        )}
       </BaseMenu.SubmenuTrigger>
       <BaseMenu.Portal>
         <BaseMenu.Positioner sideOffset={4} className="z-[1000]">
@@ -415,6 +613,11 @@ export interface ChromePopoverProps {
    * popup's own buttons, do.
    */
   holdWhileTyped?: boolean;
+  /**
+   * The height (px) the panel plans for, on a side above or below: it opens where there is room for that height (or
+   * where there is more room), scrolls within the room it gets, and never moves beside its trigger.
+   */
+  planHeight?: number;
 }
 
 /** Why a {@link ChromePopover} opens or closes; `cancel()` keeps it as it is. */
@@ -444,8 +647,21 @@ export function ChromePopover({
   popupBase = POPUP,
   style,
   holdWhileTyped = false,
+  planHeight,
 }: ChromePopoverProps): ReactNode {
   const typed = useRef(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const [openHere, setOpenHere] = useState(false);
+  const shown = open ?? openHere;
+  const [plan, setPlan] = useState<SidePlan | null>(null);
+  const planned = planHeight !== undefined && (side === 'top' || side === 'bottom');
+  // Planned as it opens (and kept while it closes, so it leaves from where it was).
+  useLayoutEffect(() => {
+    if (!shown) return;
+    if (planHeight === undefined || (side !== 'top' && side !== 'bottom')) return setPlan(null);
+    const at = (typeof anchor === 'function' ? anchor() : anchor) ?? triggerRef.current;
+    setPlan(at === null ? null : plannedSide(at.getBoundingClientRect(), window.innerHeight, planHeight, side));
+  }, [shown, planned]);
   const change = (next: boolean, details: ChromePopoverChange) => {
     if (!next && details.reason === 'outside-press') {
       if (holdWhileTyped && typed.current) {
@@ -454,6 +670,7 @@ export function ChromePopover({
       }
       if (details.event instanceof MouseEvent) swallowFollowUpClicks(details.event);
     }
+    setOpenHere(next);
     onOpenChange?.(next, details);
   };
   return (
@@ -464,15 +681,22 @@ export function ChromePopover({
         if (!done) typed.current = false;
       }}
     >
-      <BasePopover.Trigger render={trigger} />
+      <BasePopover.Trigger ref={triggerRef} render={trigger} />
       <BasePopover.Portal>
-        <BasePopover.Positioner side={side} align={align} sideOffset={gap} anchor={anchor ?? undefined} className="z-[1000]">
+        <BasePopover.Positioner
+          side={plan?.side ?? side}
+          align={align}
+          sideOffset={gap}
+          anchor={anchor ?? undefined}
+          {...(planned ? { collisionAvoidance: { fallbackAxisSide: 'none' as const } } : {})}
+          className="z-[1000]"
+        >
           <BasePopover.Popup
             {...marked(mark)}
             aria-label={label}
             initialFocus={typeof initialFocus === 'function' ? (openedBy) => initialFocus(openedBy) ?? true : initialFocus ? undefined : false}
             className={cn(popupBase, className)}
-            style={style}
+            style={plan?.maxHeight === undefined ? style : { ...style, maxHeight: `min(${plan.maxHeight}px, var(--available-height))`, overflowY: 'auto' }}
             onInput={(event) => {
               if (!isSearchField(event.target)) typed.current = true;
             }}

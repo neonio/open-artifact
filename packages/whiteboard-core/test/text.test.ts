@@ -40,6 +40,11 @@ describe('typed arrows', () => {
 });
 
 describe('inline markdown', () => {
+  it('leaves a star between spaces as typed, so arithmetic stays plain', () => {
+    assert.deepEqual(tokenizeInlineMarkdown('2 * 3 * 4'), [{ kind: 'text', text: '2 * 3 * 4' }]);
+    assert.deepEqual(tokenizeInlineMarkdown('x*y*z').map((token) => token.kind), ['text', 'italic', 'text']);
+  });
+
   it('tokenizes emphasis, code and links', () => {
     assert.deepEqual(tokenizeInlineMarkdown('a **b** *c* ***d*** `e` [f](https://g.dev)'), [
       { kind: 'text', text: 'a ' },

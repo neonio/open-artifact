@@ -1,4 +1,5 @@
 import type { ChartInputs, ChartLook, FrameToPage } from '../chart-frame/messages.ts';
+import type { SheetLocale } from '../i18n/messages.ts';
 
 /** A value an interactive writes to a cell: a number, a text, a checkbox's state, or `null` to empty it. */
 export type InteractiveWrittenValue = number | string | boolean | null;
@@ -17,7 +18,7 @@ export type PageKeyFromInteractive = 'leave' | 'nextPart' | 'previousPart' | 'un
  * taken (written or turned down): the frame shows the writes after it over the inputs until they are answered too.
  */
 export type PageToInteractive =
-  | { kind: 'draw'; artifact: string; inputs: ChartInputs; look: ChartLook; canWrite: boolean; locale?: string }
+  | { kind: 'draw'; artifact: string; inputs: ChartInputs; look: ChartLook; canWrite: boolean; locale?: string; language?: SheetLocale | null }
   | { kind: 'areYouThere' }
   | { kind: 'inputsChanged'; inputs: ChartInputs; answered: number }
   | { kind: 'lookChanged'; look: ChartLook }

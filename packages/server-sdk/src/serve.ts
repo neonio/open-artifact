@@ -19,6 +19,7 @@ import { basename, isAbsolute, join, resolve } from 'node:path';
 import type { Duplex } from 'node:stream';
 import { threadId } from 'node:worker_threads';
 import { WorkspaceDirectory } from '@openartifactsai/protocol/workspace-files';
+import { artifactHostOf, localArtifactOrigin, localTypeOrigin, loopbackHostPort, typeHostLabel, typeHostOf } from '@openartifactsai/protocol/local-names';
 import {
   OPEN_ARTIFACTS_PROTOCOL,
   OpenArtifactsError,
@@ -153,6 +154,13 @@ export interface SiteContext {
    * server routes content hosts ({@link TypeServerOptions.contentHosts}); else null.
    */
   contentOrigin?: string | null;
+  /**
+   * When the server answers by name ({@link TypeServerOptions.localNames}): the origins a request with this `Host`
+   * came by, the type's (`http://<label>.type.localhost:<port>`) and this artifact's own
+   * (`http://<id>.frame.localhost:<port>`), on the port the browser used. `null` for the server's own addresses (its
+   * port, the literal hosts), which keep `contentOrigin`.
+   */
+  namedOrigins?(host: string | undefined): { shell: string; content: string } | null;
 }
 
 /** One open artifact, as actions see it. */
@@ -499,6 +507,14 @@ export interface TypeServerOptions {
    */
   contentHosts?: boolean;
   /**
+   * Also answers by name, so the daemon can hand its pages out on its own port (`ReadyLine.localNames`): Host
+   * `<label>.type.localhost` (the type's, `typeHostLabel`) and, with {@link contentHosts}, `<id>.frame.localhost`,
+   * on any port, from this computer. Turn it on only when every address the sites give their pages is relative or
+   * built from the request ({@link SiteContext.namedOrigins}): a page by name reaches nothing at `127.0.0.1:<port>`.
+   * The `/__open-artifacts/*` routes stay on the server's own address.
+   */
+  localNames?: boolean;
+  /**
    * Answers `GET|HEAD /__open-artifacts/archive?id=`: the open artifact's folder as a zip, in the shape and with the
    * path rules of the type server's (`zip.ts`, `sendArchive`). frame-host turns it on.
    */
@@ -602,7 +618,7 @@ export class TypeServer {
   /** The line the daemon waits for, with the protocol version and type for logs. */
   readyLine(): ReadyLine & { protocol: number; type: string } {
     // Both markers: a daemon from before the rename may start this server and waits for `openArtifact: 'ready'`.
-    return withLegacyMarker({ openArtifacts: 'ready', url: `${this.origin}/`, protocol: PROTOCOL, type: this.type });
+    return withLegacyMarker({ openArtifacts: 'ready', url: `${this.origin}/`, protocol: PROTOCOL, type: this.type, ...(this.options.localNames ? { localNames: true } : {}) });
   }
 
   /** Prints the ready line to `out` (default stdout). */
@@ -637,15 +653,29 @@ export class TypeServer {
 
   private hostAllowed(req: IncomingMessage): boolean {
     const host = String(req.headers.host ?? '');
-    return this.hosts.has(host) || this.lan.hostAllowed(host) || this.contentIdOf(req) !== null;
+    return this.hosts.has(host) || this.lan.hostAllowed(host) || this.contentIdOf(req) !== null || this.byTypeName(req);
+  }
+
+  /** A request on the type's own name, `<label>.type.localhost` on any port, from this computer ({@link TypeServerOptions.localNames}). */
+  private byTypeName(req: IncomingMessage): boolean {
+    return !!this.options.localNames && isLoopback(req.socket.remoteAddress) && typeHostOf(req.headers.host)?.label === typeHostLabel(this.type);
   }
 
   /** The artifact id of a request on an artifact's own origin, or null. */
   private contentIdOf(req: IncomingMessage): string | null {
-    if (!this.options.contentHosts || !this.port) return null;
-    const match = CONTENT_HOST.exec(String(req.headers.host ?? '').toLowerCase());
-    if (!match || Number(match[2]) !== this.port || !isLoopback(req.socket.remoteAddress)) return null;
-    return match[1]!;
+    if (!this.options.contentHosts || !this.port || !isLoopback(req.socket.remoteAddress)) return null;
+    const at = artifactHostOf(req.headers.host);
+    // By name, on whichever port the browser reached the daemon by; else only on this server's own.
+    if (!at || (!this.options.localNames && at.port !== String(this.port))) return null;
+    return at.id;
+  }
+
+  /** {@link SiteContext.namedOrigins} for artifact `id`. */
+  private namedOrigins(id: string, host: string | undefined): { shell: string; content: string } | null {
+    if (!this.options.localNames) return null;
+    const port = typeHostOf(host)?.port ?? artifactHostOf(host)?.port;
+    if (port === undefined || port === String(this.port)) return null;
+    return { shell: localTypeOrigin(this.type, port), content: localArtifactOrigin(id, port) };
   }
 
   /** The mounted site whose own origin a request is on, or null when it is not on one. */
@@ -720,6 +750,7 @@ export class TypeServer {
       ...(agentName ? { agentName } : {}),
       ...(agentWakesIdle === false ? { agentWakesIdle } : {}),
       contentOrigin: this.options.contentHosts && CONTENT_HOST.test(`${id}.frame.localhost:${this.port}`) ? `http://${id}.frame.localhost:${this.port}` : null,
+      ...(this.options.localNames ? { namedOrigins: (host: string | undefined) => this.namedOrigins(id, host) } : {}),
       open: async () => {
         throw new OpenArtifactsError('unsupported', 'Opening another folder from a page is not supported here.');
       },
@@ -878,6 +909,8 @@ export class TypeServer {
   private async openArtifactsRoute(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const granted =
       isLoopback(req.socket.remoteAddress) &&
+      // At the server's own address: never by a page's name (the daemon passes pages' requests on by name, not these).
+      loopbackHostPort(req.headers.host) !== null &&
       (!this.secret || req.headers.authorization === `Bearer ${this.secret}`) &&
       req.headers.origin === undefined;
     if (!granted) {

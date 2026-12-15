@@ -373,6 +373,15 @@ test('moves into and out of a shared folder: previewed, confirmed, sent or not; 
   await new Promise((r) => setTimeout(r, 200));
   assert.equal(team.fake.uploads.length, before);
   assert.equal(daemon.store.require(c).share ?? null, null);
+  // So is the Artifact tool's move: it waits there, not sent.
+  const d = artifact('Agent tool moves in', { folderId: outside.id });
+  const viaTool = (await daemon.tools.call('Artifact', { action: 'move', url: `open-artifacts://artifact/${d}`, library_folder: shared.id }, { harness: 'claude-code', session: 's1', workspace: tempDir('open-artifacts-move-ws-') })) as Record<string, unknown>;
+  assert.equal(viaTool.error, undefined, JSON.stringify(viaTool));
+  assert.equal(daemon.store.require(d).folderId, shared.id);
+  await new Promise((r) => setTimeout(r, 200));
+  assert.equal(team.fake.uploads.length, before);
+  assert.equal(daemon.store.require(d).share ?? null, null);
+  assert.equal((await get(shared.id)).shares!.team!.unsent, 3);
   // A folder moved in is previewed as well, and an agent's is not.
   const sub = (await create({ name: 'Moving folder' })).folder;
   const pf = await move({ kind: 'folder', id: sub.id, to: shared.id });

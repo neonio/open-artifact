@@ -320,7 +320,7 @@ function Published({ remote, artifact }: { remote: RemoteInfo; artifact: RemoteA
           <div className="truncate">{t('pubPublishedAt', { host })}</div>
           <div className="truncate text-xs text-fg-muted">{artifact.view_url}</div>
         </div>
-        <CopyButton which="web" url={artifact.view_url} />
+        <CopyButton which="web" url={artifact.view_url} label={t('copyArtifactAddress')} />
         <IconButton label={t('pubOpen')} size="lg" icon={<ExternalLink className="size-4" />} onClick={() => openTab(artifact.view_url)} />
       </div>
       <div className={cn('mt-0.5 flex items-start gap-1.5 text-xs', SYNC_TONE[sync.kind])} role="status" data-publish-sync="">

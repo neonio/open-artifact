@@ -64,7 +64,22 @@ export interface Marks {
   color?: string;
   /** `<a href>`, always http(s). */
   href?: string;
+  /** `<span data-words style>`: type a person set on these words (see {@link WORDS_LOOK_PROPERTIES}). */
+  look?: WordsLook;
 }
+
+/**
+ * The CSS properties a `<span data-words>` keeps as the look of its words.
+ * `text-decoration-line` is kept only as `line-through`.
+ */
+export const WORDS_LOOK_PROPERTIES = [
+  'font-family', 'font-size', 'font-weight', 'font-style', 'line-height', 'letter-spacing', 'text-transform', 'text-decoration-line',
+] as const;
+export type WordsLookProperty = (typeof WORDS_LOOK_PROPERTIES)[number];
+export type WordsLook = Partial<Record<WordsLookProperty, string>>;
+
+/** The way text runs on a line. */
+export type TextDirection = 'ltr' | 'rtl';
 
 /**
  * A run of text with one set of marks. A line break (`<br>`) is a `\n` in the
@@ -111,6 +126,10 @@ export interface TextNode extends NodeBase {
   kind: 'text';
   tag: TextTag;
   runs: Run[];
+  /** `lang`, canonical, when it differs from the slide's. */
+  lang?: string;
+  /** `dir`, when it differs from the slide's direction. */
+  dir?: TextDirection;
 }
 
 /** One `<li>`. Items are plain: no style of their own beyond the list's {@link ItemMargin}. */
@@ -135,10 +154,14 @@ export interface ListNode extends NodeBase {
   start?: number;
   /** `<ol reversed>`: the items count down. */
   reversed?: true;
-  /** The markers of the lists nested at a level (1–8): `list-style-type` and `list-style-position` only. */
+  /** Explicit styling for each nested level, counted from the outer list at zero. */
   levels?: Record<number, StyleMap>;
-  /** The space above and below each item, nested ones too (`<li style="margin:…">` on every item). */
+  levelTags?: Record<number, 'ul' | 'ol'>;
+  markerColors?: Record<number, string>;
   itemMargin?: ItemMargin;
+  levelMargins?: Record<number, ItemMargin>;
+  /** `lang`, canonical, when it differs from the slide's. A list follows the slide's direction. */
+  lang?: string;
 }
 
 /** A block inside a text box: an unstyled paragraph, heading or list. */
@@ -150,6 +173,18 @@ export interface TextBoxNode extends NodeBase {
   /** `data-text="N"`: list indent in px. */
   indent?: number;
   blocks: TextBlock[];
+  /** `lang`, canonical, when it differs from the slide's. */
+  lang?: string;
+  /** `dir`, when it differs from the slide's direction. */
+  dir?: TextDirection;
+}
+
+/** A link to another artifact. Its ordinary child elements are the offline fallback. */
+export interface ArtifactCard {
+  href: string;
+  live?: 'read' | 'edit';
+  /** Original card dimensions to restore when leaving the expanded view. */
+  size?: [number, number];
 }
 
 /** `<div>`: a flex column (default), flex row, grid, or a `position:relative` host. */
@@ -157,6 +192,7 @@ export interface BoxNode extends NodeBase {
   kind: 'box';
   /** `data-group`: selected and moved as one. */
   group?: boolean;
+  artifact?: ArtifactCard;
   children: SlideNode[];
 }
 
@@ -201,17 +237,23 @@ export interface VideoSpec {
   still?: string;
 }
 
+interface PictureDescription {
+  alt?: string;
+  decorative?: true;
+  /** Description to restore if decoration is switched off. */
+  altKept?: string;
+}
+
 /** `<img>` (and `<video>`, read as an `<img>` with a clip). */
-export interface ImageNode extends NodeBase {
+export interface ImageNode extends NodeBase, PictureDescription {
   kind: 'image';
   /** `/_blob/<id>`, a design-system file, or absent for an empty frame. */
   src?: string;
-  alt?: string;
   crop?: Crop;
   video?: VideoSpec;
 }
 
-/** One `<th>` / `<td>`: plain text. */
+/** A table cell carries inline text, alignment, color and padding. */
 export interface TableCell {
   tag: 'th' | 'td';
   runs: Run[];
@@ -231,8 +273,9 @@ export interface TableNode extends NodeBase {
 }
 
 /** Inline `<svg>`: one opaque graphic, kept as validated markup. */
-export interface SvgNode extends NodeBase {
+export interface SvgNode extends NodeBase, PictureDescription {
   kind: 'svg';
+  missingAlt?: true;
   /**
    * The whole `<svg …>…</svg>` element as written, minus its `id`, `style`
    * and `data-*` attributes (those live on the node and are written back by
@@ -251,6 +294,8 @@ export type ShapeKind = (typeof SHAPE_KINDS)[number];
 export interface ShapeNode extends NodeBase {
   kind: 'shape';
   shape: ShapeKind;
+  /** The text belongs to the glyph, and moves, scales and rotates with it. */
+  label?: TextBlock;
 }
 
 /** `<x-icon name>`. */
@@ -277,6 +322,17 @@ export interface Coord {
   unit: 'px' | '%';
 }
 
+/** A logical endpoint. Explicit positions are percentages of the target's unrotated box. */
+export interface ConnectorTarget {
+  id: string;
+  position?: readonly [number, number];
+}
+
+export interface ConnectorBend {
+  along: number;
+  across: number;
+}
+
 /** `<x-connector>`: a pinned line between two points, or a flow diagonal. */
 export interface ConnectorNode extends NodeBase {
   kind: 'connector';
@@ -284,6 +340,12 @@ export interface ConnectorNode extends NodeBase {
   points?: { x1: Coord; y1: Coord; x2: Coord; y2: Coord };
   /** Flow connector: the corner the line starts from. */
   from?: Corner;
+  /** Pinned connectors can follow named elements. The four coordinates remain the fallback. */
+  startTarget?: ConnectorTarget;
+  endTarget?: ConnectorTarget;
+  /** Midpoint in a local frame with the start at (0,0) and end at (1,0). */
+  bend?: ConnectorBend;
+  wasLine?: boolean;
   headStart: HeadKind;
   headEnd: HeadKind;
   route: Route;
@@ -332,6 +394,10 @@ export interface Slide {
   transition?: Transition;
   /** `hidden`: skipped when presenting and exporting. */
   hidden: boolean;
+  /** `lang`: the slide's language, canonical. */
+  lang?: string;
+  /** `dir="rtl"`: lines, markers, rows and table columns start at the right. */
+  dir?: 'rtl';
   /** The section's own style: background, text defaults and the flow root's layout. */
   style: StyleMap;
   /** Children in source order (flow and pinned interleaved). */
@@ -386,6 +452,39 @@ export function isTextual(node: SlideNode): node is TextNode | ListNode | TextBo
   return node.kind === 'text' || node.kind === 'list' || node.kind === 'textbox';
 }
 
+export function acceptsLabel(node: SlideNode): node is ShapeNode {
+  return node.kind === 'shape' && node.shape !== 'line';
+}
+
+/** The empty paragraph is an editing surface only. An untouched shape stays empty. */
+export function shapeText(node: ShapeNode): TextBlock {
+  return node.label ?? { kind: 'text', tag: 'p', style: { 'text-align': 'center' }, runs: [] };
+}
+
+export function labelContent(node: ShapeNode, label: TextBlock): ShapeNode {
+  if (nodeText(label).trim()) return { ...node, label };
+  if (!node.label) return node;
+  const blank = { ...node };
+  delete blank.label;
+  return blank;
+}
+
+/** The text controls see the label, the layout controls always see its owner. */
+export function textSubject(node: SlideNode): SlideNode {
+  return node.kind === 'shape' && node.label ? node.label : node;
+}
+
+export function editTextSubject(node: SlideNode, edit: (subject: SlideNode) => SlideNode): SlideNode {
+  if (node.kind !== 'shape') return edit(node);
+  if (!node.label) return node;
+  const next = edit(node.label);
+  return next === node.label || (next.kind !== 'text' && next.kind !== 'list') ? node : labelContent(node, next);
+}
+
+export function labelProperty(key: string): boolean {
+  return /^(?:font-|text-|letter-spacing$|line-height$|color$|background-clip$|-webkit-text-fill-color$|white-space$|word-|list-style|padding-inline-start$|gap$|direction$)/.test(key);
+}
+
 /** True when a box paints something (otherwise it is an invisible layout box). */
 export function boxPaints(style: StyleMap): boolean {
   return Boolean(
@@ -420,6 +519,8 @@ export function runsText(runs: readonly Run[]): string {
 /** The plain text of any node (blocks and items joined by line breaks). */
 export function nodeText(node: SlideNode): string {
   switch (node.kind) {
+    case 'shape':
+      return node.label ? nodeText(node.label) : '';
     case 'text':
       return runsText(node.runs);
     case 'list':
@@ -431,6 +532,7 @@ export function nodeText(node: SlideNode): string {
     case 'table':
       return node.rows.map((row) => row.cells.map((cell) => runsText(cell.runs)).join('\t')).join('\n');
     case 'image':
+    case 'svg':
       return node.alt ?? '';
     default:
       return '';

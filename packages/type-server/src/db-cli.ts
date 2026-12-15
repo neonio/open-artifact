@@ -21,8 +21,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
-import { IDEA_DOCUMENT_PATTERN, ideaDocumentProblem } from '@openartifactsai/whiteboard-core';
-import { DbStore, mergePatch, splitPath } from '@openartifactsai/server-sdk/db';
+import { DbStore } from '@openartifactsai/server-sdk/db';
 import { clearAsking, resetEdits } from './agent.ts';
 import { detectType } from './server.ts';
 import { TYPES, contentDirOf, type TypeName } from './types.ts';
@@ -128,24 +127,6 @@ export function resolveFileRefs(value: unknown, where: string): unknown {
   return out;
 }
 
-/** Refuses a batch that would leave a saved idea the page cannot show (whiteboard). */
-function checkIdeas(store: DbStore, writes: unknown[]): void {
-  for (const write of writes) {
-    if (!isPlain(write) || (write.op !== 'set' && write.op !== 'update')) continue;
-    const named = write.path ?? (write.collection != null && write.doc_id != null ? `${String(write.collection)}/${String(write.doc_id)}` : '');
-    let path: string;
-    try {
-      path = splitPath(String(named), 'doc').join('/');
-    } catch {
-      continue; // the store reports a bad path
-    }
-    if (!IDEA_DOCUMENT_PATTERN.test(path) || !isPlain(write.data)) continue;
-    const data = write.op === 'update' ? mergePatch(store.readDoc(path) ?? {}, write.data) : write.data;
-    const problem = ideaDocumentProblem(data, path);
-    if (problem) throw new Refusal(problem.code, `${problem.message} Nothing was written.`);
-  }
-}
-
 /** `write-db <dir> <json|file|->`: applies the writes all-or-nothing and prints the results. */
 export async function cmdWriteDb(positional: string[]): Promise<number> {
   const source = positional[1];
@@ -168,7 +149,6 @@ export async function cmdWriteDb(positional: string[]): Promise<number> {
         if (typeof write.file_path === 'string' && write.file_path && !isAbsolute(write.file_path)) write.file_path = resolve(write.file_path);
         if (write.data !== undefined) write.data = resolveFileRefs(write.data, `writes[${index}].data`);
       }
-      checkIdeas(store, writes);
       const problem = TYPES[type].writesProblem?.(
         writes,
         (path) => store.readDoc(path),
@@ -176,7 +156,8 @@ export async function cmdWriteDb(positional: string[]): Promise<number> {
       );
       if (problem) throw new Refusal(problem.code, `${problem.message} Nothing was written.`);
     }
-    console.log(JSON.stringify({ writes: store.writeDb(writes) }, null, 2));
+    const { documentProblem } = TYPES[type];
+    console.log(JSON.stringify({ writes: store.writeDb(writes, documentProblem ? { documentProblem } : {}) }, null, 2));
     return 0;
   } catch (error) {
     return refused(error);

@@ -7,6 +7,7 @@
  * is reset, so the result looks like the source.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { formatHex, parseColor, rgbaToOklch } from '@openartifactsai/ui/color';
 import type { CanvasNote, NoteColor } from '@openartifactsai/design-core';
 import { DEFAULT_STICKY, NOTE_PALETTE, noteColor, noteFontSize, noteStroke } from './notes.ts';
@@ -696,21 +697,21 @@ export function pastedBoardRadius(copied: CopiedStyle): number | undefined | nul
 /* ------------------------------- what is said ------------------------------- */
 
 export const STYLE_CLIPBOARD_TEXT = {
-  copied: 'Properties copied',
-  copyFailed: 'Couldn’t copy the properties. Try again.',
-  justOne: 'Select just one element to copy its properties',
-  nothing: 'This element has no properties to copy.',
-  copyFirst: 'Copy an element’s properties first.',
-  selectTargets: 'Select the elements to paste the properties onto.',
-  component: 'This is part of a component. Open the component to copy or paste properties there.',
-  pasteFailed: 'Couldn’t paste the properties. Try again.',
+  copied: uiText('Properties copied'),
+  copyFailed: uiText('Couldn\u2019t copy the properties. Try again.'),
+  justOne: uiText('Select just one element to copy its properties'),
+  nothing: uiText('This element has no properties to copy.'),
+  copyFirst: uiText('Copy an element\u2019s properties first.'),
+  selectTargets: uiText('Select the elements to paste the properties onto.'),
+  component: uiText('This is part of a component. Open the component to copy or paste properties there.'),
+  pasteFailed: uiText('Couldn\u2019t paste the properties. Try again.'),
 };
 
 /** What a paste says: how many took the properties, and how many couldn’t. */
 export function pasteReport(pasted: number, refused: number): string {
-  if (!refused) return pasted === 1 ? 'Properties pasted' : `Properties pasted onto ${pasted} elements`;
-  if (!pasted) return refused === 1 ? 'The copied properties can’t be pasted onto this element.' : 'The copied properties can’t be pasted onto these elements.';
-  return refused === 1 ? 'Properties pasted. 1 element couldn’t take them.' : `Properties pasted. ${refused} elements couldn’t take them.`;
+  if (!refused) return pasted === 1 ? uiText('Properties pasted') : uiFormat`Properties pasted onto ${pasted} elements`;
+  if (!pasted) return refused === 1 ? uiText('The copied properties can\u2019t be pasted onto this element.') : uiText('The copied properties can\u2019t be pasted onto these elements.');
+  return refused === 1 ? uiText('Properties pasted. 1 element couldn\u2019t take them.') : uiFormat`Properties pasted. ${refused} elements couldn\u2019t take them.`;
 }
 
 /* ---------------------------------- storage ---------------------------------- */

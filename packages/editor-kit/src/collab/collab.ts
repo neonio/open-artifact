@@ -2,14 +2,15 @@
  * Collaboration glue for any editor: what the Shell draws for comments and
  * history (its Comment and History buttons), the Shell's commands for them,
  * which of the two panels is open on the right, and the keys of comment
- * mode (C toggles it, Esc closes a composer, then a card, then the mode).
+ * mode (C toggles it, Esc closes a composer, then a card, then the mode),
+ * and the annotation tools' keys when the comments have them.
  *
  * Editor-agnostic: the editor says
  * whether its comment surface is showing and how to comment on its
  * selection ({@link CollabAdapter}).
  */
 
-import type { ChromeCommand, ChromeReport, CommentThread } from '@openartifactsai/runtime';
+import type { AnnotateTool, ChromeCommand, ChromeReport, CommentThread } from '@openartifactsai/runtime';
 import { openMessageCount } from './comments.ts';
 
 /** What an editor tells the glue. */
@@ -35,11 +36,29 @@ export interface CollabKey {
   meta: boolean;
   shift: boolean;
   alt: boolean;
+  /** Held down (an auto-repeat). */
+  repeat?: boolean;
 }
 
 
 
 
+/**
+ * The annotation tools as the glue drives them: an `AnnotateController` (`comments.annotate`), or an editor's own of
+ * the same shape.
+ */
+export interface CollabAnnotate {
+  /** The tools can be used now. */
+  ready(): boolean;
+  /** The tool comment mode starts with (the Shell's `comments_mode` `tool`). */
+  setTool(tool: AnnotateTool): void;
+  /** Keys of the tools (V, P, R, O, A, L, T, undo, redo, the selection); returns whether the key was taken. */
+  key(press: CollabKey): boolean;
+  /** Escape: drops a press or the selection; returns whether it did. */
+  escape(): boolean;
+  /** Ends comment mode, asking first when marks are not posted. */
+  requestClose(): void;
+}
 
 export type CollabAsideKind = 'history' | null;
 
@@ -74,6 +93,8 @@ export interface CollabComments {
     setDraft(draft: null): void;
   }>;
   canComment(): boolean;
+  /** The annotation tools, when comment mode has them. */
+  annotate?: CollabAnnotate;
 }
 
 /** The version history the glue drives: a {@link HistoryController}, or an editor's own of the same shape. */
@@ -109,6 +130,11 @@ export function createCollab({ comments, history, adapter }: { comments: CollabC
     state.setListOpen(next);
     if (next && history.store.getState().open) history.toggle(false);
   };
+  /** Comment mode off: through the tools, which ask first about marks not posted. */
+  const closeMode = (): void => {
+    if (comments.annotate) comments.annotate.requestClose();
+    else comments.store.getState().setOn(false);
+  };
   const toggleHistoryPanel = (open?: boolean): void => {
     const next = open ?? !history.store.getState().open;
     history.toggle(next);
@@ -120,7 +146,9 @@ export function createCollab({ comments, history, adapter }: { comments: CollabC
       const c = comments.store.getState();
       const h = history.store.getState();
       return {
-        ...(c.available ? { comments: { available: true, on: c.on, open: c.listOpen, count: openMessageCount(c.threads), pageButton: adapter.pageButton ?? false } } : {}),
+        ...(c.available
+          ? { comments: { available: true, on: c.on, open: c.listOpen, count: openMessageCount(c.threads), pageButton: adapter.pageButton ?? false, ...(comments.annotate ? { annotate: true } : {}) } }
+          : {}),
         ...(h.available ? { history: true } : {}),
       };
     },
@@ -139,9 +167,15 @@ export function createCollab({ comments, history, adapter }: { comments: CollabC
         case 'comments_mode': {
           const state = comments.store.getState();
           if (!state.available) return true;
-          const on = command.on ?? !state.on;
-          if (on && !adapter.onSurface()) adapter.showSurface?.();
-          state.setOn(on);
+          const on = command.on ?? (command.tool ? true : !state.on);
+          if (!on) {
+            if (state.on && comments.annotate) comments.annotate.requestClose();
+            else state.setOn(false);
+            return true;
+          }
+          if (!adapter.onSurface()) adapter.showSurface?.();
+          state.setOn(true);
+          if (command.tool) comments.annotate?.setTool(command.tool);
           return true;
         }
         case 'comments_list':
@@ -175,15 +209,21 @@ export function createCollab({ comments, history, adapter }: { comments: CollabC
       const state = comments.store.getState();
       if (!state.available) return false;
       if (press.key === 'Escape') {
+        if (state.on && comments.annotate?.escape()) return true;
         if (state.draft !== null) state.setDraft(null);
         else if (state.active) state.setActive(null);
-        else if (state.on) state.setOn(false);
+        else if (state.on) closeMode();
         else return false;
         return true;
       }
+      if (state.on && comments.annotate?.key(press)) return true;
       const letter = press.code?.startsWith('Key') ? press.code.slice(3).toLowerCase() : press.key.toLowerCase();
       if (letter === 'c' && !press.meta && !press.alt && !press.shift) {
         if (!comments.canComment() || !adapter.onSurface()) return false;
+        if (state.on && comments.annotate) {
+          closeMode();
+          return true;
+        }
         if (adapter.requestCommentMode) return adapter.requestCommentMode(!state.on);
         state.setOn(!state.on);
         return true;

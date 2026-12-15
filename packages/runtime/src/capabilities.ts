@@ -36,13 +36,13 @@ import type {
   DocTabResponse,
   DocVersionResponse,
 } from './doc-api.ts';
-import type { ArtifactRequest, SelectionSnapshot, SelectionSnapshotItem } from '@openartifactsai/protocol';
+import type { AgentSessionInfo, ArtifactRequest, CommentAnnotation, CommentAnnotationInput, SelectionSnapshot, SelectionSnapshotItem } from '@openartifactsai/protocol';
 import type { SampleCapability } from './sample.ts';
 
-export type { SelectionSnapshot, SelectionSnapshotItem };
+export type { AgentSessionInfo, SelectionSnapshot, SelectionSnapshotItem };
 
 /** Version of the capability contract described in this file. */
-export const CONTRACT_VERSION = '1.8.0';
+export const CONTRACT_VERSION = '1.9.0';
 
 /* -------------------------------------------------------------------------- */
 /* Errors                                                                     */
@@ -167,9 +167,22 @@ export interface SystemCopyStatus {
   removed: number;
 }
 
+/** What the host knows of an artifact a link points at. */
+export interface LinkedArtifact {
+  title: string;
+  /** Its type's id (`slides`, `docs`, …). */
+  type: string;
+}
+
 export interface ArtifactCapability {
   /** Compare or refresh an installed design system from its recorded source. */
   systemCopy?(namespace: string, action: 'status' | 'sync'): Promise<SystemCopyStatus>;
+  /**
+   * The title and type of the artifacts these links point at (since 1.9.0), by each link as given; links that name
+   * no artifact the host knows are left out. Up to 200 links a call. Absent where the host cannot tell (a guest's
+   * page, a hosted copy).
+   */
+  info?(links: readonly string[]): Promise<Record<string, LinkedArtifact>>;
   /** Stable artifact id. */
   readonly id: string;
   /** Current title as recorded by the host. */
@@ -326,15 +339,27 @@ export interface AgentStatus {
   requests?: ArtifactRequest[];
   /** A place the agent asked open pages to bring into view a moment ago (since 1.7.0). Left out: none. */
   shows?: AgentView;
+  /**
+   * The owner session as the person knows it in its app: the app, the session's title there, its model and reasoning
+   * effort, so a page can say where what is sent goes and who works on it. Only the owner's pages on this computer get
+   * it; left out when nothing is known.
+   */
+  session?: AgentSessionInfo;
 }
 
 /**
- * A place the agent asks the open pages to show (`open-artifacts show`): artboards, a page, an area, or a few words
+ * A place the agent asks the open pages to show: a dashboard selection, artboards, a page, an area, or a few words
  * inside one artboard. Names and words come from the agent: a page only looks them up.
  */
 export interface AgentView {
   /** Differs with each request: a page acts on each value once, and not on the one it finds when it opens. */
   n: number;
+  /** Dashboard element ids, in order of preference. */
+  at?: string[];
+  /** Dashboard tab or section containing the selection. */
+  in?: string;
+  /** Filter suggestions for the owner's open dashboard. Each page checks them against its current queries. */
+  filters?: JsonRecord;
   /** Artboards, by their paths under `project/` (at most 64). */
   boards?: string[];
   /** A page, by its id or its name. */
@@ -426,6 +451,9 @@ export interface DownloadsCapability {
    * ask, the host decides whether the person may export, and there is no size limit but the browser's.
    */
   readonly browser?: boolean;
+  /** A site's latest export decision for displaying controls. Call check before doing the work and save to deliver. */
+  readonly allowed?: boolean;
+  onPermission?(listener: (allowed: boolean) => void): () => void;
   /**
    * Where `browser` is true: resolves when the person may export now, else rejects with `not_writer` and the host's
    * words. For an export that is not a file (a print): it follows the same switch. That keeps the product's own
@@ -581,6 +609,11 @@ export interface CommentMessage {
   joined?: boolean;
   /** The message assigned the thread to this person; `null`: it left the thread unassigned. */
   assignee?: string | null;
+  /**
+   * What the person drew with the message, and the picture taken when they posted it (`picture` names its files under
+   * `_comments/<message id>/`: read them with {@link CommentsCapability.asset}).
+   */
+  annotation?: CommentAnnotation;
 }
 
 /** What {@link CommentsCapability.sendToAgent} takes besides the thread. */
@@ -608,7 +641,12 @@ export interface CommentEditOptions {
 export interface CommentReplyOptions extends CommentEditOptions {
   /** Assigns the thread to this person with the reply (`null`: unassigns it). */
   assignee?: string | null;
+  /** Marks drawn with the reply, and their picture (see {@link CommentCreate.annotation}). */
+  annotation?: CommentAnnotationInput;
 }
+
+/** The files of an annotated message's picture that {@link CommentsCapability.asset} reads. */
+export type CommentAssetFile = 'marked.png' | 'thumb.webp';
 
 /** Where a thread stands with the agent. */
 export interface CommentAgentState {
@@ -621,6 +659,11 @@ export interface CommentAgentState {
 /** A comment thread. */
 export interface CommentThread {
   id: string;
+  /**
+   * The thread's stable number (`#12` on its pin and in lists): given when it is created, never reused, and kept when
+   * other threads are resolved or deleted. Left out by an older host.
+   */
+  n?: number;
   /**
    * The type's own anchor, serialized (a board stores a JSON object naming
    * an element and an offset). Opaque to the host.
@@ -651,6 +694,12 @@ export interface CommentCreate {
   to?: string[];
   /** Assigns the new thread to this person. */
   assignee?: string;
+  /**
+   * Marks drawn with the first message, with the picture taken when it is posted (base64 PNG and thumbnail). The host
+   * checks them against `ANNOTATION_LIMITS`, keeps the picture under `_comments/<message id>/` and answers the message
+   * with its stored {@link CommentAnnotation}. `text` may be empty when there are marks.
+   */
+  annotation?: CommentAnnotationInput;
 }
 
 /** Options of {@link CommentsCapability.move}. */
@@ -680,6 +729,12 @@ export interface CommentsCapability {
   remove(threadId: string, messageId?: string): Promise<void>;
   /** Hands the thread to the agent (status `pending` until it reads it; `unasked` keeps the status). */
   sendToAgent(threadId: string, options?: CommentSendOptions): Promise<CommentThread>;
+  /**
+   * The bytes of an annotated message's picture (`marked.png`) or thumbnail (`thumb.webp`), as `history.readBytes`
+   * reads a file. `not_found` when the message has none. Every host this runtime ships has it; optional so that a
+   * capability made by hand (a test's, an older page's) need not.
+   */
+  asset?(threadId: string, messageId: string, file: CommentAssetFile): Promise<Uint8Array>;
   /** Subscribes to the full thread list whenever anyone changes it. */
   onChange(listener: (threads: CommentThread[]) => void): () => void;
 }

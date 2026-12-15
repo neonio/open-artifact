@@ -1,0 +1,36 @@
+{
+  "name": "opencode-open-artifacts",
+  "version": "0.28.5",
+  "description": "Open Artifacts in OpenCode 2: the Artifact, ArtifactData and ArtifactComments tools, comments on artifact pages waking the OpenCode session that made them, the open-artifacts skill, and /open-artifacts <type> to make a new one.",
+  "private": true,
+  "type": "module",
+  "keywords": [
+    "opencode-plugin",
+    "opencode",
+    "open-artifacts",
+    "artifacts"
+  ],
+  "exports": {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "src",
+    "dist",
+    "README.md",
+    "README.zh-CN.md"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@openartifactsai/cli": "0.28.5",
+    "@openartifactsai/harness-kit": "0.28.5",
+    "@openartifactsai/protocol": "0.28.5"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "license": "Apache-2.0"
+}

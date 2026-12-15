@@ -54,13 +54,13 @@ export function describeToolbarTabStop(toolbar: HTMLElement, hintId: string) {
   };
 }
 export function useToolbarArrowKeysHint() {
-  let hintId = React.useId();
-  // React 19 calls a ref that returns a cleanup with the element only, but its type allows `null`.
-  let toolbarRef = React.useCallback(
-    (toolbar: HTMLElement | null) => (toolbar === null ? undefined : describeToolbarTabStop(toolbar, hintId)),
-    [hintId],
-  );
-  if (!React.useSyncExternalStore(subscribeSheetMedia, likelyHasKeyboard, () => false))
+  let hintId = React.useId(),
+    // React 19 calls a ref that returns a cleanup with the element only, but its type allows `null`.
+    toolbarRef = React.useCallback(
+      (toolbar: HTMLElement | null) => (toolbar === null ? undefined : describeToolbarTabStop(toolbar, hintId)),
+      [hintId],
+    );
+  if (!React.useSyncExternalStore(subscribeSheetMedia, likelyHasKeyboard, () => !1))
     return {
       sentence: null,
       ofToolbar: {},

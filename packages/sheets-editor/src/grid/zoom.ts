@@ -122,6 +122,27 @@ export const zoomToFit = (content: SizeOnPage, room: SizeOnPage): number =>
     ),
   );
 export const isSameZoom = (zoom: number, other: number): boolean => Math.abs(zoom - other) < 0.005;
+
+export const MIN_FIT_ZOOM = 0.6;
+export const cellsWidthWithMargins = (cells: Element): number =>
+  cells.getBoundingClientRect().right - (cells.closest('.sheet-with-group-margins') ?? cells).getBoundingClientRect().left;
+export const zoomToFitWidth = (cellsWidth: number, roomWidth: number): number =>
+  Math.max(
+    MIN_FIT_ZOOM,
+    Math.floor(
+      100 *
+        zoomToFit(
+          {
+            width: cellsWidth,
+            height: 0,
+          },
+          {
+            width: roomWidth,
+            height: 1 / 0,
+          },
+        ),
+    ) / 100,
+  );
 export const withFitZoom = (fit: ZoomFit, zoom: number): ZoomFit => ({
   ...fit,
   zoom,

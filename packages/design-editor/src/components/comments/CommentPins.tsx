@@ -2,19 +2,22 @@
  * The Design's comment layers: the shared capture layer and pins
  * (`@openartifactsai/editor-kit`, CommentViews.tsx) wired to the canvas: its camera, its current
  * page, and what lies under a point (an element of an artboard, an
- * artboard, a note, or the empty canvas).
+ * artboard, a note, or the empty canvas). The capture layer also draws the
+ * marks of the annotation tools (services/annotate.ts).
  */
 
 import { useCallback, useEffect, type ReactNode } from 'react';
 import { CommentCapture as SharedCapture, CommentPins as SharedPins } from '@openartifactsai/editor-kit/react';
 import type { DesignAnchor } from '../../lib/comment-anchors.ts';
 import { useDocument } from '../../state/document.ts';
-import { useView } from '../../state/view.ts';
+import { pinChoice } from '../../services/comments.ts';
+import { toWorld, useView } from '../../state/view.ts';
 import { useAgent } from '../../services/agent.ts';
 import { anchorAt, designComments, draggedArea, highlightOf, pinContext, placeOnPage } from '../../services/comments.ts';
 import { liveCamera } from '../../services/engine.ts';
 import { useLiveCamera } from '../../services/camera-frame.ts';
 import { viewportSize } from '../../services/viewport.ts';
+import { chooseSpaceAt } from '../../services/annotate.ts';
 
 /**
  * In comment mode: clicks place threads, drags draw areas, and what a click
@@ -34,6 +37,16 @@ export function CommentCapture(): ReactNode {
     if (!active) useView.getState().setPeek(null);
   }, [active]);
   return (
+    // A press picks where marks go before the tools take it: the artboard under it, or the canvas.
+    <div
+      className="contents"
+      onPointerDownCapture={(event) => {
+        const layer = (event.target as Element | null)?.closest?.('[data-comment-capture]');
+        if (!layer || event.button !== 0) return;
+        const bounds = layer.getBoundingClientRect();
+        chooseSpaceAt(toWorld(liveCamera(), event.clientX - bounds.left, event.clientY - bounds.top));
+      }}
+    >
     <SharedCapture<DesignAnchor>
       comments={designComments}
       enabled={mode === 'canvas'}
@@ -48,6 +61,7 @@ export function CommentCapture(): ReactNode {
       }}
       revision={`${peekBooted}:${layoutTick}`}
     />
+    </div>
   );
 }
 
@@ -61,6 +75,7 @@ export function CommentPins(): ReactNode {
   const canvas = useDocument((s) => s.canvas);
   const boards = useDocument((s) => s.boards);
   const agent = useAgent((s) => s.status);
+  const hidden = pinChoice.usePinsChoice(s => s.hidden);
   const hasPins = designComments.store((s) => s.available && (s.threads.length > 0 || s.draft !== null));
   const camera = useLiveCamera(mode === 'canvas' && hasPins);
   // Pins move with the page, the canvas, artboard sources and their layout.
@@ -68,6 +83,7 @@ export function CommentPins(): ReactNode {
   if (mode !== 'canvas') return null;
   return (
     <SharedPins<DesignAnchor>
+      hideIdle={hidden}
       comments={designComments}
       camera={camera}
       viewport={viewportSize}
@@ -75,7 +91,7 @@ export function CommentPins(): ReactNode {
       highlight={highlightOf}
       anchorAt={anchorAt}
       screenTransform
-      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle }}
+      agent={{ available: agent.available, name: agent.name, wakesIdle: agent.wakesIdle, ...(agent.session ? { session: agent.session } : {}) }}
       // "More comments" tabs keep clear of the corner cards and the foot toolbar.
       insets={toolbarTop ? { top: 104 } : { top: 48, bottom: 64 }}
     />

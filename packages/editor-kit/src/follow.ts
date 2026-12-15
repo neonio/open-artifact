@@ -10,6 +10,10 @@
  * is counted, with the side it lies on, for the "New while the agent works"
  * chip.
  *
+ * When the host keeps the column (`keepsColumn`), the newest item framed
+ * alone is moved up or down to show the items of the run above and below it
+ * too, when they fit at that zoom.
+ *
  * Some items are *minor* (notes beside artboards, arrows between shapes):
  * they are framed with the rest but only counted when nothing else is new.
  *
@@ -79,6 +83,8 @@ export interface FollowHost {
   halt(): void;
   /** Smallest zoom the editor allows. */
   minZoom: number;
+  /** Framing the newest item alone also shows the items of the run in its column. */
+  keepsColumn?(): boolean;
 }
 
 /** What the chip shows. */
@@ -124,6 +130,13 @@ function union(rects: readonly FollowRect[]): FollowRect | undefined {
   return { x, y, w: Math.max(...rects.map((r) => r.x + r.w)) - x, h: Math.max(...rects.map((r) => r.y + r.h)) - y };
 }
 
+/** The spans [a0, a1) and [b0, b1) share some length. */
+const sharesSpan = (a0: number, a1: number, b0: number, b1: number): boolean => Math.max(a0, b0) < Math.min(a1, b1);
+
+function overlaps(a: FollowRect, b: FollowRect): boolean {
+  return sharesSpan(a.x, a.x + a.w, b.x, b.x + b.w) && sharesSpan(a.y, a.y + a.h, b.y, b.y + b.h);
+}
+
 function contains(area: FollowRect, box: FollowRect): boolean {
   const right = area.x + area.w;
   const bottom = area.y + area.h;
@@ -166,6 +179,12 @@ export interface Follower {
   dismiss(): void;
   /** The host's `held` changed: recount. */
   heldChanged(): void;
+  /**
+   * The agent's run ended while following: frames this run's items (those
+   * `only` keeps) once, when they are not all in view, zooming out no
+   * further than `minZoom`.
+   */
+  end(options?: { only?: (key: string) => boolean; minZoom?: number }): void;
   state(): FollowState;
   subscribe(listener: () => void): () => void;
   dispose(): void;
@@ -190,6 +209,8 @@ export function createFollower(host: FollowHost): Follower {
   const holding = new Set<string>();
   let pending: { since: number; atOnce: boolean } | undefined;
   let baseZoom: number | undefined;
+  /** This run's items were framed once it ended. */
+  let endFramed = false;
   let cancelRetry: (() => void) | undefined;
   let cancelHold: (() => void) | undefined;
   let cancelEnd: (() => void) | undefined;
@@ -254,6 +275,17 @@ export function createFollower(host: FollowHost): Follower {
     considered.clear();
     gaveUp = false;
     baseZoom = undefined;
+    endFramed = false;
+  };
+
+  /** `framed` (the item `box`, padded) with the height of the view, centred on the run's items in its column, or else on those it overlaps, when they fit. */
+  const inColumn = (box: FollowRect, framed: FollowRect, zoom: { min: number; max: number }, screen: { w: number; h: number }): FollowRect => {
+    const camera = cameraFor(framed, zoom, screen);
+    const shown = viewOf(camera, screen);
+    const run = fresh.flatMap((key) => boxes.get(key) ?? []);
+    const groups = [run.filter((other) => sharesSpan(other.x, other.x + other.w, shown.x, shown.x + shown.w)), run.filter((other) => overlaps(box, other))];
+    const around = groups.map((group) => union([box, ...group])!).find((rect) => rect.h + (2 * FRAME_PADDING) / camera.zoom <= shown.h);
+    return around === undefined ? framed : { ...framed, y: around.y + around.h / 2 - shown.h / 2, h: shown.h };
   };
 
   /** All fresh items when they fit at the lowest zoom, else the newest unseen main item. */
@@ -269,7 +301,7 @@ export function createFollower(host: FollowHost): Follower {
     const fits = (r: FollowRect) => Math.min(screen.w / padded(r, zoom.min).w, screen.h / padded(r, zoom.min).h) >= zoom.min;
     const newest = (keys: string[]) => [...keys].reverse().find((key) => !isMinor(key)) ?? keys[keys.length - 1];
     const focus = newest(candidates.filter((key) => !seen.has(key))) ?? newest(candidates)!;
-    const target = padded(fits(area) ? area : boxes.get(focus)!, zoom.max);
+    const target = fits(area) ? padded(area, zoom.max) : host.keepsColumn?.() === true ? inColumn(boxes.get(focus)!, padded(boxes.get(focus)!, zoom.max), zoom, screen) : padded(boxes.get(focus)!, zoom.max);
     for (const key of fresh) {
       considered.add(key);
       const box = boxes.get(key);
@@ -454,6 +486,21 @@ export function createFollower(host: FollowHost): Follower {
       refresh();
     },
     heldChanged: refresh,
+    end(options = {}) {
+      if (working || endFramed || !state.following || held()) return;
+      endFramed = true;
+      const area = union(fresh.flatMap((key) => (options.only?.(key) ?? true ? (boxes.get(key) ?? []) : [])));
+      if (!area || contains(view(), area)) return;
+      const zoom = host.camera().zoom;
+      const min = Math.min(Math.max(host.minZoom, options.minZoom ?? host.minZoom), zoom);
+      const screen = host.screen();
+      const pad = Math.min(FRAME_PADDING, screen.w / 30);
+      const fit = Math.min(screen.w / Math.max(1, area.w + (2 * pad) / zoom), screen.h / Math.max(1, area.h + (2 * pad) / zoom));
+      const scale = Math.max(min, Math.min(zoom, fit));
+      cancelPending();
+      host.go(cameraFor({ x: area.x - pad / scale, y: area.y - pad / scale, w: area.w + (2 * pad) / scale, h: area.h + (2 * pad) / scale }, { min, max: zoom }, screen));
+      refresh();
+    },
     state: () => state,
     subscribe(listener) {
       listeners.add(listener);

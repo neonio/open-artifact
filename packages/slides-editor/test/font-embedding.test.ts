@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import decompress from 'woff2-encoder/decompress';
+import { checkWoff2 } from '../src/services/export/woff2.ts';
 import { describe, it } from 'node:test';
 import {
   collectFontUses,
@@ -262,6 +265,55 @@ describe('font embedding: fetching and the budget', () => {
       },
     };
   }
+
+  it('validates the directory before starting a decoder and checks permissions after decoding', async () => {
+    const file = readFileSync(new URL('../../../node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2', import.meta.url));
+    const variable = readFileSync(new URL('../../../node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', import.meta.url));
+    const files = { Math: file, Inter: variable, Torn: file.subarray(0, -3), Restricted: file };
+    const uses = new Map(Object.keys(files).map(name => use(name, 'Test')));
+    const faces = Object.keys(files).map(family => ({ family, src: family }));
+    const unpacked: Uint8Array[] = [];
+    const result = await embedDeckFonts(uses, faces, {
+      ...fetchers({}, () => null),
+      readFile: async src => files[src as keyof typeof files],
+      async unpackWoff2(input) {
+        unpacked.push(input);
+        return unpacked.length === 3 ? makeFont({ fsType: 2 }) : decompress(input);
+      },
+    });
+    assert.deepEqual(unpacked, [file, variable, file]);
+    assert.deepEqual(result.families.map(f => f.outcome), ['carried', 'variable', 'corrupt', 'licence']);
+    assert.equal(result.fonts.length, 1);
+    assert.equal(result.fonts[0]!.covered?.has(84), true);
+    assert.match(fontNoticeText(result)!, /Math/);
+
+    const oversized = Buffer.from(file);
+    oversized.writeUInt32BE(32 * 1024 ** 2 + 1, 16);
+    assert.throws(() => checkWoff2(oversized));
+    const invalid = Buffer.from(file);
+    invalid.fill(255, 49, 54);
+    assert.throws(() => checkWoff2(invalid));
+    assert.throws(() => checkWoff2(file.subarray(0, 16)));
+  });
+
+  it('keeps the fast families if a local reader never returns and skips expensive over-budget decodes', async () => {
+    let decoded = 0;
+    const files = ['Canary', 'Large', 'Local'];
+    const result = await embedDeckFonts(new Map(files.map(name => use(name, 'AB'))), files.map(family => ({ family, src: family })), {
+      ...fetchers({}, () => null),
+      deadlineMs: 20,
+      budget: 4096,
+      async readFile(src) {
+        if (src === 'Local') return new Promise(() => {});
+        if (src === 'Large') return readFileSync(new URL('../../../node_modules/katex/dist/fonts/KaTeX_Main-Regular.woff2', import.meta.url));
+        return makeFont({ family: src });
+      },
+      async unpackWoff2() { ++decoded; return makeFont(); },
+    });
+    assert.equal(decoded, 0);
+    assert.deepEqual(result.families.map(f => f.outcome), ['carried', 'budget', 'slow']);
+    assert.equal(result.fonts.length, 1);
+  });
 
   it('carries open fonts and leaves out the rest with a reason', async () => {
     const uses = new Map([use('Inter', 'Hello world, this is long'), use('Closed', 'Hi'), use('Wavy', 'Hey'), use('Locked', 'Yo'), use('Gone', 'Ok'), use('Arial', 'Not declared')]);

@@ -1,43 +1,17 @@
 import type { EngineCellTable, SheetId, ValueContents } from '@openartifactsai/sheets-core';
-import {
-  isSameByJson,
-  allOwnFilters,
-  lookStampOfWorkbook,
-  ownFilterTableArea,
-  filterTableOfCellTable,
-  filterTableAtCell,
-  withOwnFilterNotice,
-  refreshStaleOwnFilters,
-  addOwnFilterForTable,
-  ownFilterAtCell,
-  ownFiltersOfSheet,
-  applyOwnFilter,
-  ownFilterByKey,
-  putOwnFiltersInForce,
-  lookAgainAtOwnFilters,
-  indexRangeOfArea,
-  clearOwnSortByKey,
-  lookAtOwnFilter,
-  haveFilterColumnsChanged,
-  lookAtOwnSort,
-  addOwnFilter,
-  ownFilterFromAnswer,
-  ownFilterKeyForTable,
-  isOwnFilterOfConnectedTable,
-  takeOwnRowOrderFromSorts,
-  saidOfSortBy,
-  NEVER_LOOKED_AT,
-  isOwnFilterKeyUnused,
-} from './own-filters.ts';
+import { isSameByJson, allOwnFilters, lookStampOfWorkbook, ownFilterTableArea, filterTableOfCellTable, filterTableAtCell, withOwnFilterNotice, refreshStaleOwnFilters, addOwnFilterForTable, ownFilterAtCell, ownFiltersOfSheet, applyOwnFilter, ownFilterByKey, putOwnFiltersInForce, lookAgainAtOwnFilters, indexRangeOfArea, clearOwnSortByKey, lookAtOwnFilter, haveFilterColumnsChanged, lookAtOwnSort, addOwnFilter, ownFilterFromAnswer, ownFilterKeyForTable, isOwnFilterOfConnectedTable, takeOwnRowOrderFromSorts, saidOfSortBy, NEVER_LOOKED_AT, isOwnFilterKeyUnused, areOwnFiltersInForce, setOwnFiltersOfSheet } from './own-filters.ts';
 import { placedTablesOfSheet, tableKeyOf, areaOfFilteredTable, indexRangesOverlap } from './finding.ts';
 import { hasNoUnformattedMark } from '../grid/sticky-headers.ts';
 import { selectedArea, mergedAreaOrCellOf, isSameArea, activeAnchorCell } from '../selection/model.ts';
+import type { CellArea } from '../selection/model.ts';
+import type { FilterLine } from './filter-model.ts';
 import { isAreaWithin } from '../selection/several-ranges.ts';
 import { clearPassingNotice } from '../state/transitions.ts';
 import { withValueFilter, withValueExcluded, filterWithoutEntry } from './filter-model.ts';
 import { areasOverlap } from '../model/workbook.ts';
-import { keepSelectionOnShownRows } from './filtered-rows.ts';
+import { keepSelectionOnShownRows, cellTableAt, cellTableDeclaredAs } from './filtered-rows.ts';
 import { findSheetById, clampScrollOfView } from '../grid/layout.ts';
+import { namedViewsOfOwnFilter } from './named-view-model.ts';
 import { isCellShownBlank } from '../format/shown-text.ts';
 import { cellValueOf } from '../model/cell-values.ts';
 import type { FilteredTableArea } from './finding.ts';
@@ -53,7 +27,7 @@ export interface OwnFilterToKeep extends Pick<OwnFilter, 'cellTableId' | 'cellTa
   sortBy: SortKeyOfColumn[] | null;
 }
 export function isCellTableUndeclaredButSure(reads: WorkbookReads, { cellTable, table }: Pick<FilterTable, 'cellTable' | 'table'>): boolean {
-  const found = reads.cellTableAt({
+  const found =cellTableAt(reads,{
     sheetId: table.sheetId,
     rowId: cellTable.headerRows.firstRow,
     columnId: cellTable.firstColumn,
@@ -166,7 +140,7 @@ export function cellTableWithFooterFromSelection(
   };
 }
 export function filterTableForSelection(state: PageState, reads: WorkbookReads): FilterTable | null {
-  const cellTableEntry = reads.cellTableAt(activeAnchorCell(state, reads));
+  const cellTableEntry =cellTableAt(reads,activeAnchorCell(state, reads));
   const filterTable = filterTableOfCellTable(cellTableEntry);
   if (isOneCellSelected(state, reads)) return filterTable;
   const area = filterTable === null ? selectedArea(state, reads) : null;
@@ -177,7 +151,7 @@ export function filterTableForSelection(state: PageState, reads: WorkbookReads):
     (cellTableEntry !== null && cellTableEntry.cellTableId !== null) || selectionMatchesFilterTable(state, reads, filterTable);
   const cellTable =
     cellTableWithFooterFromSelection(state, reads, filterTable) ?? (isTableSettled ? null : cellTableFromSelection(state, reads));
-  return cellTable === null ? filterTable : filterTableOfCellTable(reads.cellTableDeclaredAs(state.sheetId, cellTable));
+  return cellTable === null ? filterTable : filterTableOfCellTable(cellTableDeclaredAs(reads,state.sheetId, cellTable));
 }
 export function toggleOwnFilterOnSelection(state: PageState, reads: ReadsWithTextMeasurer): PageState {
   const filterTable = filterTableForSelection(state, reads);
@@ -428,6 +402,72 @@ export function clearFilterKeepingOwnSort(state: PageState, reads: ReadsWithText
   let ownFilters = ownFiltersOfSheet(state, sheetId).map((other) => (other.key === ownFilter.key ? sortKept : other));
   return putOwnFiltersInForce({ ...state, ownFilterList: null }, reads, sheetId, ownFilters);
 }
+
+/** Removes the line of a table's filter that asks what `asks` asks, if the filter has one. */
+export function removeOwnFilterLineLike(state: PageState, reads: ReadsWithTextMeasurer, tableKey: string, asks: FilterLine): PageState {
+  let lineIndex = (ownFilterByKey(state, tableKey)?.filter?.allOf ?? []).findIndex((line) => isSameByJson(line, asks));
+  return lineIndex === -1 ? state : removeOwnFilterLine(state, reads, tableKey, lineIndex);
+}
+
+export function hasNamedViewsOfTable(state: PageState, reads: WorkbookReads, tableKey: string): boolean {
+  let ownFilter = ownFilterByKey(state, tableKey);
+  return ownFilter !== null && (namedViewsOfOwnFilter(reads, ownFilter)?.length ?? 0) > 0;
+}
+
+/** Looks again at a sheet's filters; when that would take them out of force, the rows they hid stay hidden. */
+export function lookAgainAtFiltersOfSheet(state: PageState, reads: ReadsWithTextMeasurer, sheetId: SheetId): PageState {
+  let lookedAgain = lookAgainAtOwnFilters(state, reads, 'look', sheetId),
+    [before, after] = [ownFiltersOfSheet(state, sheetId), ownFiltersOfSheet(lookedAgain, sheetId)];
+  if (!(areOwnFiltersInForce(state, reads, sheetId, before) && !areOwnFiltersInForce(lookedAgain, reads, sheetId, after))) return lookedAgain;
+  let ownFilters = after.map((ownFilter) => {
+    let was = before.find(({ key }) => key === ownFilter.key);
+    return was === void 0 || was.filter !== ownFilter.filter
+      ? ownFilter
+      : Object.assign({}, ownFilter, {
+          rows: was.rows,
+          lookedAtAsOf: was.lookedAtAsOf,
+        });
+  });
+  return setOwnFiltersOfSheet(lookedAgain, sheetId, ownFilters);
+}
+
+/** The cells next to a filtered table whose edits would change it: the column past its right side, and the row under it when it has no footer. */
+export function filteredTableBodyAreas(reads: WorkbookReads, ownFilter: TableToFilter & Pick<FilterTable, 'liveCellTable'>): CellArea[] {
+  let area = areaOfFilteredTable(reads, ownFilter);
+  if (area === null) return [];
+  let { topRowIndex, rowCount, leftColumnIndex, columnCount, rowIndexOfButtons } = area,
+    columnPast: CellArea = {
+      topRowIndex,
+      rowCount: rowIndexOfButtons - topRowIndex + 1,
+      leftColumnIndex: leftColumnIndex + columnCount,
+      columnCount: 1,
+    },
+    rowUnder: CellArea = {
+      ...area,
+      topRowIndex: topRowIndex + rowCount,
+      rowCount: 1,
+    };
+  return (ownFilter.liveCellTable?.footerRows ?? null) === null ? [rowUnder, columnPast] : [columnPast];
+}
+
+/** The sheet whose filters an edit touched beside a table not looked at since, so they are looked at again; `null` when none was. */
+export function guardOwnFiltersAfterEdit(state: PageState, reads: WorkbookReads, event: PageEvent): SheetId | null {
+  let changed =
+    event.kind === 'editAnswered' && event.outcome.kind === 'editQueued'
+      ? event.outcome.placeChanged
+      : event.kind === 'undoOrRedoAnswered' && event.outcome.kind === 'made'
+        ? event.outcome.changed
+        : null;
+  if (changed === null || changed.area === null) return null;
+  let { sheetId, area } = changed;
+  return ownFiltersOfSheet(state, sheetId).some(
+    (ownFilter) =>
+      ownFilter.lookedAtAsOf !== lookStampOfWorkbook(state) &&
+      filteredTableBodyAreas(reads, ownFilter).some((beside) => areasOverlap(beside, area) && doesAreaShowColumnsIn(reads, sheetId, beside)),
+  )
+    ? sheetId
+    : null;
+}
 export const ownFilterOfTable = (state: Pick<PageState, 'ownFilters'>, filterTable: FilterTable): OwnFilter | null =>
   ownFiltersOfSheet(state, filterTable.table.sheetId).find(
     (ownFilter) =>
@@ -441,12 +481,32 @@ export const filterValueOfCell = (reads: WorkbookReads, cellId: CellId): ValueCo
   const cell = reads.cellOnShowIn(cellId);
   return isCellShownBlank(cell) ? null : cellValueOf(cell);
 };
+
+export let clearUnusedOwnFilter = (state: PageState, reads: ReadsWithTextMeasurer, tableKey: string): PageState =>
+  isOwnFilterKeyUnused(state, tableKey) && !hasNamedViewsOfTable(state, reads, tableKey)
+    ? clearOwnFilters(state, reads, {
+        tableKey,
+      })
+    : state;
 export const dropUnusedOwnFilter = (state: PageState, reads: ReadsWithTextMeasurer, key: string): PageState =>
-  isOwnFilterKeyUnused(state, key)
+  isOwnFilterKeyUnused(state, key) && ownFilterByKey(state, key)?.namedViewInHand === null
     ? clearOwnFilters(state, reads, {
         tableKey: key,
       })
     : state;
+
+/** Whether any row of an area shows one of the area's columns. */
+export let doesAreaShowColumnsIn = (
+  reads: Pick<WorkbookReads, 'columnIndexesOnShowIn'>,
+  sheetId: SheetId,
+  { topRowIndex, rowCount, leftColumnIndex, columnCount }: CellArea,
+): boolean =>
+  Array.from(
+    {
+      length: rowCount,
+    },
+    (_, index) => topRowIndex + index,
+  ).some((rowIndex) => reads.columnIndexesOnShowIn(sheetId, rowIndex).some((columnIndex) => columnIndex >= leftColumnIndex && columnIndex < leftColumnIndex + columnCount));
 export const ownFiltersToKeep = (state: Pick<PageState, 'ownFilters'>): OwnFilterToKeep[] =>
   allOwnFilters(state).map(
     ({

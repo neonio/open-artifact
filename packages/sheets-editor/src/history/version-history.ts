@@ -3,6 +3,7 @@ import { withNoEffects, clearPassingNotice, type PageEffect, type PageTransition
 import { commitEntryInPlaceIfEditing } from '../editor/commit-entry.ts';
 import { showChangedPlace } from '../state/edit-answers.ts';
 import { editRefusalReason } from '../model/refusals.ts';
+import { sheetLanguageTag } from '../i18n/messages.ts';
 import type {
   HistoryWhy,
   LookAtVersion,
@@ -940,6 +941,13 @@ export async function readOlderNamedVersions(
 export function olderNamedVersionsBelow({ versions, olderNamed }: Pick<VersionHistoryInPane, 'versions' | 'olderNamed'>): VersionOfWorkbook[] {
   let oldestListed = versions?.at(-1);
   return oldestListed === undefined ? [] : olderNamed.filter(({ revision }) => revision < oldestListed.firstRevision);
+}
+
+/** The text with its first letter in capitals, as the sheet's language writes it; as it is without one. */
+export function capitalizeFirst(text: string): string {
+  let languageTag = sheetLanguageTag(),
+    [first = '', ...rest] = text;
+  return languageTag === void 0 ? text : first.toLocaleUpperCase(languageTag) + rest.join('');
 }
 export const MOST_VERSION_NAME_LENGTH = 100;
 export const MOST_VERSION_NAMES = 100;

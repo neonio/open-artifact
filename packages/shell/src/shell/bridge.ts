@@ -19,9 +19,10 @@
  * - **host**, with the app that embeds the Shell: `shell_hello` to `*` on
  *   load, `host_hello` back, then `shell_ready`, `new_session`,
  *   `open_session`, `close`, `comment_summon`, `place`, `open_external`,
- *   `saved_file` and `saved` (the page's save state, after `shell_ready` and
- *   on each change) to the host's origin; the host may send `goto` with a
- *   place, and `host_hello` again when its theme changes. `host_hello` is
+ *   `saved_file`, `saved` (the page's save state, after `shell_ready` and
+ *   on each change) and `sidebar` (the page's `host_sidebar`, for a host that
+ *   told its sidebar) to the host's origin; the host may send `goto` with a
+ *   place, and `host_hello` again when its theme or sidebar changes. `host_hello` is
  *   taken only from an origin a connected adapter declared
  *   (`caps.open.origins`, read from `/api/open-artifacts.embed` each time; a
  *   failed read keeps the last list read, and only the last hello counts);
@@ -35,9 +36,27 @@
  * read as `openArtifacts` (`legacy-wire.ts`).
  */
 
-import { copyGivenLink, frameDenied } from './actions.ts';
-import { DOC_FRAGMENT, ELEMENT_FRAGMENT, HOST_PROTOCOL, SLIDE_FRAGMENT, pinHostTheme } from '@openartifactsai/protocol';
-import type { ChromeCommand, ChromeExportItem, ChromeExportState, ChromeRenameState, PageToShell, ShellToHost, ShellToPage } from '@openartifactsai/protocol';
+import { copyShellLink, frameDenied } from './actions.ts';
+import {
+  BOARD_PAGE_FRAGMENT,
+  DESIGN_PLACE_FRAGMENT,
+  DOC_FRAGMENT,
+  ELEMENT_FRAGMENT,
+  FILM_PLACE_FRAGMENT,
+  GROUP_FRAGMENT,
+  HOST_PROTOCOL,
+  SLIDE_FRAGMENT,
+  pinHostTheme,
+} from '@openartifactsai/protocol';
+import type {
+  ChromeCommand,
+  ChromeExportItem,
+  ChromeExportState,
+  ChromeRenameState,
+  PageToShell,
+  ShellToHost,
+  ShellToPage,
+} from '@openartifactsai/protocol';
 import { CHROME_DRAWS, CHROME_READY_TIMEOUT_MS, adoptLegacyEnvelope, isShellMessage, withLegacyEnvelope } from '@openartifactsai/protocol';
 import { toast } from '@openartifactsai/ui';
 import { mayComment, roleOf } from '../lib/cloud.ts';
@@ -46,11 +65,11 @@ import { t } from '../lib/i18n.ts';
 import { call as brokerCall, setSavedFileListener, want as brokerWant, type PagePost } from './broker.ts';
 import { browserClipboard, createClipboardRelay } from './clipboard.ts';
 import {
-  FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, exportRequestId, frameDeniedReason,
+  FRAME_READY_FALLBACK_MS, RENAME_TIMEOUT_MS, actionOf, browserAddress, exportRequestId, frameDeniedReason,
   hostOf, hostVerdict, inlineView, normalizeReport, readyOnLoad, renameAnswer, sheetPageFragment, showsComments,
   savedMessage, toHostMessage, unansweredRename, type ExportEntry, type HostInfo,
 } from './model.ts';
-import { gotoCommand, placeOf } from './place.ts';
+import { acceptsAnchor, gotoCommand, placeOf } from './place.ts';
 import { onSamplePermission } from './sample-permission.ts';
 import { onSampleCall } from './site-sample.ts';
 import { useShell } from './store.ts';
@@ -180,8 +199,16 @@ export function frameLoaded(): void {
 function sendChromeHello(): void {
   const boot = useShell.getState().boot;
   const standaloneDesign = boot?.type === 'design' && boot.typeServer;
-  const theme = useShell.getState().host?.theme;
-  toPage({ openArtifacts: 'chrome_hello', draws: CHROME_DRAWS.filter(draw => draw !== 'actions' || !standaloneDesign), ...(clipboard ? { clipboard: true } : {}), ...(theme ? { theme } : {}) });
+  const host = useShell.getState().host;
+  const theme = host?.theme;
+  const sidebar = host?.sidebar ?? null;
+  toPage({
+    openArtifacts: 'chrome_hello',
+    draws: CHROME_DRAWS.filter(draw => draw !== 'actions' || !standaloneDesign),
+    ...(clipboard ? { clipboard: true } : {}),
+    ...(theme ? { theme } : {}),
+    ...(sidebar !== null ? { sidebar } : {}),
+  });
 }
 
 /** Sends a chrome message to the page. */
@@ -323,6 +350,16 @@ export function openExternal(url: string): void {
   window.open(url, '_blank', 'noopener');
 }
 
+/**
+ * "Open in browser": the host opens the Shell's address, at the place the page shows, in the computer's browser
+ * (`caps.browser`); without such a host, a new browser tab.
+ */
+export function openInBrowser(): void {
+  const url = browserAddress(location.href, place);
+  if (toHost({ openArtifacts: 'open_browser', url })) return;
+  window.open(url, '_blank', 'noopener');
+}
+
 /** Follows the host's colour scheme and accent: the Shell's root, and the page through `chrome_hello`. */
 function applyTheme(host: HostInfo): void {
   pinHostTheme(document.documentElement, host.theme);
@@ -331,9 +368,10 @@ function applyTheme(host: HostInfo): void {
 /** A `host_hello` was taken: the Shell answers `shell_ready` and its place. */
 function acceptHost(host: HostInfo): void {
   const store = useShell.getState();
+  const before = store.host;
   store.setHost(host);
   applyTheme(host);
-  if (host.theme) sendChromeHello();
+  if (host.theme || host.sidebar !== (before?.sidebar ?? null)) sendChromeHello();
   const boot = store.boot;
   if (!boot) return;
   const ready: ShellToHost = { openArtifacts: 'shell_ready', artifact: boot.url };
@@ -399,13 +437,13 @@ function hostGoto(hash: unknown): void {
 
 function tellPlace(): void {
   const boot = useShell.getState().boot;
-  if (boot && place) toHost({ openArtifacts: 'place', artifact: boot.url, hash: place });
+  if (boot && place !== null) toHost({ openArtifacts: 'place', artifact: boot.url, hash: place });
 }
 
 function onPageMessage(message: PageToShell, event: MessageEvent): void {
   const store = useShell.getState();
   const reported = store.boot ? placeOf(store.boot.type, message) : null;
-  if (reported) {
+  if (reported !== null) {
     place = reported;
     tellPlace();
   }
@@ -418,17 +456,56 @@ function onPageMessage(message: PageToShell, event: MessageEvent): void {
       break;
     case 'copy_slide_link':
       if (store.boot?.type === 'slides' && typeof message.hash === 'string' && SLIDE_FRAGMENT.test(message.hash)) {
-        void copyGivenLink(message.hash);
+        void copyShellLink(message.hash);
       }
       break;
     case 'copy_element_link':
       if (store.boot?.type === 'whiteboard' && typeof message.id === 'string' && ELEMENT_FRAGMENT.test('#element=' + message.id)) {
-        void copyGivenLink('#element=' + message.id);
+        void copyShellLink('#element=' + message.id);
+      }
+      break;
+    case 'copy_group_link':
+      if (store.boot?.type === 'whiteboard' && typeof message.group === 'string' && GROUP_FRAGMENT.test('#group=' + message.group)) {
+        void copyShellLink('#group=' + message.group);
+      }
+      break;
+    case 'copy_board_page_link':
+      if (store.boot?.type === 'whiteboard' && typeof message.page === 'string' && BOARD_PAGE_FRAGMENT.test('#page-' + message.page)) {
+        void copyShellLink('#page-' + message.page);
+      } else if (store.boot?.type === 'design' && typeof message.page === 'string' && message.page.length > 0 && message.page.length <= 200) {
+        // A design page's id is any text: the link carries it encoded (the canvas reads `#page-<id>`).
+        void copyShellLink('#page-' + encodeURIComponent(message.page));
+      }
+      break;
+    case 'copy_design_place_link':
+      if (store.boot?.type === 'design' && typeof message.hash === 'string' && DESIGN_PLACE_FRAGMENT.test(message.hash)) {
+        void copyShellLink(message.hash);
+      }
+      break;
+    case 'copy_dashboard_link':
+      if (store.boot?.type === 'data' && typeof message.hash === 'string' && acceptsAnchor('data', message.hash)) {
+        void copyShellLink(message.hash);
+      }
+      break;
+    case 'copy_moment_link':
+      if (store.boot?.type === 'motion' && typeof message.hash === 'string' && FILM_PLACE_FRAGMENT.test(message.hash)) {
+        void copyShellLink(message.hash);
+      }
+      break;
+    case 'host_sidebar':
+      if (store.host?.sidebar !== null && store.host?.sidebar !== undefined && typeof message.show === 'boolean') {
+        toHost({ openArtifacts: 'sidebar', show: message.show });
+      }
+      break;
+    case 'film_place':
+      // Retain the selected version and watch mode across reloads. The arrival frame is transient.
+      if (reported !== null && location.hash !== reported && (reported || FILM_PLACE_FRAGMENT.test(location.hash))) {
+        history.replaceState(history.state, '', location.pathname + location.search + reported);
       }
       break;
     case 'copy_sheet_link':
       if (store.boot?.type === 'sheets' && typeof message.page === 'string') {
-        void copyGivenLink('#' + new URLSearchParams({ page: message.page }).toString());
+        void copyShellLink('#' + new URLSearchParams({ page: message.page }).toString());
       }
       break;
     case 'sheet_page':
@@ -451,6 +528,13 @@ function onPageMessage(message: PageToShell, event: MessageEvent): void {
         url.searchParams.delete('tab');
         url.hash = message.hash;
         if (url.href !== location.href) history.replaceState(history.state, '', url);
+      }
+      break;
+    case 'page_anchor':
+      // The view a page shows by its fragment: the address follows, so a reload or a copied link opens it again.
+      if ((store.boot?.type === 'page' || store.boot?.type === 'data') && typeof message.hash === 'string'
+        && (message.hash === '' || acceptsAnchor(store.boot.type, message.hash)) && location.hash !== message.hash) {
+        if (message.hash !== '' || acceptsAnchor(store.boot.type, location.hash)) history.replaceState(history.state, '', location.pathname + location.search + message.hash);
       }
       break;
     case 'current_slide':
@@ -604,6 +688,10 @@ export function startBridge(): () => void {
     }
     if (useShell.getState().boot?.type === 'slides' && SLIDE_FRAGMENT.test(location.hash)) command({ cmd: 'goto_slide', hash: location.hash });
     if (useShell.getState().boot?.type === 'whiteboard' && ELEMENT_FRAGMENT.test(location.hash)) command({ cmd: 'goto_element', id: location.hash.slice('#element='.length) });
+    if (useShell.getState().boot?.type === 'whiteboard' && GROUP_FRAGMENT.test(location.hash)) command({ cmd: 'goto_group', group: location.hash.slice('#group='.length) });
+    if (useShell.getState().boot?.type === 'whiteboard' && BOARD_PAGE_FRAGMENT.test(location.hash)) command({ cmd: 'goto_board_page', page: location.hash.slice('#page-'.length) });
+    if (acceptsAnchor(useShell.getState().boot?.type, location.hash)) command({ cmd: 'goto_anchor', hash: location.hash });
+    if (useShell.getState().boot?.type === 'motion' && FILM_PLACE_FRAGMENT.test(location.hash)) command({ cmd: 'goto_moment', hash: location.hash });
   };
   window.addEventListener('hashchange', followPage);
   window.addEventListener('message', onMessage);

@@ -1,3 +1,4 @@
+import { PEOPLE_LIST_GROUP_LABELS } from '../chips/dropdown-presets.ts';
 import type { FontMark } from '../state/initial-state.ts';
 import { translateMessage } from './messages.ts';
 /** A run of characters a cell holds but does not show: the first one, how many, and how they read when spelled out. */
@@ -31,31 +32,11 @@ export function textStyleLabel(textStyle: FontMark): string {
   }
 }
 export const sheetMessages = {
-  comments: (count: number): string =>
-    translateMessage(
-      {
-        defaultMessage: '{count, plural, =0 {Comment} one {Comment (#)} other {Comment (#)}}',
-        id: 'UAqKP0k5te',
-      },
-      {
-        count,
-      },
-    ),
-  openComments: (count: number): string =>
-    translateMessage(
-      {
-        defaultMessage: '{count, plural, one {Comment, # open} other {Comment, # open}}',
-        id: 'IoEOsPCMVh',
-      },
-      {
-        count,
-      },
-    ),
-  barOfReader: () =>
-    translateMessage({
-      defaultMessage: 'Comments',
-      id: 'rTs6g1aJiG',
-    }),
+  comments: (count: number) => PEOPLE_LIST_GROUP_LABELS.comments(count),
+  openComments: (count: number) => PEOPLE_LIST_GROUP_LABELS.openComments(count),
+  barOfReader: () => PEOPLE_LIST_GROUP_LABELS.barOfReader(),
+  comment: () => PEOPLE_LIST_GROUP_LABELS.comment(),
+  hasComment: () => PEOPLE_LIST_GROUP_LABELS.hasComment(),
   cancel: () =>
     translateMessage({
       defaultMessage: 'Cancel',
@@ -223,6 +204,11 @@ export const sheetMessages = {
       defaultMessage: 'Font size',
       id: 'VNysLluajg',
     }),
+  sheetAppearance: () =>
+    translateMessage({
+      defaultMessage: 'Sheet appearance',
+      id: 'mxlabpH3lf',
+    }),
   sheetTheme: () =>
     translateMessage({
       defaultMessage: 'Sheet theme',
@@ -283,6 +269,16 @@ export const sheetMessages = {
       defaultMessage: 'Reset to 100%',
       id: 'JECccUP6rV',
     }),
+  zoomFitToWidth: () =>
+    translateMessage({
+      defaultMessage: 'Fit to width',
+      id: '23NC6fpCdA',
+    }),
+  zoomLeftToPage: () =>
+    translateMessage({
+      defaultMessage: 'Zoom shortcuts enlarge everything',
+      id: 'Dkms9vk+q1',
+    }),
   zoomToChart: () =>
     translateMessage({
       defaultMessage: 'Zoom to chart',
@@ -317,11 +313,6 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: '–',
       id: 'qY8NFW0ADL',
-    }),
-  insert: () =>
-    translateMessage({
-      defaultMessage: 'Insert',
-      id: 'khl0YP8a4D',
     }),
   personCells: () =>
     translateMessage({
@@ -457,11 +448,6 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: 'Ask Agent',
       id: 'NsQEeoePI5',
-    }),
-  searchInCellsMenu: () =>
-    translateMessage({
-      defaultMessage: 'Search',
-      id: 'PXH+QxSfsq',
     }),
   askAgentAboutCells: () =>
     translateMessage({
@@ -648,6 +634,11 @@ export const sheetMessages = {
       defaultMessage: 'More text colors',
       id: 'EYy9ralp28',
     }),
+  allFillColors: () =>
+    translateMessage({
+      defaultMessage: 'More fill colors',
+      id: 'Zjq/2u7cFw',
+    }),
   allCellColors: () =>
     translateMessage({
       defaultMessage: 'More cell colors',
@@ -662,6 +653,11 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: 'Text wrapping',
       id: 'VqF4bcyLXB',
+    }),
+  fillColor: () =>
+    translateMessage({
+      defaultMessage: 'Fill color',
+      id: 'mqzLtKSSo3',
     }),
   cellColor: () =>
     translateMessage({
@@ -678,10 +674,15 @@ export const sheetMessages = {
       defaultMessage: 'Standard',
       id: 'gt2L6c7nEh',
     }),
+  readyMadeColors: () =>
+    translateMessage({
+      defaultMessage: 'Colors',
+      id: 's2/yHxXmKA',
+    }),
   customColor: () =>
     translateMessage({
       defaultMessage: 'Custom',
-      id: 'PJGMc/K1aq',
+      id: '60L+qmKfId',
     }),
   kindsOfColor: () =>
     translateMessage({
@@ -743,16 +744,6 @@ export const sheetMessages = {
       defaultMessage: 'Duplicate',
       id: 'R2TjjQI5X/',
     }),
-  comment: () =>
-    translateMessage({
-      defaultMessage: 'Comment',
-      id: 'sKQr8cTwma',
-    }),
-  hasComment: () =>
-    translateMessage({
-      defaultMessage: 'Has a comment',
-      id: 'a+M3zr1eYp',
-    }),
   copyLinkToSheet: () =>
     translateMessage({
       defaultMessage: 'Copy link',
@@ -771,7 +762,7 @@ export const sheetMessages = {
   sheetName: () =>
     translateMessage({
       defaultMessage: 'Sheet name',
-      id: 'cNhlaEZzoi',
+      id: 'tc1GSDdavq',
     }),
   dateToPick: () =>
     translateMessage({
@@ -782,6 +773,46 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: 'Delete',
       id: 'qcNVm1Qk1N',
+    }),
+  moveSheet: () =>
+    translateMessage({
+      defaultMessage: 'Move',
+      id: 'desPgGNb+t',
+    }),
+  deleteThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Delete sheet',
+      id: '+AZ9nFoH6G',
+    }),
+  renameThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Rename sheet',
+      id: 'KiY9x9ChlL',
+    }),
+  duplicateThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Duplicate sheet',
+      id: 'CtQdPq4noo',
+    }),
+  copyLinkToThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Copy link to sheet',
+      id: '+kPEg2ytDR',
+    }),
+  protectThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Protect sheet',
+      id: 'D0ByRkXgu3',
+    }),
+  hideThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Hide sheet',
+      id: '9vTwuvrpbc',
+    }),
+  unhideThisSheet: () =>
+    translateMessage({
+      defaultMessage: 'Unhide sheet',
+      id: 'ud1ExPofK4',
     }),
   onlySheet: () =>
     translateMessage({
@@ -813,11 +844,6 @@ export const sheetMessages = {
       defaultMessage: 'This is the only visible sheet, so it can’t be deleted.',
       id: 'tpuOjPvDyz',
     }),
-  figures: () =>
-    translateMessage({
-      defaultMessage: 'Sum, average and more',
-      id: '0R9xWEN5Ev',
-    }),
   formatting: () =>
     translateMessage({
       defaultMessage: 'Formatting',
@@ -841,12 +867,12 @@ export const sheetMessages = {
   formatAsTable: () =>
     translateMessage({
       defaultMessage: 'Format as table',
-      id: 'rqXHHFycqJ',
+      id: 'd2NZktQsva',
     }),
   removeTableFormat: () =>
     translateMessage({
       defaultMessage: 'Remove table format',
-      id: 'jvEm1+4Ce7',
+      id: 'E3pfZoxUlO',
     }),
   formulaBar: () =>
     translateMessage({
@@ -861,7 +887,7 @@ export const sheetMessages = {
   menuOfTable: () =>
     translateMessage({
       defaultMessage: 'Table actions',
-      id: 'NpBfJPJM20',
+      id: '8qUwnTFYBn',
     }),
   cut: () =>
     translateMessage({
@@ -891,7 +917,7 @@ export const sheetMessages = {
   clear: () =>
     translateMessage({
       defaultMessage: 'Clear',
-      id: 'rLTKvi95cd',
+      id: 'TJBYH3oKR7',
     }),
   contentsToClear: () =>
     translateMessage({
@@ -908,6 +934,11 @@ export const sheetMessages = {
       defaultMessage: 'Remove dropdown',
       id: 'bs3tOquKTr',
     }),
+  insertLines: () =>
+    translateMessage({
+      defaultMessage: 'Insert rows or columns',
+      id: 'tEAa5cW1vD',
+    }),
   insertRows: () =>
     translateMessage({
       defaultMessage: 'Insert rows',
@@ -922,11 +953,6 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: 'Cell type',
       id: 'WsDA8ILZS7',
-    }),
-  numberFormatFormerly: () =>
-    translateMessage({
-      defaultMessage: 'Number format',
-      id: 'NucKwmuHHD',
     }),
   pickADate: () =>
     translateMessage({
@@ -962,6 +988,11 @@ export const sheetMessages = {
     translateMessage({
       defaultMessage: 'Select 2 or more cells to merge.',
       id: 'V0W65x1SLD',
+    }),
+  oneRangeNeededToInsertLines: () =>
+    translateMessage({
+      defaultMessage: 'Select just one group of cells to insert rows or columns.',
+      id: 'nj7afpQBRN',
     }),
   oneRangeNeededToDeleteLines: () =>
     translateMessage({
@@ -1056,12 +1087,22 @@ export const sheetMessages = {
   sheet: () =>
     translateMessage({
       defaultMessage: 'Sheet',
-      id: 'uOxg6ojTSQ',
+      id: 'Zp3bLL91+E',
     }),
   time: () =>
     translateMessage({
       defaultMessage: 'Time',
       id: 'KkMvFApqxe',
+    }),
+  closeCalendar: () =>
+    translateMessage({
+      defaultMessage: 'Close calendar',
+      id: 'JsarlOUUdZ',
+    }),
+  closeList: () =>
+    translateMessage({
+      defaultMessage: 'Close list',
+      id: 'olm7LGy9NQ',
     }),
   today: () =>
     translateMessage({
@@ -1141,7 +1182,7 @@ export const sheetMessages = {
   sheets: () =>
     translateMessage({
       defaultMessage: 'Sheets',
-      id: 'oD8rWNa3wF',
+      id: '84za64a+SL',
     }),
 };
 export const moreOptionsForSheetLabel = (sheetName: string): string =>
@@ -1154,3 +1195,9 @@ export const moreOptionsForSheetLabel = (sheetName: string): string =>
       name: sheetName,
     },
   );
+
+export let customSortLabel = () =>
+  translateMessage({
+    defaultMessage: 'Custom sort',
+    id: '+l/tNxISuS',
+  });

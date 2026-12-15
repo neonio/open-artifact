@@ -109,6 +109,13 @@ describe('resize handles', () => {
     assert.deepEqual(resizeHandlesFor([sticker]), ['nw', 'ne', 'se', 'sw']);
   });
 
+  it('gives a picture alone its sides too, and pictures among others only the corners', () => {
+    const picture = { type: 'image', id: 'i', ...box, src: 'data:image/png;base64,' } as BoardElement;
+    const other = { ...picture, id: 'i2' } as BoardElement;
+    assert.equal(resizeHandlesFor([picture]).length, 8);
+    assert.deepEqual(resizeHandlesFor([picture, other]), ['nw', 'ne', 'se', 'sw']);
+  });
+
   it('gives none when something in the selection does not resize', () => {
     assert.deepEqual(resizeHandlesFor([note, link]), []);
     assert.deepEqual(resizeHandlesFor([]), []);

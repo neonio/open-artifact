@@ -8,7 +8,7 @@
  * split's tail, a join's words). Whatever the steps can't reach is written as a replacement of the top-level blocks
  * that differ.
  */
-import { type Block, type DocState, isStyleMark, Refusal, type Session, STYLE_MARKS, ancestors, applyOps, findBlock, proposalIds, walk } from '@openartifactsai/docs-core';
+import { type Block, type DocState, isStyleMark, Refusal, type Session, STYLE_MARKS, type SuggestionInfo, ancestors, applyOps, findBlock, proposalIds, walk } from '@openartifactsai/docs-core';
 import {
   type PageAttrs,
   type PageItem,
@@ -19,6 +19,7 @@ import {
   blockToPage,
   canonical,
   docToPage,
+  isRecordAttrs,
   itemKey,
   itemOf,
   itemsText,
@@ -46,6 +47,21 @@ export interface PageDiff {
 
 /** The page doc and the shadow could not be made to agree. */
 export class DiffError extends Error {}
+
+type ErasedLookup = (id: string) => SuggestionInfo | undefined;
+/** While a tab's diff runs: the suggestions its person's edits took out whole (see erased.ts). */
+let erasedNow: ErasedLookup | undefined;
+
+/** Runs `diff` with that tab's erased suggestions: words written back with their marks bring them back. */
+export function withErased<T>(erased: ErasedLookup | undefined, diff: () => T): T {
+  const before = erasedNow;
+  erasedNow = erased;
+  try {
+    return diff();
+  } finally {
+    erasedNow = before;
+  }
+}
 
 const charsTarget = (from: string, to: string) => ({ kind: 'chars', range: [from, to] });
 const blocksTarget = (...ids: string[]) => ({ kind: 'blocks', ids });
@@ -93,6 +109,39 @@ export function diffTop(shadow: DocState, window: TopWindow, session: Session): 
     fixes: diff.fixes.map(fix => ({ ...fix, path: [fix.path[0]! + from, ...fix.path.slice(1)] })),
     replaced: diff.replaced,
   };
+}
+
+/** Words this many squared and over are not lined up item by item: the line is rewritten whole, as before. */
+const ALIGN_LIMIT = 4_000_000;
+
+function sameItem(a: PageItem, b: PageItem): boolean {
+  return a.suggest?.op === b.suggest?.op && a.suggest?.id === b.suggest?.id && itemKey(a) === itemKey(b);
+}
+
+/**
+ * The longest run of `have`'s items that `want` keeps in order, as [index in have, index in want] pairs; a word in a
+ * suggestion only lines up with the same word of the same suggestion. Null when the two are too long to line up.
+ */
+function alignItems(have: readonly PageItem[], want: readonly PageItem[]): Array<[number, number]> | null {
+  const rows = have.length;
+  const cols = want.length;
+  if ((rows + 1) * (cols + 1) > ALIGN_LIMIT) return null;
+  const width = cols + 1;
+  const best = new Uint32Array((rows + 1) * width);
+  for (let row = rows - 1; row >= 0; row--) {
+    for (let col = cols - 1; col >= 0; col--) {
+      best[row * width + col] = sameItem(have[row]!, want[col]!) ? best[(row + 1) * width + col + 1]! + 1 : Math.max(best[(row + 1) * width + col]!, best[row * width + col + 1]!);
+    }
+  }
+  const pairs: Array<[number, number]> = [];
+  let row = 0;
+  let col = 0;
+  while (row < rows && col < cols) {
+    if (sameItem(have[row]!, want[col]!)) pairs.push([row++, col++]);
+    else if (best[(row + 1) * width + col]! >= best[row * width + col + 1]!) row++;
+    else col++;
+  }
+  return pairs;
 }
 
 function diffWhole(shadow: DocState, page: PageNode, session: Session): PageDiff {
@@ -172,7 +221,7 @@ class Stepper {
   // -- steps --
 
   private apply(op: Json): string[] {
-    const { doc, results } = applyOps(this.doc, [op], this.session);
+    const { doc, results } = applyOps(this.doc, [op], this.session, erasedNow ? { erased: erasedNow } : {});
     this.doc = doc;
     const minted = results[0]?.minted ?? [];
     this.ops.push(minted.length ? { ...op, ids: minted } : op);
@@ -381,11 +430,22 @@ class Stepper {
       const want = pageItems(node);
       const haveItems = have.map(itemOf);
       let head = 0;
-      while (head < have.length && head < want.length && itemKey(haveItems[head]!) === itemKey(want[head]!)) head++;
+      while (head < have.length && head < want.length && sameItem(haveItems[head]!, want[head]!)) head++;
       let tail = 0;
-      while (tail < have.length - head && tail < want.length - head && itemKey(haveItems[have.length - 1 - tail]!) === itemKey(want[want.length - 1 - tail]!)) tail++;
+      while (tail < have.length - head && tail < want.length - head && sameItem(haveItems[have.length - 1 - tail]!, want[want.length - 1 - tail]!)) tail++;
       const kept: Array<[string, PageItem, PageItem]> = [];
       for (let index = 0; index < head; index++) kept.push([have[index]!.id, haveItems[index]!, want[index]!]);
+      const middle = haveItems.slice(head, have.length - tail);
+      const paired = middle.some(item => item.suggest) ? alignItems(middle, want.slice(head, want.length - tail)) : null;
+      if (paired) {
+        // A suggestion sits in what changed: only the words around it are taken out and put in, run by run, so the
+        // suggestion's own words stay as they are.
+        for (const [at, wanted] of paired) kept.push([have[head + at]!.id, haveItems[head + at]!, want[head + wanted]!]);
+        for (let offset = tail; offset > 0; offset--) kept.push([have[have.length - offset]!.id, haveItems[have.length - offset]!, want[want.length - offset]!]);
+        this.rewordAround(block, head, tail, paired, want);
+        this.restyle(kept);
+        continue;
+      }
       for (let offset = tail; offset > 0; offset--) kept.push([have[have.length - offset]!.id, haveItems[have.length - offset]!, want[want.length - offset]!]);
       if (have.length - tail > head) this.apply({ op: 'delete', target: charsTarget(have[head]!.id, have[have.length - tail - 1]!.id) });
       const added = want.slice(head, want.length - tail);
@@ -394,13 +454,45 @@ class Stepper {
     }
   }
 
+  /** The words between `head` and `tail` changed around kept ones (`paired`): each run left out goes, each new run goes in. */
+  private rewordAround(block: Block, head: number, tail: number, paired: Array<[number, number]>, want: PageItem[]): void {
+    const have = block.inline!;
+    const size = have.length - tail - head;
+    const keptAt = new Set(paired.map(([at]) => at));
+    const gone: Array<[number, number]> = [];
+    for (let at = 0; at < size; at++) {
+      if (keptAt.has(at)) continue;
+      const last = gone[gone.length - 1];
+      if (last && last[1] === at - 1) last[1] = at;
+      else gone.push([at, at]);
+    }
+    const added: Array<{ items: PageItem[]; after: string | null; before: string | null }> = [];
+    let wantAt = head;
+    const fill = (until: number, after: string | null, before: string | null) => {
+      if (until > wantAt) added.push({ items: want.slice(wantAt, until), after, before });
+    };
+    let previous: string | null = head > 0 ? have[head - 1]!.id : null;
+    for (const [at, wanted] of paired) {
+      fill(head + wanted, previous, have[head + at]!.id);
+      wantAt = head + wanted + 1;
+      previous = have[head + at]!.id;
+    }
+    fill(want.length - tail, previous, tail > 0 ? have[have.length - tail]!.id : null);
+    for (const [from, to] of [...gone].reverse()) this.apply({ op: 'delete', target: charsTarget(have[head + from]!.id, have[head + to]!.id) });
+    for (const run of added) this.insertWords(block, run.items, run.after, run.before);
+  }
+
   private insertWords(block: Block, items: PageItem[], after: string | null, before: string | null): void {
-    // Words added inside an open suggestion's addition join it; any other run goes in plain. Each run is its own insert.
+    // Words added inside an open suggestion's addition join it; words of a suggestion the person's own edit took out
+    // keep its marks (the write brings it back); any other run goes in plain. Each run is its own insert.
     const runs: PageItem[][] = [];
+    const keyOf = (item: PageItem) => (item.suggest ? `${item.suggest.id} ${item.suggest.op}` : '');
     for (const item of items) {
-      const plain = item.suggest?.op === 'ins' ? item : withoutSuggest(item);
+      const id = item.suggest?.id;
+      const keep = item.suggest?.op === 'ins' || (item.suggest?.op === 'del' && !!id && !!erasedNow?.(id));
+      const plain = keep ? item : withoutSuggest(item);
       const last = runs[runs.length - 1];
-      if (last && last[0]!.suggest?.id === plain.suggest?.id) last.push(plain);
+      if (last && keyOf(last[0]!) === keyOf(plain)) last.push(plain);
       else runs.push([plain]);
     }
     let anchor = after;
@@ -411,7 +503,9 @@ class Stepper {
         : before
           ? { target: charsTarget(before, before), side: 'before' }
           : { target: blocksTarget(block.id), side: 'start' };
-      this.apply({ op: 'insert', ...where, ids: { from: ids[0], count: ids.length }, with: { as: 'inline', from: { kind: 'inline', content: itemsToJson(run) } } });
+      const id = run[0]!.suggest?.id;
+      const back = id && erasedNow?.(id) ? { bringsBack: id } : {};
+      this.apply({ op: 'insert', ...where, ...back, ids: { from: ids[0], count: ids.length }, with: { as: 'inline', from: { kind: 'inline', content: itemsToJson(run) } } });
       anchor = ids[ids.length - 1]!;
     }
   }
@@ -475,7 +569,8 @@ class Stepper {
 /** A block's own attrs, as the page and the shadow are compared on them. */
 function ownAttrs(node: PageNode): PageAttrs {
   const attrs = canonical({ ...node, content: [] }).attrs ?? {};
-  return Object.fromEntries(Object.entries(attrs).filter(([key]) => !BLOCK_ONLY.has(key)));
+  const values = node.type === 'embed' && isRecordAttrs(attrs.data) ? attrs.data : attrs;
+  return Object.fromEntries(Object.entries(values).filter(([key]) => !BLOCK_ONLY.has(key)));
 }
 
 const withoutSuggest = (item: PageItem): PageItem => {

@@ -29,6 +29,7 @@ interface NoFixToastProps {
   why: WhyFixCameToNothing;
   isChatOffered: boolean;
   canAttach: boolean;
+  isBusy: boolean;
   onAgentAsked: () => void;
   onOver: (closed: ToastCloseInfo) => void;
   onTakenDown: () => void;
@@ -37,12 +38,14 @@ export function NoFixToast({
   why,
   isChatOffered,
   canAttach,
+  isBusy,
   onAgentAsked,
   onOver,
   onTakenDown,
 }: NoFixToastProps) {
   let agentOffer = useFollowedValueOf(agentFixStateOf(isChatOffered ? '' : null, canAttach));
-  let askButton = <AskAgentToFixButton agent={agentOffer} onPress={() => onAgentAsked()} />;
+  let isBusyNow = useFollowedValueOf(isBusy);
+  let askButton = <AskAgentToFixButton agent={agentOffer} isBusy={isBusyNow} onPress={() => onAgentAsked()} />;
   return <MountedToast words={fixFailureText(why)} icon={<DangerWarningIcon size="md" />} action={why === 'rateLimited' ? undefined : askButton} staysUntilClosed={why !== 'rateLimited'} onOver={onOver} onTakenDown={onTakenDown} />;
 }
 /** What to say when no fix came, with the button to ask the agent when the chat is offered; nothing when rate limited. */

@@ -1,30 +1,62 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
+import { videoFlags } from '../host/flags.ts';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactElement } from 'react';
 import { cn } from '@openartifactsai/ui';
-import { TIMELINE_SETTINGS } from '@openartifactsai/motion-core';
+import { TIMELINE_SETTINGS, playSeconds } from '@openartifactsai/motion-core';
 import type { SceneState } from '@openartifactsai/motion-stage';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
-import { useWorking } from '../stores/working.ts';
+import { useUi } from '../stores/ui.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { coverTimes, stillFitsFilm } from '../engine/still-revisions.ts';
 import { useTimelineSeams, type LaneContext } from './lanes.ts';
-import { useCardsEndingOnMark } from './HiddenMarks.tsx';
 import { Folds, useFoldRoom } from '../recut/Folds.tsx';
 import { SceneMenu } from './SceneMenu.tsx';
-import { cancelSceneDrag, draggableScene, sceneDragHandlers, useSceneDrag } from './SceneDrag.ts';
-import { spanAt, startsAfterMove, thumbnailTimes, type PartSpan } from './timeline-math.ts';
+import { cancelSceneDrag, draggableScene, sceneClickHandlers, sceneDragHandlers, useSceneDrag } from './SceneDrag.ts';
+import { spanAt, startsAfterMove, thumbnailTimes, xToTime, type PartSpan } from './timeline-math.ts';
 import { CARD_NAME_PX, useShownStripHeight } from './strip-height.ts';
 import { useFilmStrip } from './strip-fit.ts';
 import { setFocusedSceneCard, useSceneStripFocus } from './scene-focus.ts';
+import { WorkingCursor } from './WorkingCursor.tsx';
+import { addingCardSpot } from './adding-card.ts';
+import { useAddingCard } from './adding-store.ts';
+import { sceneOfPart, useChangedScenes } from './changed-scenes.ts';
+import { pickedPartIndex } from './pick-rules.ts';
+import { useScenePick } from './scene-pick.ts';
 import { lengthSuffix, makingSceneIndex, nameRoom, plateLeft, sceneCardLabel, sceneStatusText, showsSceneName } from './scene-names.ts';
 import { isBlankStill, useCardRevision, useCoverStill, useStill } from './use-still.ts';
 import * as words from './words.ts';
+import { filmWash, washStyle, type FilmWash } from '../blank/wash.ts';
+
+/** How long a scene's first stills take to come in over its wash. */
+const ARRIVE_MS = 700;
+
+/** The film's wash, as of its last load. */
+function useFilmWash(): FilmWash {
+  const film = useFilm((s) => s.film);
+  return useMemo(() => (film === null ? { colors: null, todo: [], videos: [] } : filmWash(film)), [film]);
+}
+
+/** True for a moment after a card of scene `key` stops waiting for its code, while its first stills come in. */
+function useArriving(waiting: boolean, key: string | null): boolean {
+  const [seen, setSeen] = useState({ waiting, key, arriving: false });
+  const same = seen.waiting === waiting && seen.key === key;
+  const arriving = same ? seen.arriving : seen.waiting && !waiting && seen.key === key;
+  if (!same) setSeen({ waiting, key, arriving });
+  useEffect(() => {
+    if (!arriving) return;
+    const timer = setTimeout(() => setSeen((now) => ({ ...now, arriving: false })), ARRIVE_MS);
+    return () => clearTimeout(timer);
+  }, [arriving]);
+  return arriving;
+}
 
 export const STRIP_HEIGHT = 56;
 const THUMB_HEIGHT = 36;
 const NAME_LINE = CARD_NAME_PX;
-/** A card shows its menu once it is this wide; with a hidden scene's button on its end, once it is `MENU_BY_MARK_PX` wide. */
+/** Let a name-only card fit its menu and a generous click target. */
+const NAME_CARD_HEIGHT = 32;
+/** Minimum card width for showing its menu. */
 const MENU_PX = 48;
-const MENU_BY_MARK_PX = 72;
 
 /**
  * How tall the cards' pictures are: in film mode (the filmstrip with the floating tools) the timeline's height handle
@@ -52,13 +84,16 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
   const filmMode = useFilmStrip();
   const pictures = usePictureHeight(filmMode);
   const parts = useFilm((s) => s.clock?.parts ?? null);
+  const changedScenes = useChangedScenes((s) => s.marked);
   const working = useWorking((s) => s.activity === 'working');
   const agent = useWorking((s) => s.name);
-  const picked = usePlayback((s) => spanAt(context.spans, s.time)?.index ?? -1);
-  const writable = useWorking((s) => s.readOnlyReason === null);
+  const at = usePlayback((s) => spanAt(context.spans, s.time)?.index ?? -1);
+  const pick = useScenePick((s) => s.picked);
+  const picked = pickedPartIndex(pick, parts ?? [], at);
+  const writable = useWorking(editingShown);
   const drag = useSceneDrag((s) => s.drag);
-  const markedEnds = useCardsEndingOnMark(context.spans);
   const foldRoom = useFoldRoom();
+  const addingCard = useAddingCard((s) => s.card);
   useEffect(() => {
     if (drag === null) return;
     const escape = (event: KeyboardEvent): void => {
@@ -73,20 +108,44 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
   if (context.spans.length === 0) return null;
   const states = context.spans.map((span) => (span.key === null ? null : (reports?.find((report) => report.id === span.key)?.state ?? null)));
   const making = makingSceneIndex(states, working);
+  const isChanged = (index: number): boolean => {
+    const scene = sceneOfPart(parts?.[index]);
+    return scene !== null && changedScenes.has(scene);
+  };
   const seen = { from: context.offset * context.pxPerSecond, to: (context.offset + context.seen) * context.pxPerSecond };
   const near = { from: context.offset - context.seen, to: context.offset + 2 * context.seen };
   const moving = drag?.moving === true && context.spans[drag.from]?.key === drag.key ? drag : null;
   const starts = moving === null ? null : startsAfterMove(context.spans, moving.from, moving.to);
   const lineAt = moving === null || starts === null || moving.ownRow ? null : (starts[moving.from] ?? null);
   const ownRowCard = moving?.ownRow === true ? context.spans[moving.from] : undefined;
+  const adding = addingCard === null ? null : addingCardSpot(context.spans, addingCard.after, addingCard.seconds, context.pxPerSecond);
   // In film mode each still is `stripPx` wide (the stills fill the card between them); otherwise it keeps the film's shape.
   const thumbWidth = filmMode ? TIMELINE_SETTINGS.stripPx : Math.max(1, Math.round((Math.max(1, pictures) * filmWidth) / Math.max(1, filmHeight)));
   return (
-    <div role="list" aria-label={words.SCENES} className="relative" style={{ height: filmMode || pictures === 0 ? pictures + NAME_LINE : STRIP_HEIGHT, marginTop: foldRoom }}>
+    <div
+      role="list"
+      aria-label={words.SCENES}
+      className="relative"
+      style={{ height: pictures === 0 ? NAME_CARD_HEIGHT : filmMode ? pictures + NAME_LINE : STRIP_HEIGHT, marginTop: foldRoom }}
+      onPointerMove={(event) => {
+        // The moment under the pointer, for the timeline's hover preview; none while a button is down (a drag).
+        const box = event.currentTarget.getBoundingClientRect();
+        const t = event.buttons === 0 && moving === null ? playSeconds(xToTime(event.clientX - box.left, context.total, box.width)) : null;
+        if (useUi.getState().hoverTime !== t) useUi.setState({ hoverTime: t });
+      }}
+      onPointerLeave={() => useUi.setState({ hoverTime: null })}
+    >
       {context.spans.map((span) => {
         const state = states[span.index] ?? null;
         const lifted = moving?.from === span.index;
-        const shift = starts === null ? 0 : lifted ? (moving?.dx ?? 0) : ((starts[span.index] ?? span.start) - span.start) * context.pxPerSecond;
+        const shift =
+          starts === null
+            ? adding !== null && span.index >= adding.from
+              ? adding.width
+              : 0
+            : lifted
+              ? (moving?.dx ?? 0)
+              : ((starts[span.index] ?? span.start) - span.start) * context.pxPerSecond;
         const drags = draggableScene(span, writable);
         return (
           <div
@@ -100,11 +159,11 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
             style={{
               left: span.left,
               width: span.width,
-              ...(starts === null ? {} : { transform: lifted ? `translate(${shift}px, -4px)` : `translateX(${shift}px)` }),
+              ...(starts === null ? (shift === 0 ? {} : { transform: `translateX(${shift}px)` }) : { transform: lifted ? `translate(${shift}px, -4px)` : `translateX(${shift}px)` }),
             }}
             data-scene-drag={drags ? (span.key ?? undefined) : undefined}
             data-lifted={lifted || undefined}
-            {...(drags ? sceneDragHandlers(span, context) : {})}
+            {...(drags ? sceneDragHandlers(span, context) : sceneClickHandlers(span))}
           >
             {lifted ? <div aria-hidden="true" className="pointer-events-none absolute inset-0 z-10 rounded-md shadow-lg ring-2 ring-chrome-accent" /> : null}
             <SceneCard
@@ -115,11 +174,12 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
               thumbWidth={thumbWidth}
               pictures={pictures}
               fill={filmMode}
-              menuFrom={markedEnds.has(span.index) ? MENU_BY_MARK_PX : MENU_PX}
+              menuFrom={MENU_PX}
               picked={picked === span.index}
               making={making === span.index}
               agent={agent}
               byHand={parts?.[span.index]?.retimed === true}
+              changed={isChanged(span.index)}
               lifted={lifted}
               nearFrom={near.from}
               nearTo={near.to}
@@ -130,7 +190,9 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
           </div>
         );
       })}
+      {adding !== null && addingCard !== null ? <AddingSceneCard left={adding.left} width={adding.width} name={addingCard.name} progress={addingCard.progress} /> : null}
       <Folds context={context} />
+      {videoFlags().workingCursor ? <WorkingCursor spans={context.spans} making={making} working={working} name={agent} seenFrom={seen.from} seenTo={seen.to} /> : null}
       {ownRowCard !== undefined ? (
         <span
           aria-hidden="true"
@@ -148,6 +210,18 @@ export function SceneStrip({ context }: { context: LaneContext }): ReactElement 
   );
 }
 
+/** Stands in the strip for the video being made into a scene, filling as it is made. */
+function AddingSceneCard({ left, width, name, progress }: { left: number; width: number; name: string; progress: number }): ReactElement {
+  return (
+    <div role="listitem" aria-hidden="true" className="absolute top-0 bottom-0 px-px" style={{ left, width }} data-adding-scene="">
+      <div className="relative h-full overflow-hidden rounded-md bg-chrome-hover ring-1 ring-chrome-line ring-inset">
+        <div className="absolute inset-y-0 left-0 bg-chrome-accent/25 transition-[width]" style={{ width: `${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%` }} />
+        <span className="absolute bottom-0.5 left-1.5 right-1.5 truncate text-[11px] text-chrome-muted">{name}</span>
+      </div>
+    </div>
+  );
+}
+
 const SceneCard = memo(function SceneCard({
   span,
   before,
@@ -161,6 +235,7 @@ const SceneCard = memo(function SceneCard({
   making,
   agent,
   byHand,
+  changed,
   lifted,
   nearFrom,
   nearTo,
@@ -184,6 +259,8 @@ const SceneCard = memo(function SceneCard({
   agent: string;
   /** Its length was set by hand. */
   byHand: boolean;
+  /** The agent changed it while the person was away, and they have not looked at it since. */
+  changed: boolean;
   lifted: boolean;
   /** Stills are drawn for moments from `nearFrom` to `nearTo` (seconds). */
   nearFrom: number;
@@ -193,10 +270,11 @@ const SceneCard = memo(function SceneCard({
   seenTo: number;
 }): ReactElement {
   const missing = state === 'todo' || state === 'failed';
+  const arriving = useArriving(missing, span.key);
   const menu = span.width > menuFrom;
   const name = sceneNameOf(span);
-  const named = showsSceneName({ picked, making, still: pictures > 0 && !missing, room: nameRoom(span.width, menu) });
   const [menuOpen, setMenuOpen] = useState(false);
+  const named = showsSceneName({ picked: picked || menuOpen, making, still: pictures > 0 && !missing, room: nameRoom(span.width, menu) });
   const [plate, setPlate] = useState(false);
   const nameRef = useRef<HTMLSpanElement | null>(null);
   const nameCut = (): boolean => !named || (nameRef.current !== null && nameRef.current.scrollWidth > nameRef.current.clientWidth + 0.5);
@@ -214,6 +292,9 @@ const SceneCard = memo(function SceneCard({
   useEffect(() => {
     if (lifted) setPlate(false);
   }, [lifted]);
+  // A key moving the playhead into a scene whose name is cut shows its name, while the playhead stays in it.
+  const keyed = useUi((s) => s.playheadKeys && s.hoverTime === null) && usePlayback((s) => !s.playing && s.time >= span.start && s.time < span.start + span.dur);
+  const keyedOpen = keyed && !lifted && nameCut();
   const focused = (event: FocusEvent<HTMLDivElement>): void => {
     if (event.target !== event.currentTarget) return;
     setFocusedSceneCard({ index: span.index, key: span.key });
@@ -235,30 +316,31 @@ const SceneCard = memo(function SceneCard({
   return (
     <>
       <div
-        className="flex h-full flex-col overflow-hidden rounded-md border border-chrome-line bg-chrome outline-none focus-visible:ring-2 focus-visible:ring-chrome-accent"
+        className={cn(
+          'flex h-full flex-col overflow-hidden rounded-md border border-chrome-line bg-chrome outline-none focus-visible:ring-2 focus-visible:ring-chrome-accent',
+          (picked || menuOpen) && 'border-chrome-accent',
+        )}
+        data-picked={picked || menuOpen || undefined}
         data-scene-state={state ?? undefined}
         data-scene-button={span.index}
+        data-scene-key={span.key ?? undefined}
         role="button"
         tabIndex={0}
         aria-haspopup={menu ? 'menu' : undefined}
-        aria-label={sceneCardLabel({ label: span.label, index: span.index, count, seconds: span.dur, byHand })}
+        aria-label={sceneCardLabel({ label: span.label, index: span.index, count, seconds: span.dur, byHand, changed })}
         aria-description={sceneStatusText(state, making, agent) ?? undefined}
         onFocus={focused}
         onBlur={blurred}
         onKeyDown={keys}
-        onPointerEnter={() => {
-          if (!lifted && nameCut()) setPlate(true);
-        }}
-        onPointerLeave={(event) => {
-          if (!event.currentTarget.matches(':focus-visible')) setPlate(false);
-        }}
       >
         {pictures > 0 ? (
           <div className="flex shrink-0 overflow-hidden bg-[var(--vid-track)]" style={{ height: pictures }} data-filmstrip="">
-            {missing ? <MissingScene state={state} /> : <Stills span={span} before={before} thumbWidth={thumbWidth} fill={fill} nearFrom={nearFrom} nearTo={nearTo} />}
+            {missing ? <MissingScene state={state} span={span} making={making} /> : <Stills span={span} before={before} thumbWidth={thumbWidth} fill={fill} nearFrom={nearFrom} nearTo={nearTo} />}
+            {arriving ? <SceneWash span={span} state={null} arriving /> : null}
           </div>
         ) : null}
         <div className="flex min-w-0 flex-1 items-center gap-1 px-1.5 text-[11px] leading-none">
+          {changed ? <ChangedDot /> : null}
           {named ? (
             <span className="flex min-w-0 items-center" data-scene-name="">
               <span ref={nameRef} className="min-w-0 truncate">
@@ -273,7 +355,7 @@ const SceneCard = memo(function SceneCard({
           {menu ? <SceneMenu span={span} count={count} open={menuOpen} onOpenChange={setMenuOpen} /> : null}
         </div>
       </div>
-      {plate ? <NamePlate span={span} byHand={byHand} seenFrom={seenFrom} seenTo={seenTo} /> : null}
+      {plate || keyedOpen ? <NamePlate span={span} byHand={byHand} seenFrom={seenFrom} seenTo={seenTo} /> : null}
     </>
   );
 });
@@ -302,10 +384,30 @@ function NamePlate({ span, byHand, seenFrom, seenTo }: { span: PartSpan; byHand:
   );
 }
 
-function MissingScene({ state }: { state: SceneState | null }): ReactElement {
-  const working = useWorking((s) => s.activity === 'working');
-  const text = state === 'failed' ? words.FAILED : working ? words.MAKING : words.NOT_MADE_YET;
-  return <span className="m-auto truncate px-1 text-[11px] text-chrome-muted">{text}</span>;
+/**
+ * A card with nothing drawn yet: washed in the film's colours, faintly and outlined in dashes while its scene is not
+ * written; a scene that failed says so.
+ */
+function MissingScene({ state, span, making }: { state: SceneState | null; span: PartSpan; making: boolean }): ReactElement {
+  if (state === 'failed') return <span className="m-auto truncate px-1 text-[11px] text-chrome-muted">{words.FAILED}</span>;
+  return <SceneWash span={span} state={making ? 'making' : state} arriving={false} />;
+}
+
+/** The palette wash of a card; `arriving`: fading off the card's first stills. */
+function SceneWash({ span, state, arriving }: { span: PartSpan; state: SceneState | 'making' | null; arriving: boolean }): ReactElement {
+  const wash = useFilmWash();
+  const todo = state !== 'making' && span.key !== null && wash.todo.includes(span.key);
+  const colors = span.key !== null && wash.videos.includes(span.key) ? null : wash.colors;
+  return (
+    <span
+      aria-hidden="true"
+      data-scene-wash={todo ? 'todo' : (state ?? 'waiting')}
+      data-arriving={arriving ? '' : undefined}
+      className={`relative block h-full w-full overflow-hidden ${todo ? 'outline-1 -outline-offset-1 outline-dashed outline-chrome-muted' : ''} ${arriving ? 'pointer-events-none absolute inset-0 animate-[scene-arrive_0.7s_ease-out_forwards] motion-reduce:hidden' : ''}`}
+    >
+      <span className={`absolute -inset-x-[20%] -inset-y-[40%] block transition-opacity duration-300 ${todo ? 'opacity-[0.12]' : ''}`} style={washStyle(colors, span.index)} />
+    </span>
+  );
 }
 
 /**
@@ -355,4 +457,9 @@ function Still({ t, width, fill, revision, cover, onBlank }: { t: number | null;
       )}
     </span>
   );
+}
+
+/** The mark on a scene the agent changed while the person was away. */
+function ChangedDot(): ReactElement {
+  return <span aria-hidden="true" data-changed-dot="" className="pointer-events-none size-1.5 shrink-0 rounded-full bg-warning" />;
 }

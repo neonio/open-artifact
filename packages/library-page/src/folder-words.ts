@@ -1,7 +1,7 @@
 /**
  * The page's words for what a folder of this computer's library does besides being made, moved and deleted: its
  * description, home page and source, the artifacts suggested for it, and sharing it to a site. Kept beside the page's
- * own (i18n.ts merges them in), in the same two languages.
+ * own (i18n.ts merges them in). The Brazilian Portuguese entries live in locales/pt-BR.json.
  */
 
 /** Chinese. */
@@ -56,6 +56,16 @@ export const FOLDER_SHARE_ZH = {
   'fs.failed': '分享没有完成：{error}',
   'fs.changeFailed': '没有改成：{error}',
   'fs.copy': '复制链接',
+  'fs.copyAddress': '复制文件夹地址',
+  'fs.copyViewer': '复制查看邀请',
+  'fs.copyRole': '复制{role}邀请',
+  'fs.inviteHint': '邀请可访问整个文件夹。已有权限的人也可以通过地址打开。',
+  'fs.memberRole': '{name}的角色',
+  'fs.newRole': '新成员的角色',
+  'fs.inactive': '授权已失效',
+  'fs.group': '群组',
+  'fs.domain': '域名',
+  'fs.liveAutoHint': '自动发送从来源归档的新作品。「只移动」的作品仍需确认。',
   'fs.copied': '已复制',
   'fs.open': '打开',
   'fs.updated': '{time}发送',
@@ -140,7 +150,7 @@ export const FOLDER_SHARE_ZH = {
   'fs.setHome': '设为文件夹首页',
   'fs.unsetHome': '不再作为首页',
   'fs.homeMark': '首页',
-  'fs.homeSet': '“{title}”现在是“{folder}”的首页。',
+  'fs.homeSet': '“{title}”已设为“{folder}”的首页。打开共享链接时会先显示它。',
   'fs.homeUnset': '“{folder}”现在没有首页。',
   'fs.exclude': '不随文件夹分享',
   'fs.excludeOn': '不随文件夹分享到 {site}',
@@ -216,6 +226,16 @@ export const FOLDER_SHARE_EN: Record<FolderShareKey, string> = {
   'fs.failed': 'Sharing did not finish: {error}',
   'fs.changeFailed': 'It did not change: {error}',
   'fs.copy': 'Copy link',
+  'fs.copyAddress': 'Copy folder address',
+  'fs.copyViewer': 'Copy viewer invitation',
+  'fs.copyRole': 'Copy invitation ({role})',
+  'fs.inviteHint': 'Invitations include the whole folder. The address works for people who already have access.',
+  'fs.memberRole': 'Role for {name}',
+  'fs.newRole': 'Role for new members',
+  'fs.inactive': 'Inactive permission',
+  'fs.group': 'Group',
+  'fs.domain': 'Domain',
+  'fs.liveAutoHint': 'Send new artifacts filed automatically from a source. Move only still waits for confirmation.',
   'fs.copied': 'Copied',
   'fs.open': 'Open',
   'fs.updated': 'Sent {time}',
@@ -300,7 +320,7 @@ export const FOLDER_SHARE_EN: Record<FolderShareKey, string> = {
   'fs.setHome': 'Set as folder home page',
   'fs.unsetHome': 'Remove as home page',
   'fs.homeMark': 'Home page',
-  'fs.homeSet': '“{title}” is the home page of “{folder}”.',
+  'fs.homeSet': '“{title}” is the home page of “{folder}”. People opening the shared link see it first.',
   'fs.homeUnset': '“{folder}” has no home page now.',
   'fs.exclude': 'Do not share with the folder',
   'fs.excludeOn': 'Do not share with the folder on {site}',

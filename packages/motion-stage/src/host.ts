@@ -58,6 +58,13 @@ export function stageDocument(runtime: string, origin: StageOrigin = 'opaque'): 
   );
 }
 
+/** A hidden frame's whole document that answers its parent once as it comes up and again for each message: run on
+ * an opaque origin beside the stage, it is held up whenever the stage's process is. */
+export const ECHO_DOCUMENT =
+  '<!doctype html><html><head><meta charset="utf-8"></head><body><script>' +
+  "addEventListener('message',function(event){if(event.source===parent)parent.postMessage({echo:1},'*')});parent.postMessage({echo:1},'*');" +
+  '</script></body></html>';
+
 /** The origin the port is posted to: the page's own for a same-origin stage, unless the page's is opaque too. */
 export function stageTargetOrigin(origin: StageOrigin, page: string = globalThis.location?.origin ?? 'null'): string {
   return origin === 'same' && page !== 'null' ? page : '*';

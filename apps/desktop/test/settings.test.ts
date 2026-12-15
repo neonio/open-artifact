@@ -21,7 +21,7 @@ interface PageLook {
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, describe, it } from 'node:test';
+import { after, afterEach, before, describe, it } from 'node:test';
 import { launchApp, library } from './lib/app.ts';
 import { daemonState, freePort, leftovers, makeProfile, stopDaemon, until } from './lib/env.ts';
 
@@ -45,8 +45,13 @@ describe('the look and the language in the artifact views', () => {
     port = await freePort();
   });
 
-  after(async () => {
+  // A failed assertion must not leave the profile locked for the next launch.
+  afterEach(async () => {
     await app?.quit();
+    app = null;
+  });
+
+  after(async () => {
     await stopDaemon(profile);
     const left = leftovers(profile);
     if (!process.env.OA_DESKTOP_KEEP) rmSync(profile.root, { recursive: true, force: true });
@@ -71,6 +76,9 @@ describe('the look and the language in the artifact views', () => {
     let shell: PageLook | undefined;
     await until(async () => same((shell = await view.evaluate<{ lang: string; dark: boolean; theme: string | null }>(LOOK))), 15_000, 100);
     assert.deepEqual(shell, want, `${label}: the Shell page`);
+    // Force layout of the embedding iframe. A hidden Windows window may never
+    // get an animation frame to propagate its updated color scheme to the editor.
+    assert.ok(await view.evaluate<number>(`document.querySelector('iframe[name="open-artifacts-shell"]').getBoundingClientRect().width`));
     let frame: PageLook | { error: string } | undefined;
     await until(
       async () =>
@@ -145,8 +153,6 @@ describe('the look and the language in the artifact views', () => {
       appAutoCheck: true,
       appAutoDownload: false,
     });
-    await app.quit();
-    app = null;
   });
 
   it('opened again: English and light, in the Shell and its editor', T, async () => {
@@ -160,8 +166,6 @@ describe('the look and the language in the artifact views', () => {
     const view = await openDoc();
     await looksLike(view, { lang: 'en-US', dark: false, theme: 'light' }, 'en, light');
     assert.equal(await view.waitFor(SHARE), 'Share', "the Shell's words are English");
-    await app.quit();
-    app = null;
   });
 
   it("test mode's --locale and --theme come before the settings", T, async () => {

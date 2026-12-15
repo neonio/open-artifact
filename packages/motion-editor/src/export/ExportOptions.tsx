@@ -1,5 +1,8 @@
 /** The export dialog's picks: the file, its settings, and the shape, with the estimate and notes under them. */
 
+import { videoFlags } from '../host/flags.ts';
+import { uiText } from '../i18n/labels.ts';
+import { localSummary, useLocalVideos } from '../clips/local-videos.ts';
 import { FILM_SHAPES, FILM_SHAPE_IDS, GIF_SETTINGS, type FilmShapeId } from '@openartifactsai/motion-core';
 import type { GifPresetName, VideoHeight, VideoQuality } from '@openartifactsai/motion-export';
 import { NumberInput, Row, Segmented, SwitchInput, type Option } from '@openartifactsai/ui';
@@ -19,8 +22,10 @@ import {
   unfinishedNote,
   type ExportFormatId,
 } from './options.ts';
+import { SceneOptions } from './SceneOptions.tsx';
+import { canWriteVideo } from './file-target.ts';
 import { pick } from './run.ts';
-import { chosenShape, ratioOf, shapeIdOf, typedStart, type FilmSize, type ShapeChoice } from './shapes.ts';
+import { chosenShape, ownShapeDetail, shapeIdOf, typedStart, type FilmSize, type ShapeChoice } from './shapes.ts';
 import { shownVideoOptions, useExport, type EstimateState } from './store.ts';
 import * as words from './words.ts';
 
@@ -55,7 +60,7 @@ function ShapeRow({ own }: { own: FilmSize }): ReactNode {
   const agent = useWorking((state) => state.name);
   const ownId = shapeIdOf(own);
   const options: Option<ShapeValue>[] = [
-    ...(ownId === null ? [{ value: 'own' as const, label: ratioOf(own), title: words.OWN_SHAPE }] : []),
+    ...(ownId === null ? [{ value: 'own' as const, label: ownShapeDetail(own), title: words.OWN_SHAPE }] : []),
     ...FILM_SHAPE_IDS.map((id) => ({ value: id, label: words.SHAPE_NAMES[id], title: words.shapeLabel(words.SHAPE_NAMES[id], FILM_SHAPES[id].ratio) })),
     { value: 'custom', label: words.SHAPE_NAMES.custom },
   ];
@@ -87,6 +92,8 @@ function ShapeRow({ own }: { own: FilmSize }): ReactNode {
 function VideoRows({ fps, quality = true, encoded = false }: { fps: number; quality?: boolean; encoded?: boolean }): ReactNode {
   const video = useExport((state) => state.video);
   // A video the browser encodes only at 720p shows 720p, with 1080p there but not to be picked.
+  const disk = useExport((state) => encoded && state.disk);
+  const fourK = useExport((state) => state.fourK);
   const only720 = useExport((state) => encoded && state.videoOnly720);
   const rates = frameRates(fps);
   const rateOptions: Option<string>[] = [
@@ -99,8 +106,12 @@ function VideoRows({ fps, quality = true, encoded = false }: { fps: number; qual
       <Row label={words.RESOLUTION}>
         <Segmented
           value={String(only720 ? 720 : video.height)}
-          options={HEIGHTS.map((height) => ({ value: String(height), label: `${height}p`, ...(only720 && height !== 720 ? { disabled: true } : {}) }))}
-          onChange={(value) => pick({ video: { ...video, height: value === '1080' ? 1080 : 720 } })}
+          options={(disk && fourK ? [...HEIGHTS, 2160] : HEIGHTS).map((height) => ({
+            value: String(height),
+            label: `${height}p`,
+            ...(only720 && height !== 720 ? { disabled: true } : {}),
+          }))}
+          onChange={(value) => pick({ video: { ...video, height: value === '2160' ? 2160 : value === '1080' ? 1080 : 720 } })}
           aria-label={words.RESOLUTION}
         />
       </Row>
@@ -117,6 +128,12 @@ function VideoRows({ fps, quality = true, encoded = false }: { fps: number; qual
           />
         </Row>
       ) : null}
+      {encoded && canWriteVideo() && (
+        <label className="flex items-center gap-2 text-xs">
+          <SwitchInput aria-label={uiText('Write directly to disk')} checked={disk} onChange={(disk) => pick({ disk })} />
+          {uiText('Write directly to disk')}
+        </label>
+      )}
       <label className="flex items-center gap-2 text-xs">
         <SwitchInput checked={video.supersample} onChange={(supersample) => pick({ video: { ...video, supersample } })} aria-label={words.SUPERSAMPLE} />
         {words.SUPERSAMPLE}
@@ -168,6 +185,8 @@ export function ExportOptions(): ReactNode {
   const estimate = useExport((state) => state.estimate);
   const meta = useFilm((state) => state.meta);
   const laid = useLaidOut();
+  useLocalVideos((s) => s.revision);
+  const away = localSummary();
   if (meta === null) return <Note>{words.NOT_READY}</Note>;
   const own = { width: meta.width, height: meta.height };
   const unfinished = unfinishedNote(meta.scenes);
@@ -176,8 +195,9 @@ export function ExportOptions(): ReactNode {
   const movOffered = formats.includes('mov');
   const blackBehind = movOffered && (format === 'video' || format === 'gif') && hasClearBackground(meta.background);
   return (
-    <div className="flex flex-col gap-3">
-      {laid ? null : <ShapeRow own={own} />}
+    <div className="motion-export-options flex flex-col gap-3">
+      {away && <Note tone="warning">{away}</Note>}
+      {laid || !videoFlags().shapeMenu ? null : <ShapeRow own={own} />}
       {ownShape ? (
         <>
           <Row label={words.FORMAT}>
@@ -188,6 +208,7 @@ export function ExportOptions(): ReactNode {
               aria-label={words.FORMAT}
             />
           </Row>
+          <SceneOptions />
           {format === 'video' ? <VideoRows fps={meta.fps} encoded /> : null}
           {format === 'mov' ? (
             <>

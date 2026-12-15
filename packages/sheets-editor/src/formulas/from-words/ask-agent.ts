@@ -1,5 +1,5 @@
 import { readsAsStored } from '../../model/workbook.ts';
-import { canAskAgentForFormula, withFormulaFromWordsStage, FRESH_FORMULA_OFFER } from './offer.ts';
+import { canAskAgentForFormula, withFormulaFromWordsStage } from './offer.ts';
 import { withNoEffects } from '../../state/transitions.ts';
 import type { EditingMode, PageTransition } from '../../state/transitions.ts';
 import { activeAnchorCell, areaOfPosition } from '../../selection/model.ts';
@@ -9,7 +9,7 @@ import { areaToA1AsStored } from './where.ts';
 import { proposedFormulaResult } from '../proposed-result.ts';
 import { isSafeArrayFormula, acceptFormulaFromAgent } from '../agent-answer-checks.ts';
 import { startEntryEditing } from '../../editor/start-entry.ts';
-import { cancelEntryIfEditing } from '../../editor/commit-entry.ts';
+import { cancelEntryIfEditing, RESTED_FORMULA_OFFER } from '../../editor/commit-entry.ts';
 import { isFixNoBetter, countCellsRead, areasReadOnlyBy } from '../fix/answer-checks.ts';
 import { isSameJsonValue } from '../../model/same-json.ts';
 import { formulasInAnswer } from '../fix-prompt.ts';
@@ -271,10 +271,8 @@ export function proposeFormulaFromAnswer(
   if (answer.kind === 'failed' || !areLinesUnchanged || position === null)
     return withNoEffects(
       withFormulaFromWordsStage(state, {
-        ...FRESH_FORMULA_OFFER,
+        ...RESTED_FORMULA_OFFER,
         hasCallFailed: true,
-        isDrawn: true,
-        hasRested: true,
       }),
     );
   let othersMayFit = stage.othersMayFit ?? null;

@@ -4,7 +4,7 @@
  * readers reads it, and Save text writes it out. Pure.
  */
 
-import { partSceneId, sceneKeyOrIndex, type ClockPart, type HandTitle, type SceneEntry } from '@openartifactsai/motion-core';
+import { isMediaSceneId, partSceneId, retypedSince, sceneKeyOrIndex, wordsAsRetyped, type ClockPart, type HandTitle, type RetypedLine, type SceneEntry } from '@openartifactsai/motion-core';
 import type { LayerRow, SceneReport } from '@openartifactsai/motion-stage/protocol';
 
 /** One scene (or chapter, or the whole film) as text. */
@@ -21,6 +21,12 @@ export interface SceneText {
   spoken: readonly string[];
   /** The language of each spoken line, where it is known. */
   spokenLang?: readonly (string | undefined)[];
+  /** What is heard of the score: the music beginning or ending, and the effects. */
+  sounds?: readonly string[];
+  /** The descriptions of the videos and pictures laid over it. */
+  also?: readonly string[];
+  /** Its description was written before the scene was trimmed or split. */
+  trimmed?: boolean;
 }
 
 /** A line said in the film: a voiceover line, or a video scene's caption with the language it is in. */
@@ -36,6 +42,11 @@ export interface SpokenLine {
 export interface ReadLine {
   text: string;
   atStart: boolean;
+  /** When it is first on and last off in the stretch, as played; absent where the reading gave no times. */
+  from?: number;
+  to?: number;
+  /** Its words' box at the moment read, in film pixels: x, y, width, height. */
+  box?: readonly [number, number, number, number] | null;
 }
 
 /** The stretches the film is read in: each part, or the film as one when it has none. */
@@ -48,6 +59,8 @@ export interface TextPart {
   titleKey: string;
   /** Its length on the film's own clock, the seconds its titles are timed in. */
   span: number;
+  /** Cut from a scene the agent made: split, or trimmed in one of its pieces. */
+  cut?: true;
 }
 
 /** What the scene list needs of a line said: when it starts, its words, and their language. */
@@ -71,7 +84,15 @@ export function textParts(parts: readonly ClockPart[], duration: number): TextPa
     to: part.playStart + part.playDur,
     titleKey: sceneKeyOrIndex(part.key, index),
     span: part.filmDur,
+    ...(wasCut(parts, part) ? { cut: true } : {}),
   }));
+}
+
+/** A scene the agent made that is split, or trimmed in one of its pieces: its description may tell of what is cut. */
+function wasCut(parts: readonly ClockPart[], part: ClockPart): boolean {
+  const id = partSceneId(part);
+  if (id === null || isMediaSceneId(id, true)) return false;
+  return part.piece !== undefined || parts.some((other) => partSceneId(other) === id && other.whole !== undefined);
 }
 
 /** Tells one reading of a stretch from another: a changed cut reads again. */
@@ -94,7 +115,9 @@ export function readLines(rows: readonly LayerRow[], from: number): ReadLine[] {
         const text = plainWords(raw);
         if (text === '' || seen.has(text)) continue;
         seen.add(text);
-        found.push({ text, atStart });
+        const first = row.spans[0];
+        const last = row.spans[row.spans.length - 1];
+        found.push({ text, atStart, ...(first !== undefined && last !== undefined ? { from: first[0], to: last[1] } : {}), box: row.wordsBox ?? row.box });
       }
     }
     for (const kid of row.kids) visit(kid);
@@ -156,9 +179,16 @@ export interface SceneTextInput {
   spoken: readonly SaidWords[];
   /** A person's titles (hand-titles.json): on screen with the words the scene draws. */
   titles?: readonly Pick<HandTitle, 'scene' | 'text' | 'from' | 'to'>[];
+  /** Each part's sound lines, in the order of `parts`. */
+  sounds?: readonly (readonly string[])[];
+  /** Each part's laid descriptions, in the order of `parts`. */
+  also?: readonly (readonly string[])[];
+  /** The retyped lines in force: a description shows their words as retyped. */
+  retyped?: readonly RetypedLine[];
 }
 
 export function sceneTexts(input: SceneTextInput): SceneText[] {
+  const retyped = retypedSince(null, input.retyped ?? []);
   return input.parts.map((part, index) => {
     const state = part.key === null ? null : (input.reports?.find((report) => report.id === part.key)?.state ?? null);
     const mine = input.read.get(partKey(part, index));
@@ -168,13 +198,18 @@ export function sceneTexts(input: SceneTextInput): SceneText[] {
     const shown = read === null || read === undefined ? read : [...titles, ...read.filter((line) => !titles.includes(line))];
     const entry = part.key === null ? undefined : input.scenes?.find((scene) => scene.id === part.key);
     const said = saidIn(input.spoken, part.from, index === input.parts.length - 1 ? Number.POSITIVE_INFINITY : part.to);
+    const note = wordsAsRetyped(plainWords(entry?.desc ?? ''), retyped);
+    const also = (input.also?.[index] ?? []).map(plainWords).filter((text) => text !== '');
     return {
       name: part.label,
       from: part.from,
-      note: plainWords(entry?.desc ?? ''),
+      note,
       shown,
       spoken: said.map((line) => plainWords(line.text)),
       spokenLang: said.map((line) => line.lang),
+      sounds: input.sounds?.[index] ?? [],
+      ...(also.length > 0 ? { also } : {}),
+      ...(note !== '' && part.cut === true ? { trimmed: true } : {}),
     };
   });
 }
@@ -189,26 +224,37 @@ export function nextUnread(parts: readonly TextPart[], reports: readonly SceneRe
 
 /** Labels the text file uses; passed in so the words stay in `words.ts`. */
 export interface TextFileWords {
-  scene: (name: string, index: number) => string;
-  startsAt: (seconds: number) => string;
+  /** A scene with no name of its own, by its place from 0. */
+  scene: (index: number) => string;
+  length: string;
+  shows: string;
+  trimmed: string;
+  alsoShows: string;
   onScreen: string;
-  spoken: string;
   unread: string;
+  spoken: string;
+  sound: string;
 }
 
-/** The film as a plain text file: the title, then each scene with its description and words. */
-export function filmTextFile(title: string, scenes: readonly SceneText[], words: TextFileWords): string {
-  const out: string[] = [];
-  if (title.trim() !== '') out.push(plainWords(title), '');
-  scenes.forEach((scene, index) => {
-    out.push(`${words.scene(scene.name, index)} (${words.startsAt(scene.from)})`);
-    if (scene.note !== '') out.push(scene.note);
-    if (scene.shown === null || scene.shown === undefined) out.push(words.unread);
-    else if (scene.shown.length > 0) out.push(`${words.onScreen}:`, ...scene.shown.map((line) => `- ${line}`));
-    if (scene.spoken.length > 0) out.push(`${words.spoken}:`, ...scene.spoken.map((line) => `- ${line}`));
-    out.push('');
-  });
-  return `${out.join('\n').trimEnd()}\n`;
+/** Whole minutes and seconds, as m:ss. */
+const minutesSeconds = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`;
+
+/**
+ * The film as a plain text file: the title and its length, then each scene with where it starts, its name and
+ * description, what else it shows, the words on screen, what is said and what is heard.
+ */
+export function filmTextFile(title: string, duration: number, scenes: readonly SceneText[], words: TextFileWords): string {
+  const block = (head: string, lines: readonly string[]): string[] => (lines.length === 0 ? [] : [`${head}:`, ...lines.map((line) => `  ${line}`)]);
+  const sceneText = (scene: SceneText, index: number): string =>
+    [
+      `${minutesSeconds(scene.from + 1e-6)}  ${plainWords(scene.name) || words.scene(index)}`,
+      ...(scene.note === '' ? [] : [`${words.shows}: ${scene.note}${scene.trimmed === true ? ` ${words.trimmed}` : ''}`]),
+      ...(scene.also ?? []).map((text) => `${words.alsoShows}: ${text}`),
+      ...(scene.shown === null || scene.shown === undefined ? [`${words.onScreen}: ${words.unread}`] : block(words.onScreen, scene.shown)),
+      ...block(words.spoken, scene.spoken),
+      ...block(words.sound, scene.sounds ?? []),
+    ].join('\n');
+  return `${[`${plainWords(title)}\n${words.length} ${minutesSeconds(Math.floor(duration + 1e-6))}`, ...scenes.map(sceneText)].join('\n\n')}\n`;
 }
 
 /** A file name from the film's title: letters, digits and dashes, else `animation`. */

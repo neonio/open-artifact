@@ -25,8 +25,12 @@ export interface SourceRange {
 /** A parsed `.dc.html` source. All offsets index into `source`. */
 export interface DcDocument {
   source: string;
-  /** The text strictly between `<x-dc …>` and the LAST `</x-dc>`; `null` when missing. */
-  template: (SourceRange & { text: string }) | null;
+  /**
+   * The markup: the text strictly between `<x-dc …>` and its `</x-dc>`. A file
+   * that leaves `</x-dc>` out and ends with the logic script has its markup run
+   * up to that script, with `closed` false. `null` when missing.
+   */
+  template: (SourceRange & { text: string; closed: boolean }) | null;
   /** The `<script type="text/x-dc" data-dc-script>` element, if any. */
   script:
     | (SourceRange & {
@@ -50,14 +54,72 @@ export interface DcDocument {
   head: (SourceRange & { text: string }) | null;
 }
 
-/** Finds the `<x-dc>` open tag and the last `</x-dc>`. */
+/** Elements whose text runs to their own end tag, so an unmatched one swallows what follows. */
+const RAW_TEXT_TAGS = ['script', 'style', 'textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript'];
+/** Tags a browser moves or reshapes as it parses, so the markup would no longer end where the logic script starts. */
+const RESHAPED_TAG = /<(?:plaintext|select|table|tbody|thead|tfoot|tr|td|th|caption)[\s/>]/i;
+
+const tagCount = (text: string, prefix: string): number => text.match(new RegExp(`${prefix}[\\s/>]`, 'gi'))?.length ?? 0;
+const inComment = (source: string, at: number): boolean => source.lastIndexOf('<!--', at) > source.lastIndexOf('-->', at);
+
+/** Whether the first `>` of a start tag ends it: no attribute value holds one. */
+function endsAtFirstBracket(tag: string): boolean {
+  let quote = '';
+  for (const char of tag.slice(0, -1)) {
+    if (quote) {
+      if (char === quote) quote = '';
+    } else if (char === '"' || char === "'") {
+      quote = char;
+    }
+  }
+  return quote === '';
+}
+
+/**
+ * Where the logic script starts when it closes the file: the last `<script>`,
+ * the first to carry `data-dc-script`, with nothing but `</body>`, `</html>`
+ * and white space after it. -1 otherwise.
+ */
+function closingLogicScript(source: string, after: number): number {
+  const lower = source.toLowerCase();
+  const at = lower.lastIndexOf('<script');
+  if (at < after || inComment(source, at) || lower.indexOf('data-dc-script') < at) return -1;
+  const tag = /^<script\b[^>]*>/i.exec(source.slice(at))?.[0];
+  if (!tag || !/\bdata-dc-script\b/i.test(tag) || !endsAtFirstBracket(tag)) return -1;
+  const close = lower.indexOf('</script>', at + tag.length);
+  if (close < 0) return -1;
+  return /^\s*(?:<\/body\s*>\s*)?(?:<\/html\s*>\s*)?$/i.test(source.slice(close + '</script>'.length)) ? at : -1;
+}
+
+/**
+ * Markup that leaves `</x-dc>` out is read up to the logic script only where a
+ * browser keeps the same elements there: one `<x-dc>`, not in a comment,
+ * nothing that ends the head or opens the body, no table or select parts, and
+ * every raw-text element closed.
+ */
+function readsWithoutClose(source: string, openAt: number, markup: string, scriptAt: number): boolean {
+  if (tagCount(source.slice(0, scriptAt), '<x-dc') !== 1 || inComment(source, openAt)) return false;
+  if (/<\/head[\s/>]|<body[\s/>]/i.test(markup) || RESHAPED_TAG.test(markup)) return false;
+  return RAW_TEXT_TAGS.every((tag) => tagCount(markup, `<${tag}`) === tagCount(markup, `</${tag}`));
+}
+
+/** Finds the markup: from `<x-dc>` to its `</x-dc>`, or up to the logic script when the file leaves `</x-dc>` out. */
 function findTemplate(source: string): DcDocument['template'] {
   const open = /<x-dc(\s[^>]*)?>/i.exec(source);
   if (!open) return null;
   const start = open.index + open[0].length;
-  const end = source.toLowerCase().lastIndexOf('</x-dc>');
-  if (end < start) return null;
-  return { start, end, text: source.slice(start, end) };
+  const last = source.toLowerCase().lastIndexOf('</x-dc>');
+  const toLast = (): DcDocument['template'] => (last < start ? null : { start, end: last, text: source.slice(start, last), closed: true });
+  const script = closingLogicScript(source, start);
+  if (script < 0 || (last >= start && last < script)) return toLast();
+
+  // A `</x-dc>` past this point is in the logic script's code.
+  const markup = source.slice(start, script);
+  const closes = tagCount(markup, '</x-dc');
+  if (closes === 0 && readsWithoutClose(source, open.index, markup, script)) return { start, end: script, text: markup, closed: false };
+  const own = closes === 1 ? markup.toLowerCase().indexOf('</x-dc>') : -1;
+  if (own >= 0) return { start, end: start + own, text: markup.slice(0, own), closed: true };
+  return toLast();
 }
 
 /** Finds the logic script after the template. */
@@ -131,10 +193,15 @@ export function parseDcDocument(source: string): DcDocument {
   };
 }
 
-/** Replaces the template text; everything outside `<x-dc>` stays byte-identical. */
+/**
+ * Replaces the template text; everything outside `<x-dc>` stays byte-identical.
+ * Markup that left `</x-dc>` out gets it back once it changes.
+ */
 export function replaceTemplate(doc: DcDocument, template: string): string {
   if (!doc.template) throw new Error('The file has no <x-dc> template to replace.');
-  return doc.source.slice(0, doc.template.start) + template + doc.source.slice(doc.template.end);
+  const { start, end, text, closed } = doc.template;
+  if (!closed && template === text) return doc.source;
+  return doc.source.slice(0, start) + template + (closed ? '' : '</x-dc>\n') + doc.source.slice(end);
 }
 
 /** Replaces the logic script's body. */

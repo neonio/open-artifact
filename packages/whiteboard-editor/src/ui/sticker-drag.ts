@@ -11,11 +11,12 @@
  * not also pick the sticker.
  */
 
-import { DEFAULT_STICKER_SIZE } from '@openartifactsai/whiteboard-core';
+import { DEFAULT_STICKER_SIZE, stickerDrawingKey, type StickerDrawing } from '@openartifactsai/whiteboard-core';
 import { useEffect, useMemo, useRef, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { screenToBoard, type Point } from '../lib/camera.ts';
 import { canEditBoard } from '../services/actions.ts';
 import { READ_ONLY_MESSAGE, refuse } from '../services/announce.ts';
+import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { useTool, type StickerChoice } from '../state/tool.ts';
 import { placeSticker, whenStickerRendered } from '../tools/sticker.ts';
@@ -27,6 +28,24 @@ export const STICKER_DRAG_ATTRIBUTE = 'data-sticker-drag';
 export const STICKER_ART_ATTRIBUTE = 'data-sticker-art';
 /** The dragged sticker's bare emoji. */
 export const STICKER_GLYPH_ATTRIBUTE = 'data-sticker-glyph';
+/** The dragged sticker's own picture, by its key (see {@link stickerDrawingAttributes}). */
+export const STICKER_DRAWING_ATTRIBUTE = 'data-sticker-drawing';
+
+/** The id of the board picture a cell drags out a copy of. */
+export const STICKER_PICTURE_ATTRIBUTE = 'data-sticker-picture';
+
+/** Pictures picker cells carry, by key. */
+const cellDrawings = new Map<string, StickerDrawing>();
+
+/** The attributes that let a picker cell drag out a drawn sticker. */
+export function stickerDrawingAttributes(drawing: StickerDrawing): Record<string, string> {
+  const key = stickerDrawingKey(drawing);
+  if (!cellDrawings.has(key)) {
+    if (cellDrawings.size > 200) cellDrawings.clear();
+    cellDrawings.set(key, drawing);
+  }
+  return { [STICKER_DRAWING_ATTRIBUTE]: key };
+}
 /** How far a press moves before it drags, px. */
 const DRAG_START_PX = 6;
 /** On a touch screen: how far sideways a press moves before it drags (and how much more sideways than up or down), px. */
@@ -73,6 +92,13 @@ function prefersReducedMotion(): boolean {
 /** The sticker a cell carries, if it can be dragged. */
 function cellChoice(cell: Element): StickerChoice | undefined {
   if (!cell.hasAttribute(STICKER_DRAG_ATTRIBUTE)) return undefined;
+  const pictureId = cell.getAttribute(STICKER_PICTURE_ATTRIBUTE);
+  if (pictureId !== null) {
+    const picture = useBoard.getState().whole.content.elements.find((element) => element.id === pictureId);
+    return picture?.type === 'image' ? { picture } : undefined;
+  }
+  const drawing = cellDrawings.get(cell.getAttribute(STICKER_DRAWING_ATTRIBUTE) ?? '');
+  if (drawing !== undefined) return { drawing };
   const art = cell.getAttribute(STICKER_ART_ATTRIBUTE) ?? '';
   const glyph = cell.getAttribute(STICKER_GLYPH_ATTRIBUTE) ?? '';
   const choice: StickerChoice = { ...(art !== '' ? { art } : {}), ...(glyph !== '' ? { glyph } : {}) };
@@ -104,7 +130,8 @@ export function dropStickerOnBoard(choice: StickerChoice, client: Point, surface
   const rect = surface.getBoundingClientRect();
   const at = screenToBoard(useCamera.getState().camera, { x: client.x - rect.left, y: client.y - rect.top });
   const id = placeSticker(choice, at, { pop: peel === undefined });
-  if (id === undefined || peel === undefined) return false;
+  // A picture's copy lands as it is; the peel is a sticker's.
+  if (id === undefined || peel === undefined || choice.picture !== undefined) return false;
   whenStickerRendered(
     id,
     (node) => void peel.layDown(node),
@@ -114,8 +141,10 @@ export function dropStickerOnBoard(choice: StickerChoice, client: Point, surface
 }
 
 /** Pointer dragging of the cells inside `panel` (see the module comment). */
-export function useStickerDrag(panel: RefObject<HTMLElement | null>): StickerDrag {
+export function useStickerDrag(panel: RefObject<HTMLElement | null>, onDropped?: (choice: StickerChoice) => void): StickerDrag {
   const dragRef = useRef<Drag | undefined>(undefined);
+  const droppedRef = useRef(onDropped);
+  droppedRef.current = onDropped;
   const justDroppedRef = useRef(false);
   const drag = useMemo(() => {
     const letGo = (): void => {
@@ -155,6 +184,7 @@ export function useStickerDrag(panel: RefObject<HTMLElement | null>): StickerDra
       } finally {
         if (!handed) peel?.end();
       }
+      droppedRef.current?.(current.choice);
     };
     const handlers: StickerDragHandlers = {
       onPointerDown(event) {

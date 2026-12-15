@@ -1,5 +1,6 @@
 /**
- * The Theme tab: the design systems installed on this canvas
+ * The Theme tab: the look and the colors of the artboards in reach
+ * (ThemeLooks.tsx), then the design systems installed on this canvas
  * (`project/ds/<folder>/` plus a `designSystems` record in canvas.json),
  * each with its colors, type styles, font families and scales.
  *
@@ -8,6 +9,7 @@
  * system's copied README opens read-only.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { boardsOnPage } from '@openartifactsai/design-core';
 import { BookOpen, Bot } from 'lucide-react';
 import type { SystemCopyStatus } from '@openartifactsai/runtime';
@@ -19,9 +21,13 @@ import { useView } from '../state/view.ts';
 import { sendToAgent, useAgent } from '../services/agent.ts';
 import { styleSelection } from '../services/commands.ts';
 import { readmePath, swatchValue, systemStylePatch, useDesignSystems, type InstalledSystem } from '../services/design-systems.ts';
+import { systemName } from '../lib/design-systems.ts';
 import { session } from '../services/session.ts';
 import { announce } from '../services/announce.ts';
 import { PButton, PNote, PRow, PSection, PSegments } from './fields.tsx';
+import { ColorsSection, LookSection } from './ThemeLooks.tsx';
+import { pickThemeLook } from '../services/theme.ts';
+import { withRole } from '../lib/theme/look.ts';
 import { Tip } from '@openartifactsai/editor-kit/react';
 import { boardsReached, elementGroupsOf } from '../lib/selection.ts';
 
@@ -42,7 +48,7 @@ function ReadmeDialog({ system, onClose }: { system: InstalledSystem | null; onC
       .artifact.readText(readmePath(system.namespace))
       .then(
         (value) => live && setText(value),
-        () => live && setError('This copy has no README.md. Its tokens are listed in the Theme tab.'),
+        () => live && setError(uiText('This copy has no README.md. Its tokens are listed in the Theme tab.')),
       );
     return () => {
       live = false;
@@ -52,13 +58,13 @@ function ReadmeDialog({ system, onClose }: { system: InstalledSystem | null; onC
     <Dialog
       open={system !== null}
       onOpenChange={(open) => !open && onClose()}
-      title={system ? `${system.title} (read-only)` : ''}
-      description={system ? `project/ds/${system.namespace}/ · copied from ${system.artifact || 'an unknown source'}${system.copiedAt ? ` on ${system.copiedAt.slice(0, 10)}` : ''}` : undefined}
+      title={system ? uiFormat`${system.title} (read-only)` : ''}
+      description={system ? uiFormat`project/ds/${system.namespace}/ \u00b7 copied from ${system.artifact || uiText('an unknown source')}${system.copiedAt ? ` on ${system.copiedAt.slice(0, 10)}` : ''}` : undefined}
       className="w-[min(42rem,calc(100vw-2rem))]"
-      footer={<Button onClick={onClose}>Close</Button>}
+      footer={<Button onClick={onClose}>{uiText("Close")}</Button>}
     >
       <div className="max-h-[60vh] overflow-y-auto rounded-[8px] bg-surface-2 p-3">
-        {error ? <p className="text-[13px] text-fg-muted">{error}</p> : text === null ? <p className="text-[13px] text-fg-muted">Loading…</p> : <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-5">{text}</pre>}
+        {error ? <p className="text-[13px] text-fg-muted">{error}</p> : text === null ? <p className="text-[13px] text-fg-muted">{uiText("Loading\u2026")}</p> : <pre className="whitespace-pre-wrap break-words font-mono text-[12px] leading-5">{text}</pre>}
       </div>
     </Dialog>
   );
@@ -75,7 +81,7 @@ function CopyStatus({ system }: { system: InstalledSystem }) {
     let active = true;
     const refresh = () => copy(system.namespace, 'status').then(value => {
       if (active) { setStatus(value); setError(''); }
-    }, () => active && setError('Could not check the source.'));
+    }, () => active && setError(uiText('Could not check the source.')));
     void refresh();
     window.addEventListener('focus', refresh);
     return () => { active = false; window.removeEventListener('focus', refresh); };
@@ -87,13 +93,13 @@ function CopyStatus({ system }: { system: InstalledSystem }) {
       await flush();
       setStatus(await copy(system.namespace, 'sync'));
       setError('');
-    } catch { setError('Could not sync this copy.'); }
+    } catch { setError(uiText('Could not sync this copy.')); }
     finally { setBusy(false); }
   };
   return <div className="flex items-center justify-between gap-2 px-3 py-1 text-[12px] text-chrome-secondary">
-    <span role="status">{error || (status?.state === 'behind' ? [status.changed ? 'Behind source' : '', status.removed ? `${status.removed} removed from source` : ''].filter(Boolean).join(' · ')
-      : status?.state === 'current' ? 'Up to date' : status?.state === 'missing' ? 'Installed copy missing' : status ? 'Source not found' : 'Checking source…')}</span>
-    {status?.changed && !readOnly ? <PButton disabled={busy} onClick={() => void sync()}>{busy ? 'Syncing…' : 'Sync'}</PButton> : null}
+    <span role="status">{error || (status?.state === 'behind' ? [status.changed ? uiText('Behind source') : '', status.removed ? uiFormat`${status.removed} removed from source` : ''].filter(Boolean).join(' \u00b7 ')
+      : status?.state === 'current' ? uiText('Up to date') : status?.state === 'missing' ? uiText('Installed copy missing') : status ? uiText('Source not found') : uiText('Checking source\u2026'))}</span>
+    {status?.changed && !readOnly ? <PButton disabled={busy} onClick={() => void sync()}>{busy ? uiText('Syncing\u2026') : uiText('Sync')}</PButton> : null}
   </div>;
 }
 
@@ -110,8 +116,8 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
     <PSection
       title={system.title}
       action={
-        <Tip label="View this system (read-only)">
-          <button type="button" aria-label={`View ${system.title}`} onClick={onReadme} className="flex size-6 items-center justify-center rounded-[6px] text-chrome-secondary hover:bg-chrome-hover hover:text-chrome-fg">
+        <Tip label={uiText("View this system (read-only)")}>
+          <button type="button" aria-label={uiFormat`View ${system.title}`} onClick={onReadme} className="flex size-6 items-center justify-center rounded-[6px] text-chrome-secondary hover:bg-chrome-hover hover:text-chrome-fg">
             <BookOpen className="size-3.5" />
           </button>
         </Tip>
@@ -119,21 +125,20 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
     >
       <PNote className="py-0.5 font-mono text-[11px]">ds/{system.namespace}/{system.version ? ` · v${system.version}` : ''}</PNote>
       <CopyStatus system={system} />
-      {system.looks.length ? <div className="px-3 py-1.5">
-        <div className="mb-1 text-[12px] text-chrome-muted">Apply look to {selected.length ? 'selection' : 'page'}</div>
-        <div className="flex flex-wrap gap-1">{system.looks.map(look => <PButton key={look.id} disabled={readOnly || !paths.length}
-          aria-label={'Apply ' + look.name + ' look'} onClick={() => {
-            const n = useDocument.getState().editBoards(paths, { kind: 'look', look });
-            announce(n ? `Applied ${look.name} to ${n} artboard${n === 1 ? '' : 's'}` : 'No matching styles to change');
+      {system.look?.style.themes.length ? <div className="px-3 py-1.5">
+        <div className="mb-1 text-[12px] text-chrome-muted">{selected.length ? uiText('Apply look to selection') : uiText('Apply look to page')}</div>
+        <div className="flex flex-wrap gap-1">{system.look.style.themes.map(theme => <PButton key={theme.id} disabled={readOnly || !paths.length}
+          aria-label={uiFormat`Apply ${theme.name} look`} onClick={() => {
+            pickThemeLook(system.namespace, theme.id);
           }}>
-          <span className="inline-flex overflow-hidden rounded-sm" aria-hidden="true">{look.colors.slice(0, 3).map(c => <i key={c.name} className="h-3 w-2" style={{ backgroundColor: c.value }} />)}</span>
-          {look.name}
+          <span className="inline-flex overflow-hidden rounded-sm" aria-hidden="true">{(['background', 'text', 'accent'] as const).map(role => <i key={role} className="h-3 w-2" style={{ backgroundColor: withRole(theme, role)[0]?.value ?? 'transparent' }} />)}</span>
+          {theme.name}
         </PButton>)}</div>
       </div> : null}
       {system.colors.length ? (
         <div className="px-3 pb-1 pt-1.5">
-          <div className="mb-1 text-[12px] text-chrome-muted">Colors</div>
-          <div role="list" aria-label={`${system.title} colors`} className="flex flex-wrap gap-1.5">
+          <div className="mb-1 text-[12px] text-chrome-muted">{uiText("Colors")}</div>
+          <div role="list" aria-label={uiFormat`${system.title} colors`} className="flex flex-wrap gap-1.5">
             {system.colors.map((color) => (
               <Tip key={color.name} label={`--${color.name} · ${color.value}${color.usage ? ` — ${color.usage}` : ''}`}>
                 <button
@@ -143,7 +148,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
                   disabled={!can}
                   onClick={() => {
                     styleSelection({ [TARGET_PROPERTY[target]]: swatchValue(color) });
-                    announce(`Applied ${color.name}`);
+                    announce(uiFormat`Applied ${color.name}`);
                   }}
                   className={cn('size-[22px] rounded-[6px] shadow-[inset_0_0_0_1px_rgb(0_0_0/0.12)]', can ? 'cursor-pointer hover:outline-2 hover:outline-offset-1 hover:outline-chrome-accent' : 'cursor-default')}
                   style={{ background: color.value }}
@@ -155,7 +160,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
       ) : null}
       {system.styles.length ? (
         <div className="px-1.5 pt-1.5">
-          <div className="mb-1 px-1.5 text-[12px] text-chrome-muted">Text styles</div>
+          <div className="mb-1 px-1.5 text-[12px] text-chrome-muted">{uiText("Text styles")}</div>
           {system.styles.map((style) => {
             const size = Number.parseFloat(style.declarations['font-size'] ?? '16');
             return (
@@ -165,7 +170,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
                 disabled={!can}
                 onClick={() => {
                   styleSelection(systemStylePatch(style));
-                  announce(`Applied text style ${style.name}`);
+                  announce(uiFormat`Applied text style ${style.name}`);
                 }}
                 className="flex w-full items-baseline gap-2 rounded-[6px] px-1.5 py-1 text-left enabled:hover:bg-chrome-hover disabled:cursor-default"
               >
@@ -190,7 +195,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
       ) : null}
       {system.families.length ? (
         <div className="px-3 pt-2">
-          <div className="mb-1 text-[12px] text-chrome-muted">Fonts</div>
+          <div className="mb-1 text-[12px] text-chrome-muted">{uiText("Fonts")}</div>
           {system.families.map((family) => (
             <div key={family.key} className="flex items-baseline gap-2 text-[12px]">
               <span className="w-16 shrink-0 truncate text-chrome-muted">{family.key}</span>
@@ -205,7 +210,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
         <div className="px-3 pt-2 text-[12px]">
           {system.spacing.length ? (
             <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-              <span className="text-chrome-muted">Spacing</span>
+              <span className="text-chrome-muted">{uiText("Spacing")}</span>
               {system.spacing.slice(0, 12).map((entry) => (
                 <span key={entry.name} title={`--${entry.name}`} className="tabular-nums text-chrome-secondary">
                   {entry.value}
@@ -215,7 +220,7 @@ function SystemCard({ system, target, onReadme }: { system: InstalledSystem; tar
           ) : null}
           {system.radius.length ? (
             <div className="flex flex-wrap gap-x-2 gap-y-0.5">
-              <span className="text-chrome-muted">Radius</span>
+              <span className="text-chrome-muted">{uiText("Radius")}</span>
               {system.radius.slice(0, 12).map((entry) => (
                 <span key={entry.name} title={`--${entry.name}`} className="tabular-nums text-chrome-secondary">
                   {entry.value}
@@ -239,33 +244,46 @@ export function ThemePanel() {
   const [target, setTarget] = useState<Target>('fill');
   const [readme, setReadme] = useState<InstalledSystem | null>(null);
 
-  if (!loaded) return <PNote className="py-3">Reading design systems…</PNote>;
+  if (!loaded) return <PNote className="py-3">{uiText("Reading design systems\u2026")}</PNote>;
 
   return (
     <div className="flex min-w-0 flex-col">
+      <LookSection
+        extra={(system) =>
+          system ? (
+            <>
+              <button type="button" onClick={() => setReadme(system)} className="mx-3 mt-1.5 block text-left text-[12px] text-chrome-secondary underline underline-offset-2 hover:text-chrome-fg">
+                {uiFormat`View ${systemName(system.title)} design system`}
+              </button>
+              <CopyStatus system={system} />
+            </>
+          ) : null
+        }
+      />
+      <ColorsSection />
       {systems.length ? (
-        <PSection title="Apply colors to">
-          <PRow label="Target">
+        <PSection title={uiText("Apply colors to")}>
+          <PRow label={uiText("Target")}>
             <PSegments
               className="flex-1"
               value={target}
               options={[
-                { value: 'fill', label: 'Fill', icon: <span className="text-[12px]">Fill</span> },
-                { value: 'text', label: 'Text', icon: <span className="text-[12px]">Text</span> },
-                { value: 'border', label: 'Border', icon: <span className="text-[12px]">Border</span> },
+                { value: 'fill', label: uiText('Fill'), icon: <span className="text-[12px]">{uiText("Fill")}</span> },
+                { value: 'text', label: uiText('Text'), icon: <span className="text-[12px]">{uiText("Text")}</span> },
+                { value: 'border', label: uiText('Border'), icon: <span className="text-[12px]">{uiText("Border")}</span> },
               ]}
               onChange={(value) => setTarget(value as Target)}
             />
           </PRow>
-          <PNote className="py-0.5">Select elements on an artboard, then pick a color or a text style.</PNote>
+          <PNote className="py-0.5">{uiText("Select elements on an artboard, then pick a color or a text style.")}</PNote>
         </PSection>
       ) : (
-        <PSection title="Design systems">
-          <PNote className="py-1">No design system is installed on this canvas. Installed systems offer their colors and text styles here and in the properties panel.</PNote>
+        <PSection title={uiText("Design systems")}>
+          <PNote className="py-1">{uiText("No design system is installed on this canvas. Installed systems offer their colors and text styles here and in the properties panel.")}</PNote>
           {agent.available && !readOnly ? (
             <div className="px-3 pt-1">
               <PButton onClick={() => void sendToAgent('Install a design system on this canvas (copy it under project/ds/<folder>/ and add its record to designSystems in project/canvas.json) so its colors and text styles show in the Theme tab.')}>
-                <Bot className="size-3.5" /> Ask {agent.name} to add one
+                <Bot className="size-3.5" /> {uiFormat`Ask ${agent.name} to add one`}
               </PButton>
             </div>
           ) : null}
@@ -274,7 +292,7 @@ export function ThemePanel() {
       {systems.map((system) => (
         <SystemCard key={system.namespace} system={system} target={target} onReadme={() => setReadme(system)} />
       ))}
-      {missing.length ? <PNote className="py-2">{missing.map((ns) => `ds/${ns}`).join(', ')}: listed in canvas.json, but its tokens.json is missing or unreadable.</PNote> : null}
+      {missing.length ? <PNote className="py-2">{uiFormat`${missing.map((ns) => `ds/${ns}`).join(', ')}: listed in canvas.json, but its tokens.json is missing or unreadable.`}</PNote> : null}
       <ReadmeDialog system={readme} onClose={() => setReadme(null)} />
     </div>
   );

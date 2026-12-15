@@ -1,12 +1,18 @@
 import type { ReactElement } from 'react';
-import { selectDuration, useFilm } from '../stores/film.ts';
+import { useReviewPrefs } from '../review/prefs.ts';
+import { selectDuration, selectFps, useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
+import { frameTimecode, speedText } from '@openartifactsai/motion-core';
+import { useCurrentSpeed } from './speed.ts';
 import { formatPlaybackTime } from './time-format.ts';
 
-/** `0:03 / 0:12`; a screen reader reads the playhead's slider instead. */
+/** `0:03 / 0:12`, or `00:03:12 / 00:12:00` with Show timecode on; a screen reader reads the playhead's slider instead. */
 export function TimeDisplay(): ReactElement {
-  const shown = usePlayback((s) => formatPlaybackTime(s.time));
-  const total = useFilm((s) => formatPlaybackTime(selectDuration(s)));
+  const timecode = useReviewPrefs((s) => s.timecode);
+  const fps = useFilm(selectFps);
+  const shown = usePlayback((s) => (timecode ? frameTimecode(s.time, fps) : formatPlaybackTime(s.time)));
+  const total = useFilm((s) => (timecode ? frameTimecode(selectDuration(s), fps) : formatPlaybackTime(selectDuration(s))));
+  const speed = useCurrentSpeed();
   return (
     <span aria-hidden="true" data-time-display="" className="shrink-0 whitespace-pre px-1.5 text-[13px] tabular-nums text-chrome-muted">
       <span className="text-chrome-fg">{shown}</span>
@@ -14,6 +20,12 @@ export function TimeDisplay(): ReactElement {
         {' '}
         / {total}
       </span>
+      {speed === 1 ? null : (
+        <span className="text-chrome-fg" data-animation-speed="">
+          {' · '}
+          {speedText(speed)}
+        </span>
+      )}
     </span>
   );
 }

@@ -11,7 +11,7 @@ describe('the download warning', () => {
     const [part, ...rest] = exportWarning({ writing: { written: 3, planned: 8 }, held: [] });
     assert.equal(rest.length, 0);
     assert.equal(part!.kind, 'writing');
-    assert.equal(part!.line, 'Only 3 of 8 slides are written so far. The download will have just those.');
+    assert.equal(part!.line, 'The agent is still adding slides. Downloading now would include only 3 of 8 slides. Download those now, or wait for the rest, then download again.');
   });
 
   it('names the slides with errors, which are left out', () => {
@@ -50,17 +50,17 @@ describe('reading the warning out', () => {
   });
 
   it('says what cleared, one part or both', () => {
-    assert.equal(warningSpeech(writing, []), 'Every slide is written now.');
-    assert.equal(warningSpeech(both, held), 'Every slide is written now.');
-    assert.equal(warningSpeech(both, []), 'Every slide is written now. Every slide can be included now.');
+    assert.equal(warningSpeech(writing, []), 'All the slides have arrived now, so the download will include every one.');
+    assert.equal(warningSpeech(both, held), 'All the slides have arrived now, so the download will include every one.');
+    assert.equal(warningSpeech(both, []), 'All the slides have arrived now, so the download will include every one. Every slide can be included now.');
   });
 
   it('says what appeared before what cleared', () => {
-    assert.equal(warningSpeech(writing, held), '1 slide will be left out. Every slide is written now.');
+    assert.equal(warningSpeech(writing, held), '1 slide will be left out. All the slides have arrived now, so the download will include every one.');
   });
 
   it('shows what cleared once nothing is left', () => {
-    assert.equal(clearedLine(both), 'Every slide is written now. Every slide can be included now.');
+    assert.equal(clearedLine(both), 'All the slides have arrived now, so the download will include every one. Every slide can be included now.');
     assert.equal(clearedLine([]), null);
   });
 });

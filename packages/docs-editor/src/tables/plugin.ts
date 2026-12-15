@@ -3,22 +3,25 @@
  * marks a table cut off on its left or right, opens the cell menu on a right-click or the Menu key inside a table, and on
  * Mod-Y, with nothing to redo, inserts again the row or column last inserted.
  */
+import { lightTextOn } from '@openartifactsai/docs-core';
 import { announce } from '@openartifactsai/editor-kit';
-import { redo } from 'prosemirror-history';
+import { redo } from '../editor/edit-history.ts';
 import { keymap } from 'prosemirror-keymap';
 import type { Node as PMNode } from 'prosemirror-model';
 import { type EditorState, Plugin, PluginKey, TextSelection, type Transaction } from 'prosemirror-state';
 import { CellSelection, TableMap, cellAround, columnResizingPluginKey } from 'prosemirror-tables';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
-import { type DrawnCell, type PageSide, fitTable, measureColumns, tableLead, tableRoom } from './fit.ts';
-import { caretIn, cellSelectionHas, refOf, repeatTableInsert, selectionCell, targetOf } from './table-menu.ts';
-import { isHexColor } from './table-ops.ts';
+import { type PageSide, columnWidths, fitTable, tableLead, tableLimit, tableRoom, tableShift } from './fit.ts';
+import { type CellTarget, caretIn, cellSelectionHas, refOf, repeatTableInsert, selectionCell, targetOf } from './table-menu.ts';
+import { type MoveKind, type RowSpan, THEMED_CELL_FILLS, isHexColor } from './table-ops.ts';
 import { openContextMenu, pagePoint } from './store.ts';
+import { contentWidth, drawnWidths, tableZoom } from './widths.ts';
 
 /** The widths a table's columns keep while the caret is in it. */
 interface Lock {
   pos: number;
   widths: number[];
+  columns: number[];
 }
 
 interface TableState {
@@ -33,9 +36,11 @@ function tableDecorations(doc: PMNode, lock: Lock | null): DecorationSet {
   const decorations: Decoration[] = [];
   doc.descendants((node, pos) => {
     if (node.type.spec.tableRole !== 'table') return !node.isTextblock;
-    const locked = lock?.pos === pos ? lock.widths : null;
-    decorations.push(Decoration.node(pos, pos + node.nodeSize, locked ? { 'data-fit-lock': 'cursor' } : { 'data-fit': '' }));
-    const fits = new Map(fitTable(node).map(cell => [cell.offset, cell]));
+    // A table across the whole page keeps its columns' share of it; it isn't fitted to its words.
+    const full = node.attrs.align === 'full';
+    const locked = !full && lock?.pos === pos ? lock.widths : null;
+    if (!full) decorations.push(Decoration.node(pos, pos + node.nodeSize, locked ? { 'data-fit-lock': 'cursor' } : { 'data-fit': '' }));
+    const fits = new Map(full ? [] : fitTable(node).map(cell => [cell.offset, cell]));
     const map = TableMap.get(node);
     const seen = new Set<number>();
     for (const offset of map.map) {
@@ -47,10 +52,12 @@ function tableDecorations(doc: PMNode, lock: Lock | null): DecorationSet {
       const color: unknown = cell.attrs.background;
       const { left, right } = map.findCell(offset);
       const width = locked ? locked.slice(left, right).reduce((sum, each) => sum + each, 0) : 0;
-      const style = [isHexColor(color) ? `--cell-bg: ${color.toLowerCase()}` : '', fit?.style ?? '', width ? `--fit-lock: ${Math.round(width * 1000) / 1000}px` : '']
+      const fill = isHexColor(color) ? color.toLowerCase() : null;
+      const style = [fill ? `--cell-bg: ${fill}` : '', fit?.style ?? '', width ? `--fit-lock: ${Math.round(width * 1000) / 1000}px` : '']
         .filter(Boolean)
         .join('; ');
-      const attrs = { ...(style ? { style } : {}), ...(fit?.wrap ? { 'data-fit-cell': fit.wrap } : {}) };
+      const ink = fill && !THEMED_CELL_FILLS.has(fill) ? (lightTextOn(fill) ? 'light' : 'dark') : null;
+      const attrs = { ...(style ? { style } : {}), ...(fit?.wrap ? { 'data-fit-cell': fit.wrap } : {}), ...(ink ? { 'data-fill-ink': ink } : {}) };
       const at = pos + 1 + offset;
       if (Object.keys(attrs).length) decorations.push(Decoration.node(at, at + cell.nodeSize, attrs));
     }
@@ -59,15 +66,13 @@ function tableDecorations(doc: PMNode, lock: Lock | null): DecorationSet {
   return DecorationSet.create(doc, decorations);
 }
 
-/** Lets go of the widths a table's columns keep, as a change that sets them anew must. */
-export const releaseTableLock = (tr: Transaction): Transaction => tr.setMeta(key, { lock: null });
-
 /** The lock after a change: moved with its table, and let go when the table is gone or its columns changed. */
 function mapLock(lock: Lock | null, tr: Transaction): Lock | null {
   if (!lock || !tr.docChanged) return lock;
   const mapped = tr.mapping.mapResult(lock.pos, 1);
   const table = mapped.deleted ? null : tr.doc.nodeAt(mapped.pos);
   if (table?.type.spec.tableRole !== 'table' || TableMap.get(table).width !== lock.widths.length) return null;
+  if (table !== tr.before.nodeAt(lock.pos) && columnWidths(table).some((px, i) => px !== lock.columns[i])) return null;
   return mapped.pos === lock.pos ? lock : { ...lock, pos: mapped.pos };
 }
 
@@ -79,12 +84,6 @@ function caretTable(state: EditorState): { pos: number; node: PMNode } | null {
     if (node.type.spec.tableRole === 'table') return { pos: $head.before(depth), node };
   }
   return null;
-}
-
-/** The width a table's wrapper leaves for it. */
-function roomOf(wrapper: HTMLElement): number {
-  const style = getComputedStyle(wrapper);
-  return wrapper.clientWidth - (Number.parseFloat(style.paddingLeft) || 0) - (Number.parseFloat(style.paddingRight) || 0);
 }
 
 /** The wrapper of a table the editor draws, and the table in it. */
@@ -117,8 +116,8 @@ function cellAtPointer(view: EditorView, event: MouseEvent): number | null {
 }
 
 /**
- * Keeps `--table-room` and `--table-left` on the text's parent: how wide a table of its own may be ({@link tableRoom})
- * and how far left of the text it may be scrolled into ({@link tableLead}).
+ * Keeps `--table-room`, `--table-left` and `--table-text` on the text's parent: how wide a table of its own may be
+ * ({@link tableRoom}), how far left of the text it may be scrolled into ({@link tableLead}), and the text's width.
  */
 function roomTracker(view: EditorView): () => void {
   const scroller = view.dom.closest<HTMLElement>('[data-doc-scroll]');
@@ -138,7 +137,13 @@ function roomTracker(view: EditorView): () => void {
     );
     const lead = tableLead({ left: text.left + view.dom.clientLeft * zoom }, { left: box.left + scroller.clientLeft });
     const own = (px: number) => `${Math.floor(px / zoom)}px`;
-    for (const [name, value] of [['--table-room', own(room)], ['--table-left', own(lead)]] as const)
+    const values = {
+      '--table-room': own(room),
+      '--table-left': own(lead),
+      '--table-text': own(view.dom.clientWidth * zoom),
+      '--table-limit': `${tableLimit(Math.floor(room / zoom), Math.floor(lead / zoom))}px`,
+    };
+    for (const [name, value] of Object.entries(values))
       if (holder.style.getPropertyValue(name) !== value) holder.style.setProperty(name, value);
   };
   const resize = new ResizeObserver(measure);
@@ -154,6 +159,8 @@ function roomTracker(view: EditorView): () => void {
     column.disconnect();
     holder.style.removeProperty('--table-room');
     holder.style.removeProperty('--table-left');
+    holder.style.removeProperty('--table-text');
+    holder.style.removeProperty('--table-limit');
   };
 }
 
@@ -165,7 +172,15 @@ function clipTracker(view: EditorView): { sync(): void; destroy(): void } {
   if (typeof ResizeObserver === 'undefined') return { sync() {}, destroy() {} };
   const watched = new Set<HTMLElement>();
   const check = (wrapper: HTMLElement) => {
-    const table = wrapper.querySelector(':scope > table');
+    const table = wrapper.querySelector<HTMLTableElement>(':scope > table');
+    if (table && wrapper.parentElement === view.dom && !table.dataset.align) {
+      // The table stays in normal flow. A negative start margin lets it borrow space on the left
+      // without moving the paragraphs or making either end unreachable in a horizontal scroller.
+      const available = wrapper.clientWidth - parseFloat(getComputedStyle(wrapper).paddingRight);
+      const shift = tableShift(table.offsetWidth, view.dom.clientWidth, contentWidth(wrapper), available);
+      const margin = shift ? `-${shift}px` : '';
+      if (table.style.getPropertyValue('--table-offset') !== margin) table.style.setProperty('--table-offset', margin);
+    }
     const left = !!table && wrapper.scrollLeft > 0 && table.getBoundingClientRect().left < wrapper.getBoundingClientRect().left + wrapper.clientLeft - 0.5;
     const right = wrapper.scrollWidth - wrapper.clientWidth - wrapper.scrollLeft > 1;
     const clip = [left ? 'left' : '', right ? 'right' : ''].filter(Boolean).join(' ');
@@ -246,30 +261,20 @@ function lockKeeper(view: EditorView): { update(): void; destroy(): void } {
     const lock = key.getState(view.state)?.lock ?? null;
     const dragging = !!columnResizingPluginKey.getState(view.state)?.dragging;
     const table = view.editable && !dragging ? caretTable(view.state) : null;
-    if (!table) {
+    if (!table || table.node.attrs.align === 'full') {
       watch(null);
       return release();
     }
     const drawn = tableDOM(view, table.pos);
     if (lock?.pos === table.pos) return watch(drawn?.wrapper ?? null);
-    if (!drawn || drawn.table.getBoundingClientRect().width < roomOf(drawn.wrapper) - 1.5) {
+    if (!drawn || drawn.table.getBoundingClientRect().width / tableZoom(view) < contentWidth(drawn.wrapper) - 1.5) {
       watch(null);
       return release();
     }
-    const map = TableMap.get(table.node);
-    const seen = new Set<number>();
-    const cells: DrawnCell[] = [];
-    for (const offset of map.map) {
-      if (seen.has(offset)) continue;
-      seen.add(offset);
-      const dom = view.nodeDOM(table.pos + 1 + offset);
-      const { left, right } = map.findCell(offset);
-      cells.push({ left, right, width: dom instanceof HTMLElement ? dom.getBoundingClientRect().width : null });
-    }
-    const widths = measureColumns(cells, map.width);
+    const widths = drawnWidths(view, table.pos, table.node);
     if (!widths) return release();
     watch(drawn.wrapper);
-    view.dispatch(view.state.tr.setMeta(key, { lock: { pos: table.pos, widths } }).setMeta('addToHistory', false));
+    view.dispatch(view.state.tr.setMeta(key, { lock: { pos: table.pos, widths, columns: columnWidths(table.node) } }).setMeta('addToHistory', false));
   };
   return {
     update,
@@ -279,12 +284,47 @@ function lockKeeper(view: EditorView): { update(): void; destroy(): void } {
   };
 }
 
+/** Highlight just the cells under a grip, without changing the selection, document or undo history. */
+const gripPaint = new PluginKey<DecorationSet>('tableGripPaint');
+
+export function paintGrip(view: EditorView, target?: CellTarget, kind?: MoveKind, dragging = false, rows?: RowSpan | null): void {
+  if (view.isDestroyed) return;
+  const { state } = view;
+  let paint = DecorationSet.empty;
+  if (target && kind) {
+    const map = TableMap.get(target.table);
+    const rect = kind === 'col'
+      ? { left: target.col, right: target.col + 1, top: 0, bottom: map.height }
+      : { left: 0, right: map.width, top: rows?.[0] ?? target.row, bottom: rows?.[1] ?? target.row + 1 };
+    const cells: Decoration[] = [];
+    const offsets = new Set<number>();
+    for (let row = rect.top; row < rect.bottom; row++) {
+      for (let col = rect.left; col < rect.right; col++) offsets.add(map.map[row * map.width + col]!);
+    }
+    for (const offset of offsets) {
+      const cell = target.table.nodeAt(offset);
+      const pos = target.tablePos + 1 + offset;
+      if (cell) cells.push(Decoration.node(pos, pos + cell.nodeSize, { class: dragging ? 'table-moving' : `table-tint-${kind}` }));
+    }
+    paint = DecorationSet.create(state.doc, cells);
+  }
+  if (paint !== gripPaint.getState(state)) view.dispatch(state.tr.setMeta(gripPaint, paint).setMeta('addToHistory', false));
+}
+
 /** How long after the Menu key (or Shift+F10) the browser's own context menu event is still that key's. */
 const KEY_MENU_MS = 1000;
 
 export function tablePlugins(): Plugin[] {
   let keyMenuAt = 0;
   return [
+    new Plugin<DecorationSet>({
+      key: gripPaint,
+      state: {
+        init: () => DecorationSet.empty,
+        apply: (tr, before) => tr.getMeta(gripPaint) ?? (tr.docChanged ? DecorationSet.empty : before),
+      },
+      props: { decorations: state => gripPaint.getState(state) },
+    }),
     keymap({ 'Mod-y': (state, dispatch, view) => redo(state, dispatch) || (!!view && repeatTableInsert(view, announce)) }),
     new Plugin<TableState>({
       key,

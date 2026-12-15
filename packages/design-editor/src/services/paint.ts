@@ -6,6 +6,7 @@
  * locked layers: the lock keeps only their place and size.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { attributeValue, elementKind, elementPath, hasDynamicStyle, styleMap, type HtmlElement, type StylePatch, type TemplateModel } from '@openartifactsai/dc';
 import { toast } from '@openartifactsai/ui';
 import { noteCssValue, type CanvasNote } from '@openartifactsai/design-core';
@@ -218,7 +219,7 @@ export function unfillSelection(): boolean {
         removed = true;
       }
     });
-    if (removed) announce('Fill removed');
+    if (removed) announce(uiText('Fill removed'));
     else toast.add({ title: NOTHING_TO_UNFILL });
     return true;
   }
@@ -258,7 +259,7 @@ export function removeFill(patch: StylePatch = REMOVE_FILL_PATCH): boolean {
   if (!selected) return false;
   const { edits, unfilled } = planUnfill(selected, patch);
   if (!edits.length) return false;
-  if (writePaint(selected.board, edits, unfilled)) announce('Fill removed');
+  if (writePaint(selected.board, edits, unfilled)) announce(uiText('Fill removed'));
   return true;
 }
 

@@ -5,7 +5,8 @@
 
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
-import { type DiskDoc, docFromDisk, shapeProblems } from '@openartifactsai/docs-core';
+import { type DiskDoc, docFromDisk, renderVisual, shapeProblems } from '@openartifactsai/docs-core';
+import { drawingIds } from './visuals.ts';
 import type { CheckFinding } from '../types.ts';
 import { DOC_DIR, DOC_FORMAT, MANIFEST_FILE, type Manifest, TABS_DIR, isDocFormat, scaffoldDoc } from './store.ts';
 
@@ -57,6 +58,10 @@ export function checkDoc(files: ReadonlyMap<string, string>): CheckFinding[] {
   if (!isRecord(manifest) || !isDocFormat(manifest.format) || !isRecord(manifest.tabs)) {
     return [{ file: MANIFEST_FILE, level: 'error', message: `${MANIFEST_FILE} is not a docs manifest (format "${DOC_FORMAT}", tabs).` }];
   }
+  const drawings = isRecord(manifest.visuals) ? manifest.visuals : {};
+  if (manifest.visuals !== undefined && !isRecord(manifest.visuals))
+    findings.push({ file: MANIFEST_FILE, level: 'error', message: 'The list of drawings is unreadable.' });
+  const checked = new Set<string>();
   const tabs = Object.entries(manifest.tabs);
   if (tabs.length === 0) findings.push({ file: MANIFEST_FILE, level: 'error', message: 'The doc lists no tab; a doc keeps at least one.' });
   for (const [id, tab] of tabs) {
@@ -88,6 +93,24 @@ export function checkDoc(files: ReadonlyMap<string, string>): CheckFinding[] {
     }
     if (blocks.length === 0) findings.push({ file, level: 'error', message: `Tab "${tab.name}" holds no block; the editor needs at least one.` });
     for (const problem of shapeProblems(blocks)) findings.push({ file, level: 'error', message: problem.message });
+    for (const key of drawingIds(blocks)) {
+      if (checked.has(key)) continue;
+      checked.add(key);
+      const drawing = Object.hasOwn(drawings, key) ? drawings[key] : undefined;
+      if (!drawing || drawing.id !== key || !Number.isSafeInteger(drawing.pub) || drawing.pub < 0 || typeof drawing.code !== 'string') {
+        findings.push({ file, level: 'error', message: `Tab "${tab.name}" points to a missing or unreadable drawing (${key}).` });
+        continue;
+      }
+      if (drawing.pub || drawing.proposal) {
+        try {
+          renderVisual(drawing.pub ? drawing.visual : JSON.parse(drawing.code));
+        } catch (error) {
+          findings.push({ file: MANIFEST_FILE, level: 'error', message: `Drawing ${key} cannot be shown. ${(error as Error).message}` });
+        }
+      } else {
+        findings.push({ file, level: 'warning', message: `Drawing ${key} has no publication yet. Correct its draft and publish it.` });
+      }
+    }
   }
   return findings;
 }

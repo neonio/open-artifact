@@ -224,4 +224,18 @@ describe('offering a drop to the Ask panel', () => {
     assert.deepEqual(host.toasts, ['Couldn’t attach “empty.txt”. It’s empty.']);
     assert.equal(host.opened, 0);
   });
+
+  it('says what the rest of the drop was told in the same notice', async () => {
+    const lead = 'HEIC files can\u2019t be opened here. Save as JPEG or PNG and try again.';
+    const refused = fakeHost(false);
+    await offerTextFiles([textFile('notes.txt', 'hi')], refused, lead);
+    assert.deepEqual(refused.toasts, [`${lead} ${unsupportedDropMessage(false)}`]);
+    const failed = fakeHost(true, true);
+    await offerTextFiles([textFile('empty.txt', '')], failed, lead);
+    assert.deepEqual(failed.toasts, [`${lead} Couldn\u2019t attach \u201cempty.txt\u201d. It\u2019s empty.`]);
+    resetAttachedFiles();
+    const attached = fakeHost(true);
+    await offerTextFiles([textFile('notes.txt', 'hi')], attached, lead);
+    assert.deepEqual([attached.toasts, attached.spoken], [[lead], ['Attached \u201cnotes.txt\u201d.']]);
+  });
 });

@@ -130,6 +130,8 @@ describe('the agent starts a comment on a doc', () => {
     assert.equal(target.label, 'A new closing line.');
     assert.equal(target.detail, 'On a suggestion to add “A new closing line.”');
     assert.equal((target.location as Json).suggestion, id);
+    // The page shows how the suggestion went on a thread that talks about it.
+    assert.deepEqual((JSON.parse(target.anchor) as Json).talk, { suggestion: id });
     assert.equal(refusal(() => docCommentTarget(root, { suggestion: 'sg_nope' })).code, 'not_found');
   });
 

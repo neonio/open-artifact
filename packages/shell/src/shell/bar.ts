@@ -13,6 +13,8 @@ import { snapshotOf } from './snapshot.ts';
 export interface BarSlots {
   /** The mark at the left: the cloud site's brand, the snapshot view's home link (an icon), or none. */
   brand: 'site' | 'snapshot' | null;
+  /** The host's home button before the title (`caps.home`): it closes the Shell, as Close does, back to the host's home. */
+  home: boolean;
   /**
    * The title: the artifact menu; the snapshot view's menu (when the snapshot was updated, then the embedding page's
    * rows); or plain text (a type server's own Shell, a snapshot with nothing to put in a menu).
@@ -42,10 +44,15 @@ export interface BarSlots {
 
 /** What decides the bar beyond the boot. */
 export interface BarContext {
+  /** Close hands the page to an embedding host, without navigating to a personal library. */
+  hosted?: boolean;
   /** The embedding host draws its own toolbar (`caps.toolbar`): no Close. */
   hostToolbar: boolean;
+  /** The embedding host has a home to go back to (`caps.home`): a home button at the left, in place of Close. */
+  hostHome?: boolean;
   /** The artifact's sharing settings as the share view has them (newer than the boot's). */
   settings?: ShareCloudView['settings'] | undefined;
+  canAsk?: boolean;
   /** The embedding page set rows for the snapshot view's title menu (`setSnapshotActions`). */
   snapshotRows?: boolean;
 }
@@ -57,6 +64,7 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
   if (snapshot) {
     return {
       brand: snapshot.brand ? 'snapshot' : null,
+      home: false,
       title: snapshot.updatedAt || context.snapshotRows ? 'snapshot-menu' : 'text',
       working: false,
       saveState: false,
@@ -76,8 +84,10 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
   }
   const standalone = !!boot.typeServer;
   const role = roleOf(boot);
+  const home = !!context.hostHome && !context.hostToolbar;
   return {
     brand: boot.cloud?.site?.brand ? 'site' : null,
+    home,
     title: standalone && !short ? 'text' : 'menu',
     working: true,
     saveState: true,
@@ -87,9 +97,9 @@ export function barSlots(boot: Pick<ShellBoot, 'type' | 'typeServer' | 'cloud' |
     history: true,
     share: true,
     comments: mayComment(role) ? 'write' : 'read',
-    ask: !standalone && !boot.hideAsk && mayAsk(role, context.settings ?? boot.cloud?.settings),
+    ask: !standalone && !boot.hideAsk && (context.canAsk ?? mayAsk(role, context.settings ?? boot.cloud?.settings)),
     account: !!boot.cloud,
-    close: !(context.hostToolbar || standalone),
+    close: !(context.hostToolbar || home || standalone || (boot.cloud && !boot.cloud.user && !context.hosted)),
     snapshot: false,
     usageNotice: true,
     short,

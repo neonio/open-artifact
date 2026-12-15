@@ -1,3 +1,5 @@
+import { parseTsv } from '@openartifactsai/editor-kit';
+export { normalizeLineEnds, parseTsv, TSV_PLAIN_FIELD_PATTERN, TSV_QUOTED_FIELD_PATTERN } from '@openartifactsai/editor-kit';
 import type { Mark } from '@openartifactsai/sheets-core';
 import type { LinkPart } from '../grid/grid-drawing.tsx';
 import type { CellPosition } from '../selection/model.ts';
@@ -94,28 +96,6 @@ export function cellsToTsv(texts: CellTextRows): string {
 `
     : rows;
 }
-export function parseTsv(text: string, acceptsQuoted: (inner: string) => boolean): string[][] {
-  let normalized = normalizeLineEnds(text).replace(/\n$/, '');
-  if (normalized === '') return [];
-  let row: string[] = [];
-  let rows = [row];
-  for (let index = 0; ; index += 1) {
-    TSV_QUOTED_FIELD_PATTERN.lastIndex = index;
-    TSV_PLAIN_FIELD_PATTERN.lastIndex = index;
-    let quotedMatch = TSV_QUOTED_FIELD_PATTERN.exec(normalized);
-    let quoted = quotedMatch?.[1] !== undefined && acceptsQuoted(quotedMatch[1]) ? quotedMatch : null;
-    let field = quoted?.[0] ?? TSV_PLAIN_FIELD_PATTERN.exec(normalized)?.[0] ?? '';
-    row.push(quoted?.[1]?.replaceAll('""', '"') ?? field);
-    index += field.length;
-    if (index >= normalized.length) return rows;
-    if (
-      normalized[index] ===
-      `
-`
-    )
-      rows.push((row = []));
-  }
-}
 export function parseTsvCells(text: string): string[][] {
   return parseTsv(text, () => true);
 }
@@ -181,11 +161,3 @@ export const COPIED_TABLE_ATTRIBUTES = ` cellspacing="0" cellpadding="3" style="
 export const COPIED_ROW_OPEN_TAG = '<tr style="height:20px;vertical-align:top">';
 export const ONE_CELL_TABLE_TAG = 'table-of-one-cell';
 export const TSV_QUOTE_NEEDED_PATTERN = /^"|[\t\n\r]/;
-export const normalizeLineEnds = (text: string): string =>
-  text.replaceAll(
-    /\r\n?/g,
-    `
-`,
-  );
-export const TSV_QUOTED_FIELD_PATTERN = /"((?:""|[^"])*)"(?=[\t\n]|$)/y;
-export const TSV_PLAIN_FIELD_PATTERN = /[^\t\n]*/y;

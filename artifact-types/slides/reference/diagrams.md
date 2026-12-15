@@ -106,7 +106,7 @@ two").
   `<p>` is at least 8px from every line and box; (4) boxes are at least 32px apart (except boxes that
   touch on purpose and share one stroke) and inside the host; (5) `open-artifacts check` prints no `layout:` lines
   for the slide. Built from the recipes, (1) and (2) hold by construction: check the connectors you
-  improvised. No screenshots, no rendering.
+  improvised. When labels or paths are close, inspect the rendered slide too.
 
 ## The connector element
 
@@ -134,6 +134,24 @@ two").
   and `height` on it are dropped today, so it cannot run down a column: there use `<x-shape
   kind="arrow-down">` at about 32×24.
 
+### Attach and bend a line
+
+For a connector with four coordinates, give each box a stable id. Link its endpoints to those ids
+so the editor can move a box and the line together. Use a side to reach its middle, or a pair of
+percentages to put the attachment elsewhere in the box. Keep the coordinates too.
+
+```html
+<x-shape id="pier" kind="rounded" style="position:absolute;left:100px;top:260px;width:350px;height:140px;background:#153949"><p>North Quay</p></x-shape>
+<x-shape id="island" kind="rounded" style="position:absolute;left:770px;top:260px;width:350px;height:140px;background:#f2b875"><p>Pine Island</p></x-shape>
+<x-connector x1="450" y1="330" x2="770" y2="330" from="pier right" to="island left" bend="0.5 -0.25" style="color:#1e7368;border-width:8px"></x-connector>
+```
+
+On a `straight` route the middle handle can make a curve. In `bend="0.5 -0.25"` the first number
+puts the handle halfway from start to finish. The second moves it perpendicular to that line by
+one quarter of the distance between the ends. Looking from start to finish, positive goes to
+the right. In this example the distance is 320px, so the handle moves 80px up. Zero gives a
+straight line. Retain `bend` and `was="line"` on existing connectors when changing the endpoints.
+
 When `hv`, `vh` or `elbow` cannot make the path, chain straight connectors with `head="none"`:
 
 - only the last segment carries a head;
@@ -150,7 +168,7 @@ with it. Keep it near 2:1 (64×32) as a glyph; past about 3:1 `open-artifacts ch
 
 ## Curves: `<svg>` paths
 
-Use an `<svg>` only when a line must be curved: a `<path>` with a fixed-size `<marker>` for the head.
+For multiple curves in one stroke, use an `<svg>` with a `<path>` and a fixed-size `<marker>` for the head.
 Make the svg cover the whole host, listed FIRST in the host, before the boxes (it is one picture the
 size of the host; listed later it would sit over the boxes and take their clicks):
 
@@ -314,7 +332,7 @@ About 200 elements per slide (nested ones count; a 16-team bracket with name and
   gutter on the left, not on the track.
 - **Causal loop / architecture.** Nodes on a ring (up to 8, at the corners and edge midpoints of a
   1200×480 rectangle centered in the host, leaving 110px above and below for arcs) or in tiers. A causal
-  loop's arrows are arcs in ONE `<svg>` covering the host, listed before the boxes, exactly as in Curves:
+  loop's arrows are arcs in ONE `<svg>` covering the host, listed before the boxes, as shown in the SVG example above.
   every arc starts and ends at a box edge midpoint from your node list. If you cannot name the edge
   point an arc ends on, use a straight `<x-connector>` between the two edge midpoints instead (side
   edges when the other box is more beside than above or below), and keep straight links to ring

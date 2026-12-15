@@ -2,6 +2,7 @@ import type { GroupDone, GroupsDone, ShownToLevelDone } from '../state/initial-s
 import type { LabelEnds } from '../model/a1-references.ts';
 import type { LinesAxisName } from '../grid/geometry.ts';
 import type { SelectedRangeView } from '../view/page-view.ts';
+import type { InteractiveTroubleWhy } from './import.ts';
 import { translateMessage } from '../i18n/messages.ts';
 
 /** Rows or columns between two labels, such as a group of lines. */
@@ -9,7 +10,13 @@ export interface LabelledLineSpan extends LabelEnds {
   of: LinesAxisName;
 }
 
-export function lineGroupsDoneWords(done: GroupDone | GroupsDone | ShownToLevelDone): string {
+/** Lines hidden apart from any group: how many, of rows or columns. */
+export interface LinesHiddenApartDone {
+  what: 'hiddenApart';
+  of: LinesAxisName;
+  lineCount: number;
+}
+export function lineGroupsDoneWords(done: GroupDone | GroupsDone | ShownToLevelDone | LinesHiddenApartDone): string {
   switch (done.what) {
     case 'grouped':
       return translateMessage(
@@ -50,6 +57,26 @@ export function lineGroupsDoneWords(done: GroupDone | GroupsDone | ShownToLevelD
           last: done.last,
         },
       );
+    case 'hiddenApart':
+      return done.of === 'rows'
+        ? translateMessage(
+            {
+              defaultMessage: '{count, plural, one {Hid # row} other {Hid # rows}}',
+              id: 'kcOD/qMguO',
+            },
+            {
+              count: done.lineCount,
+            },
+          )
+        : translateMessage(
+            {
+              defaultMessage: '{count, plural, one {Hid # column} other {Hid # columns}}',
+              id: '+cDRW7f2kd',
+            },
+            {
+              count: done.lineCount,
+            },
+          );
     case 'collapsed':
       return translateMessage(
         {
@@ -169,12 +196,37 @@ export function selectionWithHiddenLinesWords(cellsWords: string, { rowCount, co
     },
   );
 }
+
+export function interactiveNotShownText(why: InteractiveTroubleWhy): string {
+  switch (why) {
+    case 'cantBeShown':
+      return translateMessage({
+        defaultMessage: 'This interactive sheet can’t be shown',
+        id: 'mqMJr+hkkg',
+      });
+    case 'tooMuchData':
+      return translateMessage({
+        defaultMessage: 'Too much data for this interactive sheet',
+        id: 'KPbENICifs',
+      });
+    case 'notLoaded':
+      return translateMessage({
+        defaultMessage: 'This interactive sheet didn’t load',
+        id: 'NWNuodiymh',
+      });
+    case 'stopped':
+      return translateMessage({
+        defaultMessage: 'This interactive sheet was stopped',
+        id: 'Ux/eTpHxIC',
+      });
+  }
+}
 export const groupLinesLabel = (lineKind: LinesAxisName, count: number): string =>
   lineKind === 'rows'
     ? translateMessage(
         {
-          defaultMessage: '{count, plural, one {Group row} other {Group # rows}}',
-          id: '3Ru98v1OIb',
+          defaultMessage: '{count, plural, =1 {Group row} one {Group # row} other {Group # rows}}',
+          id: 'd7O26L0HwN',
         },
         {
           count,
@@ -182,8 +234,8 @@ export const groupLinesLabel = (lineKind: LinesAxisName, count: number): string 
       )
     : translateMessage(
         {
-          defaultMessage: '{count, plural, one {Group column} other {Group # columns}}',
-          id: 'GRN3/UTdpf',
+          defaultMessage: '{count, plural, =1 {Group column} one {Group # column} other {Group # columns}}',
+          id: 'sCajjv26FJ',
         },
         {
           count,
@@ -199,26 +251,6 @@ export const ungroupLinesLabel = (lineKind: LinesAxisName): string =>
         defaultMessage: 'Ungroup columns',
         id: 'cKLFkMRM8y',
       });
-export const collapseGroupsLabel = (count: number): string =>
-  translateMessage(
-    {
-      defaultMessage: '{count, plural, one {Collapse group} other {Collapse # groups}}',
-      id: '3iaLsDqmvY',
-    },
-    {
-      count,
-    },
-  );
-export const expandGroupsLabel = (count: number): string =>
-  translateMessage(
-    {
-      defaultMessage: '{count, plural, one {Expand group} other {Expand # groups}}',
-      id: 'Rvc68E31Je',
-    },
-    {
-      count,
-    },
-  );
 export const lineSpanSelector = ({ of: lineKind, first, last }: LabelledLineSpan): 'row' | 'rows' | 'column' | 'columns' =>
   lineKind === 'rows' ? (first === last ? 'row' : 'rows') : first === last ? 'column' : 'columns';
 export const toggleGroupLabel = (group: LabelledLineSpan, isCollapsed: boolean): string =>
@@ -247,6 +279,138 @@ export const toggleGroupLabel = (group: LabelledLineSpan, isCollapsed: boolean):
           last: group.last,
         },
       );
+
+export const INTERACTIVE_SHEET_WORDS = {
+  interactive: () =>
+    translateMessage({
+      defaultMessage: 'Interactive sheet',
+      id: 'cfhEhpJF/T',
+    }),
+  wayIn: () =>
+    translateMessage({
+      defaultMessage: 'Press Enter to use the interactive sheet, and Escape to leave it.',
+      id: 'GrIJEcXdBC',
+    }),
+  bar: () =>
+    translateMessage({
+      defaultMessage: 'Changes in this interactive sheet',
+      id: '6aJL8Ks2Ye',
+    }),
+  wayToCell: () =>
+    translateMessage({
+      defaultMessage: 'Select a number to see its cell',
+      id: 'gNN2GpJ7KX',
+    }),
+  wayToWrittenCell: () =>
+    translateMessage({
+      defaultMessage: 'Use a control to see its cell',
+      id: 'eHHwWwW2j1',
+    }),
+  undoYourChanges: () =>
+    translateMessage({
+      defaultMessage: 'Undo your changes',
+      id: 'LHahXvU1wX',
+    }),
+  resetTo: (value: string) =>
+    translateMessage(
+      {
+        defaultMessage: 'Reset to {value}',
+        id: 'zXwbpiCEZo',
+      },
+      {
+        value,
+      },
+    ),
+  resetOne: (label: string, value: string) =>
+    translateMessage(
+      {
+        defaultMessage: 'Reset {label} to {value}',
+        id: 'FD66okkbcq',
+      },
+      {
+        label,
+        value,
+      },
+    ),
+  save: () =>
+    translateMessage({
+      defaultMessage: 'Save',
+      id: 'iDNYT4CkEu',
+    }),
+  saveAsDefault: () =>
+    translateMessage({
+      defaultMessage: 'Save as default',
+      id: 'plCii0TgYA',
+    }),
+  moreChanges: (count: number) =>
+    translateMessage(
+      {
+        defaultMessage: '+{count, number}',
+        id: '2W90VKMLEs',
+      },
+      {
+        count,
+      },
+    ),
+  moreOfAll: (more: number, count: number) =>
+    translateMessage(
+      {
+        defaultMessage: '+{more, number}, {count, plural, one {# change} other {# changes}} in all',
+        id: '04qgYKeEf2',
+      },
+      {
+        more,
+        count,
+      },
+    ),
+  change: (label: string, was: string, now: string) =>
+    translateMessage(
+      {
+        defaultMessage: '{label}, {now}, was {was}',
+        id: 'TQ7WF5jT3p',
+      },
+      {
+        label,
+        was,
+        now,
+      },
+    ),
+  blank: () =>
+    translateMessage({
+      defaultMessage: 'Blank',
+      id: '8xkeCqj5Vc',
+    }),
+  changes: (count: number) =>
+    translateMessage(
+      {
+        defaultMessage: '{count, plural, one {# change} other {# changes}}',
+        id: 'ZJpeCQfI7o',
+      },
+      {
+        count,
+      },
+    ),
+  runAgain: () =>
+    translateMessage({
+      defaultMessage: 'Run again',
+      id: '4J21ZOpvFM',
+    }),
+  reloadPage: () =>
+    translateMessage({
+      defaultMessage: 'Reload the page to try again.',
+      id: '81HAebivqR',
+    }),
+  controlCantWrite: () =>
+    translateMessage({
+      defaultMessage: 'This control can’t change its cell',
+      id: 'fYKl2p6MwL',
+    }),
+  askToFixControl: () =>
+    translateMessage({
+      defaultMessage: 'Fix this interactive sheet. One of its controls can’t change its cell.',
+      id: 'Zz7Z7brAw/',
+    }),
+};
 export const showToLevelLabel = (lineKind: LinesAxisName, level: number): string =>
   lineKind === 'rows'
     ? translateMessage(
@@ -281,8 +445,8 @@ export const hideLinesLabel = (lineKind: LinesAxisName, count: number): string =
   lineKind === 'rows'
     ? translateMessage(
         {
-          defaultMessage: '{count, plural, one {Hide row} other {Hide # rows}}',
-          id: 'YWqIWIVvyH',
+          defaultMessage: '{count, plural, =1 {Hide row} one {Hide # row} other {Hide # rows}}',
+          id: 'u3tBhKMaXz',
         },
         {
           count,
@@ -290,8 +454,8 @@ export const hideLinesLabel = (lineKind: LinesAxisName, count: number): string =
       )
     : translateMessage(
         {
-          defaultMessage: '{count, plural, one {Hide column} other {Hide # columns}}',
-          id: 'ET1RhIlrGO',
+          defaultMessage: '{count, plural, =1 {Hide column} one {Hide # column} other {Hide # columns}}',
+          id: 'KWsMay/h1o',
         },
         {
           count,

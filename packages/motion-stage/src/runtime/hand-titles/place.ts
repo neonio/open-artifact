@@ -35,17 +35,22 @@ export function rgbText(value: string): string | null {
 export interface ShownPart {
   key: string | null;
   a0: number;
+  /** Its length in its scene's own seconds, and the scene's whole length when it shows only some of it. */
+  nat?: number;
+  trim?: { was: number };
+  split?: { was: number };
 }
 
 /**
  * The scene the film shows at its own second `T` (an id, or `_<n>`) and the second of that scene, or `null` when no
  * scene is drawn there (the card of a scene still to come shows in its place).
  */
-export function sceneAt(parts: readonly ShownPart[], T: number, card: (key: string) => boolean): { scene: string; local: number } | null {
+export function sceneAt(parts: readonly ShownPart[], T: number, card: (key: string) => boolean): { scene: string; local: number; length?: number } | null {
   let index = -1;
   for (let i = 0; i < parts.length; i++) if (parts[i]!.a0 <= T + 1e-9) index = i;
   if (index < 0) return null;
   const part = parts[index]!;
   if (part.key !== null && card(part.key)) return null;
-  return { scene: sceneKeyOrIndex(part.key, index), local: Math.max(0, T - part.a0) };
+  const length = part.split?.was ?? part.trim?.was ?? part.nat;
+  return { scene: sceneKeyOrIndex(part.key, index), local: Math.max(0, T - part.a0), ...(length !== undefined ? { length } : {}) };
 }

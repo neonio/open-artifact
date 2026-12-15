@@ -14,7 +14,6 @@ import {
   EMPTY_SESSIONS,
   EnvProvider,
   StoreProvider,
-  translator,
   usePage,
   type PageEnv,
   type PageFolder,
@@ -25,13 +24,14 @@ import { subscribeLibraryEvents } from '../../lib/api.ts';
 import { leavesSite, siteLinks, signInHref } from '../../lib/cloud.ts';
 import { copyText } from '../../lib/format.ts';
 import { locale, t } from '../../lib/i18n.ts';
+import { offerUndo } from '../../lib/trash-notice.ts';
 import { models } from '../../lib/models-backend.ts';
 import { Account } from '../../components/Account.tsx';
 import { uploadFiles } from '../actions.ts';
 import { pathFolderAddress, syncFolderAddress } from '../folder-address.ts';
 import { homeBoot, toHost } from '../host.ts';
 import { browserAddress, syncSettingsHash } from '../library/page.ts';
-import { siteApi, siteHost, siteSections, siteSettings, siteSettingsHash, siteWords } from '../site-library.ts';
+import { siteApi, siteArtifact, siteHost, siteSections, siteSettings, siteSettingsHash, siteWords } from '../site-library.ts';
 import { useHome } from '../store.ts';
 import { dragHasFiles, uploadBusy, uploadPercent } from '../upload.ts';
 import { FolderShareDialog } from './FolderShareDialog.tsx';
@@ -43,7 +43,7 @@ const signedIn = !!cloud?.user;
 export const brandName = cloud?.site?.brand?.name ?? '';
 
 /** The library page's words on this site. */
-export const pageT = translator(siteWords(locale === 'zh-CN', t, brandName || undefined));
+export const pageT = siteWords(locale, t, brandName || undefined);
 
 let storage: Storage | null = null;
 try {
@@ -67,7 +67,9 @@ export const siteStore = createPageStore({
     app: () => useHome.getState().host,
     toApp: toHost,
     navigate: (url) => location.assign(url),
-    copy: copyText,
+    copy: async (text) => {
+      if (!(await copyText(text))) throw new Error('the clipboard refused it');
+    },
     visible: () => document.visibilityState === 'visible',
     storage,
     typeOf: (id) => siteStore.getState().artifacts.find((a) => a.id === id)?.type ?? '',
@@ -118,6 +120,7 @@ export function startSiteLibrary(): () => void {
     stops.push(syncSettingsHash(siteStore, browserAddress(window)));
   }
   if (signedIn) {
+    if (cloud?.user && window === window.top) offerUndo(cloud.user.id, pageT, siteStore.getState().showToast);
     const boot = homeBoot.folderPage?.id;
     if (boot) siteStore.getState().openFolder(boot);
     stops.push(syncFolderAddress(siteStore, pathFolderAddress(window)));
@@ -132,10 +135,19 @@ export function startSiteLibrary(): () => void {
   };
 }
 
+/** Both file selection and drop remember where the upload started, even if the library changes meanwhile. */
+function upload(files: File[]): void {
+  const state = siteStore.getState();
+  if (state.importing || state.moveConfirm) return;
+  const folder = state.folders.find((f) => f.id === state.folder) ?? null;
+  uploadFiles(files, (artifact) => state.finishUpload(siteArtifact(artifact), folder));
+}
+
 /** Upload: a button with the page's look that picks a .zip and sends it. */
 function UploadTool() {
   const input = useRef<HTMLInputElement>(null);
-  const busy = useHome((state) => uploadBusy(state.upload));
+  const filing = usePage((s) => s.importing);
+  const busy = useHome((state) => uploadBusy(state.upload)) || filing;
   return (
     <>
       <button type="button" className="oa-tool" data-label="true" disabled={busy} title={t('uploadHint')} onClick={() => input.current?.click()}>
@@ -152,7 +164,7 @@ function UploadTool() {
           const files = [...(event.target.files ?? [])];
           // The same file can be picked again after a failure.
           event.target.value = '';
-          uploadFiles(files);
+          upload(files);
         }}
       />
     </>
@@ -247,7 +259,7 @@ function DropZone({ children }: { children: ReactNode }) {
         event.preventDefault();
         depth.current = 0;
         setOver(false);
-        uploadFiles([...event.dataTransfer.files]);
+        upload([...event.dataTransfer.files]);
       }}
     >
       {children}

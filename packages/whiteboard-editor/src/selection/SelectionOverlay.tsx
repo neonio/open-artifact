@@ -15,14 +15,17 @@
  * the root's `data-transform`.
  */
 
-import { useEffect, useMemo, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { uiText } from '../i18n/locale.ts';
+import { useEffect, useLayoutEffect, useMemo, useRef, type CSSProperties, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { Check, RotateCcw, RotateCw, Type } from 'lucide-react';
+import { Check, RotateCcw, RotateCw, SlidersHorizontal, Type } from 'lucide-react';
 import {
-  ARROW_STROKE,
   ELEMENT_KIND_AFFORDANCES,
+  arrowBow,
   arrowLegHandles,
-  blockColorHex,
+  arrowStrokeLook,
+  drawingPlacement,
+  noteFillColor,
   cachedStrokePath,
   elementBounds,
   elementLayoutBox,
@@ -30,6 +33,7 @@ import {
   expandSelectionToGroups,
   imageCropRect,
   isElementLocked,
+  layerBoxAt,
   layoutBoxResolver,
   measuredArrowGeometry,
   measuredArrowLabelBox,
@@ -44,6 +48,7 @@ import {
   wouldExceedElementLimit,
   type ArrowElement,
   type ArrowGeometry,
+  type ArrowLabelBox,
   type ArrowLegHandle,
   type ArrowSide,
   type BoardElement,
@@ -54,10 +59,13 @@ import {
   type ElementMeasures,
   type ImageElement,
   type InkColor,
+  type LayerBox,
+  type LayerCorner,
   type NextItem,
   type RoutePoint,
 } from '@openartifactsai/whiteboard-core';
-import { elementInkColor, paperTextColor } from '../export/look.ts';
+import { TABLE_RADIUS, elementInkColor, paperTextColor } from '../export/look.ts';
+import { draftArrowLook } from '../lib/arrow-draft.ts';
 import type { Camera, Point } from '../lib/camera.ts';
 import { screenToBoard } from '../lib/camera.ts';
 import { useSectionHover } from '../tools/hover.ts';
@@ -78,11 +86,25 @@ import { lassoPath } from '../tools/lasso.ts';
 import { useLastInput } from '../tools/pen-input.ts';
 import { useVersionHistory } from '../services/version-history.ts';
 import { usePickedLayer, type PickedDrawingLayer } from '../services/drawing-layers.ts';
+import { layerCornerGesture, layerHandleCorners, layerPreviewSrc } from '../services/layer-place.ts';
+import { useLayerPreview } from '../state/layer-preview.ts';
+import { useDrawnPen } from '../elements/hooks.ts';
+import { BrushPaint } from '../elements/BrushPaint.tsx';
+import { usePickedScreenPart, type PickedScreenPart } from '../services/screen-parts.ts';
 import { layerFrameBox } from '../lib/layer-picking.ts';
 import { AreaMarquee } from './AreaMarquee.tsx';
 import { CROP_IMAGE_CHANGED_ELSEWHERE, cropTargetChanged } from './crop-guard.ts';
+import { usePreferences } from '../state/preferences.ts';
+import { CROP_FIELD_WORDS, CROP_PRESSABLE, cropKeyAction, croppingKeysMessage } from '../lib/crop-fields.ts';
+import { isTypingTarget } from '../services/keyboard.ts';
+import { isComposingKey } from '@openartifactsai/ui/keys';
+import { closeSizeFields, openCropFields, useSizeFields } from '../services/size-fields.ts';
+import { dropCropAfterChange } from '../services/crop.ts';
+import { inkPaintsWet } from '../services/wet-ink.ts';
 import { driveFromHandle, surfaceOf } from './drive.ts';
-import { registerInkPath, useInteraction, type ArrowDraft, type GuideLine, type InkLook } from './store.ts';
+import { registerInkEdgePath, registerInkPath, useInteraction, type ArrowDraft, type GuideLine, type InkLook } from './store.ts';
+import { LINE_EDGE, edgesLinesInHand } from '../lib/line-edges.ts';
+import { useDrawingPaint } from '../state/drawing-paint.ts';
 import {
   arrowEndGesture,
   arrowLegGesture,
@@ -99,7 +121,9 @@ import {
   useSideDotHover,
   turnGesture,
   writeImageCrop,
+  panImageCropBy,
   zoomImageCropAt,
+  zoomImageCropBy,
   type HandleName,
 } from './transform.ts';
 
@@ -139,7 +163,8 @@ function frameStyle(frame: ScreenFrame): CSSProperties {
 
 /** The points of an arrow's line (its route, or its two ends). */
 function arrowPoints(line: ArrowGeometry): readonly (readonly [number, number])[] {
-  return line.elbow && line.elbow.length >= 2 ? line.elbow : [[line.x1, line.y1], [line.x2, line.y2]];
+  const route = line.elbow ?? line.curve?.points;
+  return route && route.length >= 2 ? route : [[line.x1, line.y1], [line.x2, line.y2]];
 }
 
 /** The point halfway along a polyline. */
@@ -163,16 +188,6 @@ function polylinePath(points: readonly (readonly [number, number])[]): string {
   return points.map(([x, y], index) => `${index === 0 ? 'M' : 'L'} ${x} ${y}`).join(' ');
 }
 
-/** SVG `d` of an open arrow head at `tip`, pointing away from `from`. */
-function arrowHeadPath(tip: Point, from: Point): string {
-  const length = Math.hypot(tip.x - from.x, tip.y - from.y) || 1;
-  const ux = (tip.x - from.x) / length;
-  const uy = (tip.y - from.y) / length;
-  const back = { x: tip.x - ux * ARROW_STROKE.head, y: tip.y - uy * ARROW_STROKE.head };
-  const wing = ARROW_STROKE.head * ARROW_STROKE.wing;
-  return `M ${back.x - uy * wing} ${back.y + ux * wing} L ${tip.x} ${tip.y} L ${back.x + uy * wing} ${back.y - ux * wing}`;
-}
-
 /** The ring under a long press on empty board, screen pixels across. */
 const HOLD_RING_PX = 64;
 
@@ -188,8 +203,11 @@ function pointPairs(points: readonly number[]): [number, number][] {
   return pairs;
 }
 
+/** Screen pixels a lone text's frame and hover box reach past its sides: half a handle and one more, so the side handles sit clear of the words. */
+const TEXT_FRAME_OUTSET_PX = 5.5;
+
 /** The hover mark of an item: a box, or a band along a line (board units; `width` in screen pixels). */
-type HoverMark = { kind: 'box'; box: Box; turn: number } | { kind: 'band'; d: string; transform: string | undefined; width: number };
+type HoverMark = { kind: 'box'; box: Box; turn: number; radius?: number } | { kind: 'band'; d: string; transform: string | undefined; width: number };
 
 /**
  * The hover mark of an element: the union box of its group when the group
@@ -222,10 +240,12 @@ function hoverOutline(
   }
   if (element.type === 'arrow') {
     const line = measuredArrowGeometry(element, byId, measures);
-    return line ? { kind: 'band', d: polylinePath(arrowPoints(line)), transform: undefined, width: band(ARROW_STROKE.width) } : undefined;
+    return line ? { kind: 'band', d: polylinePath(arrowPoints(line)), transform: undefined, width: band(arrowStrokeLook(element.weight).width) } : undefined;
   }
   const box = elementLayoutBox(element, measures);
-  return box ? { kind: 'box', box, turn: elementTurn(element) } : undefined;
+  if (!box) return undefined;
+  const outset = element.type === 'text' ? TEXT_FRAME_OUTSET_PX / zoom : 0;
+  return { kind: 'box', box: { ...box, x: box.x - outset, w: box.w + 2 * outset }, turn: elementTurn(element), ...(element.type === 'table' ? { radius: TABLE_RADIUS } : {}) };
 }
 
 /** The ink an element's color paints with (the preview of a pen stroke or an arrow). */
@@ -245,7 +265,7 @@ interface MarksProps {
   guides: readonly GuideLine[];
   hover: HoverMark | undefined;
   section: { box: Box; turn: number } | undefined;
-  connect: { box: Box; turn: number; dot?: Point } | undefined;
+  connect: { box: Box; turn: number; radius?: number; dot?: Point } | undefined;
   hairlines: readonly { id: ElementId; box: Box; turn: number }[];
   groups: readonly Box[];
   arrowLines: readonly { id: ElementId; d: string }[];
@@ -256,6 +276,8 @@ interface MarksProps {
   lasso: readonly Point[] | null;
   /** Where a long press on empty board is held. */
   holdRing: Point | null;
+  /** The line being drawn gets a paper edge (see `lib/line-edges.ts`). */
+  edged: boolean;
 }
 
 /** What a click on the hovered side dot would add: the faint item. */
@@ -264,8 +286,9 @@ interface DotOffer {
 }
 
 /** The passive marks: guides, rubber band, outlines, the pen stroke and the arrow being drawn. */
-function Marks({ camera, scheme, marquee, guides, hover, section, connect, hairlines, groups, arrowLines, draft, ink, offer, lasso, holdRing }: MarksProps): ReactNode {
+function Marks({ camera, scheme, marquee, guides, hover, section, connect, hairlines, groups, arrowLines, draft, ink, offer, lasso, holdRing, edged }: MarksProps): ReactNode {
   const zoom = camera.zoom;
+  const draftLook = draft ? draftArrowLook(draft.from, draft.to, draft.bow, draft.weight, draft.bowAt) : undefined;
   return (
     <svg className="wb-sel-marks" aria-hidden="true">
       <g transform={`scale(${zoom}) translate(${-camera.x} ${-camera.y})`}>
@@ -286,14 +309,14 @@ function Marks({ camera, scheme, marquee, guides, hover, section, connect, hairl
           />
         ) : null}
         {hover?.kind === 'box' ? (
-          <rect className="wb-sel-hover" x={hover.box.x} y={hover.box.y} width={hover.box.w} height={hover.box.h} transform={turnTransform(hover.box, hover.turn)} vectorEffect="non-scaling-stroke" />
+          <rect className="wb-sel-hover" x={hover.box.x} y={hover.box.y} width={hover.box.w} height={hover.box.h} rx={hover.radius} transform={turnTransform(hover.box, hover.turn)} vectorEffect="non-scaling-stroke" />
         ) : null}
         {hover?.kind === 'band' ? (
           <path className="wb-sel-hover-band" d={hover.d} transform={hover.transform} strokeWidth={hover.width} vectorEffect="non-scaling-stroke" />
         ) : null}
         {connect ? (
           <>
-            <rect className="wb-sel-connect" x={connect.box.x} y={connect.box.y} width={connect.box.w} height={connect.box.h} transform={turnTransform(connect.box, connect.turn)} vectorEffect="non-scaling-stroke" />
+            <rect className="wb-sel-connect" x={connect.box.x} y={connect.box.y} width={connect.box.w} height={connect.box.h} rx={connect.radius} transform={turnTransform(connect.box, connect.turn)} vectorEffect="non-scaling-stroke" />
             {connect.dot ? <circle className="wb-sel-connect-dot" cx={connect.dot.x} cy={connect.dot.y} r={5 / zoom} vectorEffect="non-scaling-stroke" /> : null}
           </>
         ) : null}
@@ -308,11 +331,25 @@ function Marks({ camera, scheme, marquee, guides, hover, section, connect, hairl
         {marquee ? <AreaMarquee className="wb-sel-marquee" box={marquee} zoom={zoom} /> : null}
         {lasso ? <path className="wb-sel-lasso" d={lassoPath(lasso)} strokeWidth={2 / zoom} strokeDasharray={`${6 / zoom} ${6 / zoom}`} /> : null}
         {holdRing ? <circle className="wb-sel-hold-ring" cx={holdRing.x} cy={holdRing.y} r={HOLD_RING_PX / 2 / zoom} vectorEffect="non-scaling-stroke" /> : null}
-        {draft ? (
-          <g className="wb-sel-draft" stroke={inkPaint(draft.color, scheme)} strokeWidth={ARROW_STROKE.width}>
-            <path d={`M ${draft.from.x} ${draft.from.y} L ${draft.to.x} ${draft.to.y}`} />
-            {Math.hypot(draft.to.x - draft.from.x, draft.to.y - draft.from.y) > ARROW_STROKE.head ? <path d={arrowHeadPath(draft.to, draft.from)} /> : null}
+        {draftLook && draft && edged ? (
+          <g className="wb-line-edge" strokeWidth={draftLook.width + 2 * LINE_EDGE}>
+            <path d={draftLook.line} />
+            {draftLook.head !== undefined ? <path d={draftLook.head} /> : null}
           </g>
+        ) : null}
+        {draftLook && draft ? (
+          <g className="wb-sel-draft" stroke={inkPaint(draft.color, scheme)} strokeWidth={draftLook.width}>
+            <path d={draftLook.line} />
+            {draftLook.head !== undefined ? <path d={draftLook.head} /> : null}
+          </g>
+        ) : null}
+        {ink?.brush !== undefined && ink.points !== undefined && !inkPaintsWet(ink.brush) ? (
+          <g className="wb-sel-brush">
+            <BrushPaint stroke={{ points: ink.points, width: ink.width, color: ink.color, brush: ink.brush }} scheme={scheme} edged={edged} />
+          </g>
+        ) : null}
+        {edged && ink !== null && ink.brush === undefined ? (
+          <path ref={registerInkEdgePath} className="wb-line-edge" strokeWidth={(ink.filled ? 0 : ink.width) + 2 * LINE_EDGE} style={ink.filled ? { fill: 'var(--wb-paper)' } : undefined} />
         ) : null}
         {/* The pen preview: its `d` is written straight from the pen gesture (no render per sample). */}
         <path
@@ -335,7 +372,7 @@ function DotOfferMarks({ offer, scheme, zoom }: { offer: DotOffer; scheme: Color
   return (
     <g className="wb-sel-dot-offer" style={style}>
       {next.type === 'note' ? (
-        <path d={`M${next.x} ${next.y}h${next.w}v${next.h}h${-next.w}Z`} fill={blockColorHex(next.color)} transform={`rotate(${next.tilt} ${next.x + next.w / 2} ${next.y + next.h / 2})`} />
+        <path d={`M${next.x} ${next.y}h${next.w}v${next.h}h${-next.w}Z`} fill={noteFillColor(next.color)} transform={`rotate(${next.tilt} ${next.x + next.w / 2} ${next.y + next.h / 2})`} />
       ) : (
         <path d={roundedPolygonPathData(next.kind, next.w, next.h, true)} fill={shapeFillPaint(next)} transform={`translate(${next.x} ${next.y})`} />
       )}
@@ -501,6 +538,18 @@ interface ArrowLegs {
 
 const NO_LEGS: ArrowLegs = { route: [], handles: [] };
 
+/** Width of the "Add a label" button on an arrow without a label, screen pixels. */
+const ADD_LABEL_HANDLE_PX = 20;
+
+/** Where a label goes on `arrow`: its own, or, on a straight or curved arrow without one, the "Add a label" button (its handle slides off it). */
+function labelRoom(arrow: ArrowElement, line: ArrowGeometry, byId: ReadonlyMap<ElementId, BoardElement>, measures: ElementMeasures, zoom: number): ArrowLabelBox | undefined {
+  if (arrow.label) return measuredArrowLabelBox(arrow, line, byId, measures);
+  if (line.elbow) return undefined;
+  const at = polylineMidpoint(arrowPoints(line));
+  const size = ADD_LABEL_HANDLE_PX / zoom;
+  return { x: at.x - size / 2, y: at.y - size / 2, w: size, h: size, onLine: true };
+}
+
 /** An arrow's end handles, its leg handles (drag a leg to bend the route) and its label handle. */
 function ArrowHandles({ arrow, camera, line, legs, labelAt, editable }: { arrow: ArrowElement; camera: Camera; line: ArrowGeometry; legs: ArrowLegs; labelAt: Point; editable: boolean }): ReactNode {
   const from = screenPoint(camera, line.x1, line.y1);
@@ -544,8 +593,8 @@ function ArrowHandles({ arrow, camera, line, legs, labelAt, editable }: { arrow:
           type="button"
           className="wb-arrow-label-handle"
           data-no-pan
-          aria-label="Add a label"
-          title="Add a label"
+          aria-label={uiText("Add a label")}
+          title={uiText("Add a label")}
           style={{ left: label.x, top: label.y }}
           onClick={() => useSelection.getState().edit({ kind: 'arrow-label', id: arrow.id })}
         >
@@ -590,8 +639,23 @@ function CropFrame({ image, camera }: { image: ImageElement; camera: Camera }): 
   const frame = screenFrame(camera, image, elementTurn(image));
   const natural = naturalImageSize(id, { w: image.w, h: image.h });
   const ghost = imageCropRect({ w: image.w, h: image.h }, natural, image.crop ?? { zoom: 1, x: 0.5, y: 0.5 });
-  const source = useMemo(() => imageSource(id), [id]);
+  const source = useMemo(() => imageSource(id), [id, image.src]);
   const editable = canEditBoard() && !isElementLocked(image);
+  const fieldsOpen = useSizeFields((state) => state.open?.crop === image.id);
+  const bar = useRef<HTMLDivElement>(null);
+
+  // Leaving crop mode from the crop bar hands the keys back to the board.
+  useLayoutEffect(() => {
+    const at = bar.current;
+    return () => {
+      if (at?.contains(document.activeElement)) surfaceOf(at)?.focus({ preventScroll: true });
+    };
+  }, []);
+
+  // What the keys do, said as cropping starts.
+  useEffect(() => {
+    if (useSizeFields.getState().open?.crop !== id) announce(croppingKeysMessage(editable));
+  }, [id, editable]);
 
   // A change from elsewhere to the picture ends crop mode and the gestures under way.
   useEffect(() => {
@@ -600,6 +664,7 @@ function CropFrame({ image, camera }: { image: ImageElement; camera: Camera }): 
     const off = onRemoteChange((next, previous) => {
       if (controller.signal.aborted || !cropTargetChanged(id, next, previous)) return;
       controller.abort();
+      dropCropAfterChange(id, previous);
       finishCrop();
       announce(CROP_IMAGE_CHANGED_ELSEWHERE);
       notify(CROP_IMAGE_CHANGED_ELSEWHERE);
@@ -623,6 +688,7 @@ function CropFrame({ image, camera }: { image: ImageElement; camera: Camera }): 
     const node = pan.current;
     if (!node) return;
     let key = gestureKey('crop-zoom', id);
+    let keyStep = gestureKey('crop-keys', id);
     let idle: ReturnType<typeof setTimeout> | null = null;
     const onWheel = (event: WheelEvent): void => {
       event.preventDefault();
@@ -637,10 +703,28 @@ function CropFrame({ image, camera }: { image: ImageElement; camera: Camera }): 
       zoomImageCropAt(id, Math.exp(-event.deltaY * CROP_WHEEL_RATE), at, key);
     };
     const onKey = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' && event.key !== 'Enter') return;
+      const target = event.target;
+      // Typed text and the Exact crop fields keep their keys; a button takes its own Return and Space.
+      if (isTypingTarget(target) || isComposingKey(event)) return;
+      if ((event.key === 'Enter' || event.key === ' ') && target instanceof Element && target.closest(CROP_PRESSABLE)) return;
+      const action = cropKeyAction(event, usePreferences.getState().letterKeys);
+      if (action.kind === 'pass') return;
+      if (action.kind === 'leave') {
+        finishCrop();
+        return;
+      }
       event.preventDefault();
       event.stopPropagation();
-      finishCrop();
+      if (action.kind === 'done') {
+        finishCrop();
+        return;
+      }
+      if (aborts.current?.signal.aborted !== false) return;
+      // A held key is one undo step.
+      if (!event.repeat) keyStep = gestureKey('crop-keys', id);
+      const zoom = useCamera.getState().camera.zoom;
+      if (action.kind === 'pan') panImageCropBy(id, action.dx / zoom, action.dy / zoom, keyStep);
+      else zoomImageCropBy(id, action.factor, keyStep);
     };
     node.addEventListener('wheel', onWheel, { passive: false });
     window.addEventListener('keydown', onKey, { capture: true });
@@ -668,14 +752,29 @@ function CropFrame({ image, camera }: { image: ImageElement; camera: Camera }): 
             ))
           : null}
       </div>
-      <div className="wb-crop-bar" data-wb-chrome role="toolbar" aria-label="Crop" style={{ left: frame.left + frame.width / 2, top: barTop }}>
+      <div ref={bar} className="wb-crop-bar" data-wb-chrome role="toolbar" aria-label={uiText("Crop")} style={{ left: frame.left + frame.width / 2, top: barTop }}>
         <button type="button" disabled={!editable || image.crop === undefined} onClick={() => writeImageCrop(id, undefined, gestureKey('crop-reset', id))}>
           <RotateCcw size={14} aria-hidden="true" />
-          Reset
+          {uiText("Reset")}
         </button>
-        <button type="button" data-primary onClick={finishCrop}>
+        {editable ? (
+          <button
+            type="button"
+            data-icon-only=""
+            data-wb-crop-toggle="fields"
+            title={CROP_FIELD_WORDS.name}
+            aria-label={CROP_FIELD_WORDS.name}
+            aria-description={croppingKeysMessage(editable, true)}
+            aria-haspopup="dialog"
+            aria-expanded={fieldsOpen}
+            onClick={() => (fieldsOpen ? closeSizeFields() : openCropFields(id))}
+          >
+            <SlidersHorizontal size={14} aria-hidden="true" />
+          </button>
+        ) : null}
+        <button type="button" data-primary title={CROP_FIELD_WORDS.doneTitle()} onClick={finishCrop}>
           <Check size={14} aria-hidden="true" />
-          Done
+          {uiText("Done")}
         </button>
       </div>
     </>
@@ -744,6 +843,8 @@ export function SelectionOverlay(): ReactNode {
   const lasso = useInteraction((state) => state.lasso);
   const holdRing = useInteraction((state) => state.holdRing);
   const scheme = useColorScheme();
+  const painting = useDrawingPaint((state) => state.on !== null);
+  const edged = useBoard((state) => edgesLinesInHand(state.board.content.elements, scheme)) && !painting;
   const coarse = useCoarsePointer();
 
   // Crop mode ends when the image is no longer the selection.
@@ -793,17 +894,17 @@ export function SelectionOverlay(): ReactNode {
   // as they were when it started (hidden), so the pressed one keeps its
   // pointer capture however the route changes.
   const legsNow = useMemo((): ArrowLegs => {
-    const elbow = loneArrow?.line.elbow;
-    if (!loneArrow || !elbow || typing) return NO_LEGS;
+    if (!loneArrow || typing || (!loneArrow.line.elbow && arrowBow(loneArrow.arrow) === undefined)) return NO_LEGS;
     const { arrow, line } = loneArrow;
-    const label = arrow.label ? measuredArrowLabelBox(arrow, line, byId, measures) : undefined;
-    return { route: elbow, handles: arrowLegHandles(arrow, line, byId, layoutBoxResolver(measures), label, camera.zoom, coarse) };
+    return { route: line.elbow ?? [], handles: arrowLegHandles(arrow, line, byId, layoutBoxResolver(measures), labelRoom(arrow, line, byId, measures, camera.zoom), camera.zoom, coarse) };
   }, [loneArrow, typing, byId, measures, camera.zoom, coarse]);
   const legsHeld = useRef(legsNow);
   if (transform !== 'arrow') legsHeld.current = legsNow;
 
   // Handles: only for an editable, unlocked selection with the Select tool, outside text editing, crop mode and a picked layer.
-  const pickedLayer = usePickedLayer();
+  const pickedDrawingLayer = usePickedLayer();
+  const pickedPart = usePickedScreenPart();
+  const pickedLayer = pickedDrawingLayer ?? pickedPart;
   const active = editable && selecting && !locked && !typing && croppingImage === undefined && pickedLayer === undefined;
   const handles = active ? resizeHandlesFor(boxes) : [];
   const turnable = active && boxes.length > 0 && canTurnSelection(elements, new Set(ids));
@@ -849,7 +950,12 @@ export function SelectionOverlay(): ReactNode {
   const connectBox = connectElement ? elementLayoutBox(connectElement, measures) : undefined;
   const connect =
     connectElement && connectBox
-      ? { box: connectBox, turn: elementTurn(connectElement), ...(connectTarget?.side ? { dot: sideDotPoint(connectBox, connectTarget.side, camera.zoom, true) } : {}) }
+      ? {
+          box: connectBox,
+          turn: elementTurn(connectElement),
+          ...(connectElement.type === 'table' ? { radius: TABLE_RADIUS } : {}),
+          ...(connectTarget?.side ? { dot: sideDotPoint(connectBox, connectTarget.side, camera.zoom, true) } : {}),
+        }
       : undefined;
 
   // The dots with room around them, for the selected or the hovered item.
@@ -867,7 +973,7 @@ export function SelectionOverlay(): ReactNode {
   const offer = useMemo((): DotOffer | undefined => {
     if (!offering || !dotOwner || !dotHover) return undefined;
     const next = sideDotItem(dotOwner, dotHover.side, dotHover.tilt, elements, measures);
-    return next && !wouldExceedElementLimit(content) ? { next } : undefined;
+    return next && !wouldExceedElementLimit(useBoard.getState().whole.content) ? { next } : undefined;
   }, [offering, dotOwner, dotHover, elements, measures, content]);
 
   const sectionHoverId = useSectionHover((state) => state.id);
@@ -884,7 +990,9 @@ export function SelectionOverlay(): ReactNode {
   const arrowLines = lines.map(({ arrow, line }) => ({ id: arrow.id, d: polylinePath(arrowPoints(line)) }));
   // A lone note's ring leans with its tilt.
   const ringTurn = frame ? frame.turn + (lone?.type === 'note' ? lone.tilt : 0) : 0;
-  const screen = frame ? screenFrame(camera, frame.box, ringTurn) : undefined;
+  const textOutset = lone?.type === 'text' && tool !== 'arrow' ? TEXT_FRAME_OUTSET_PX : 0;
+  const framed = frame ? screenFrame(camera, frame.box, ringTurn) : undefined;
+  const screen = framed && textOutset > 0 ? { ...framed, left: framed.left - textOutset, width: framed.width + 2 * textOutset } : framed;
 
   return (
     <div className="wb-sel" data-transform={transform ?? undefined} data-typing={typing || undefined} style={{ '--wb-dot-offset': `${SIDE_DOT_OFFSET_PX}px` } as CSSProperties}>
@@ -904,9 +1012,10 @@ export function SelectionOverlay(): ReactNode {
         offer={offer}
         lasso={lasso}
         holdRing={holdRing}
+        edged={edged}
       />
       {screen && croppingImage === undefined && !titling ? (
-        <div className="wb-sel-frame" data-locked={locked || undefined} data-thin={typing || pickedLayer !== undefined || undefined} data-sides={handles.length === 2 || undefined} data-bare={opened || undefined} style={frameStyle(screen)}>
+        <div className="wb-sel-frame" data-locked={locked || undefined} data-thin={typing || pickedLayer !== undefined || undefined} data-sides={handles.length === 2 || undefined} data-bare={opened || undefined} style={{ ...frameStyle(screen), ...(lone?.type === 'table' ? { borderRadius: TABLE_RADIUS * camera.zoom } : {}) }}>
           <FrameHandles handles={handles} turnable={turnable} turn={screen.turn} dots={dotChoices} dotsFor={dotsFor} turning={turning} />
         </div>
       ) : null}
@@ -923,15 +1032,84 @@ export function SelectionOverlay(): ReactNode {
       {screen && turnable && lastInput !== 'mouse' && !titling ? <TurnKnob at={turnKnobCenter(screen, view.width, view.height, view.bottom)} /> : null}
       {hoverDots ? <HoverDots element={hoverDots} dots={hoverDotChoices} camera={camera} measures={measures} /> : null}
       {croppingImage ? <CropFrame image={croppingImage} camera={camera} /> : null}
-      {pickedLayer ? <PickedLayerFrame picked={pickedLayer} camera={camera} /> : null}
+      {pickedDrawingLayer ? <PickedLayerFrame picked={pickedDrawingLayer} camera={camera} /> : null}
+      {pickedPart ? <PickedPartFrame picked={pickedPart} camera={camera} /> : null}
     </div>
   );
 }
 
-/** The frame around the picked layer of a drawing, turned with the drawing. */
+/**
+ * The frame around the picked layer of a drawing, turned with the drawing,
+ * with corner handles to resize it. While the layer is moved or resized
+ * it is drawn where it is going and the frame follows.
+ */
 function PickedLayerFrame({ picked, camera }: { picked: PickedDrawingLayer; camera: Camera }): ReactNode {
   const element = picked.drawing.element;
-  const box = layerFrameBox(element, picked.drawing.shapes.size, picked.shape.box);
+  const size = picked.drawing.shapes.size;
+  const preview = useLayerPreview((state) => (state.preview?.id === element.id && state.preview.ref.n === picked.layer.n ? state.preview : null));
+  const pen = useDrawnPen(element);
+  const coarse = useCoarsePointer();
+  const ghost = useMemo(() => (preview === null ? undefined : layerPreviewSrc(preview, element, pen)), [preview, element, pen]);
+  const layerBox = preview === null ? picked.shape.box : layerBoxAt(preview.held, preview.next);
+  const box = layerFrameBox(element, size, layerBox);
+  if (box === undefined) return null;
+  const turnDegrees = elementTurn(element);
+  const turn = turnTransform(element, turnDegrees);
+  const place = drawingPlacement(element.w, element.h, size, element.crop);
+  const corners = layerCornerPoints(element, place, layerBox, turnDegrees);
+  const shownCorners = layerHandleCorners({ w: (layerBox[2] - layerBox[0]) * place.scale * camera.zoom, h: (layerBox[3] - layerBox[1]) * place.scale * camera.zoom }, coarse);
+  const clipId = `wb-layer-clip-${element.id}`;
+  return (
+    <>
+      <svg className="wb-sel-marks" aria-hidden="true" data-wb-layer-frame="">
+        <g transform={`scale(${camera.zoom}) translate(${-camera.x} ${-camera.y})`}>
+          {ghost !== undefined ? (
+            <>
+              <clipPath id={clipId}>
+                <rect x={element.x} y={element.y} width={element.w} height={element.h} />
+              </clipPath>
+              <g transform={turn}>
+                <image className="wb-sel-layer-preview" href={ghost} x={element.x + place.x} y={element.y + place.y} width={size[0] * place.scale} height={size[1] * place.scale} preserveAspectRatio="none" clipPath={`url(#${clipId})`} data-wb-layer-preview="" />
+              </g>
+            </>
+          ) : null}
+          <rect className="wb-sel-layer-halo" x={box.x} y={box.y} width={box.w} height={box.h} transform={turn} vectorEffect="non-scaling-stroke" />
+          <rect className="wb-sel-layer" x={box.x} y={box.y} width={box.w} height={box.h} transform={turn} vectorEffect="non-scaling-stroke" />
+        </g>
+      </svg>
+      {shownCorners.map((corner) => {
+        const point = corners[corner];
+        return (
+          <div
+            key={corner}
+            className="wb-handle wb-layer-handle"
+            data-handle={corner}
+            data-no-pan
+            aria-hidden="true"
+            style={{ left: (point.x - camera.x) * camera.zoom, top: (point.y - camera.y) * camera.zoom }}
+            onPointerDown={press((sample) => layerCornerGesture(sample, corner))}
+          />
+        );
+      })}
+    </>
+  );
+}
+
+/** Where the corners of a layer's box are on the board, turned with its drawing. */
+function layerCornerPoints(element: ImageElement, place: { x: number; y: number; scale: number }, [left, top, right, bottom]: LayerBox, turn: number): Record<LayerCorner, Point> {
+  const [cx, cy] = [element.x + element.w / 2, element.y + element.h / 2];
+  const radians = (turn * Math.PI) / 180;
+  const at = (x: number, y: number): Point => {
+    const [bx, by] = [element.x + place.x + x * place.scale - cx, element.y + place.y + y * place.scale - cy];
+    return { x: cx + bx * Math.cos(radians) - by * Math.sin(radians), y: cy + bx * Math.sin(radians) + by * Math.cos(radians) };
+  };
+  return { nw: at(left, top), ne: at(right, top), se: at(right, bottom), sw: at(left, bottom) };
+}
+
+/** The frame around the picked part of a screen sketch, turned with it. */
+function PickedPartFrame({ picked, camera }: { picked: PickedScreenPart; camera: Camera }): ReactNode {
+  const element = picked.scene.element;
+  const box = layerFrameBox(element, picked.scene.size, picked.part.box);
   if (box === undefined) return null;
   const turn = turnTransform(element, elementTurn(element));
   return (

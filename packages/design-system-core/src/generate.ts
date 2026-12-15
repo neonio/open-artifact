@@ -26,17 +26,46 @@ const LEGACY_USAGE = { start: '<!-- open-artifact:usage (generated, do not edit)
 
 /** The README without its generated block. */
 export function stripUsageBlock(readme: string): string {
-  const legacy = !readme.includes(USAGE_START) && readme.includes(LEGACY_USAGE.start);
-  const [startMark, endMark] = legacy ? [LEGACY_USAGE.start, LEGACY_USAGE.end] : [USAGE_START, USAGE_END];
-  const start = readme.indexOf(startMark);
-  if (start < 0) {
-    // Published systems delimit the generated tail with a rule and these exact headings.
-    const marker = /(?:^|\r?\n)---\r?\n\s*## Consuming this system \(generated — do not edit\)\s*(?:\r?\n|$)/.exec(readme);
-    return marker ? readme.slice(0, marker.index).trimEnd() + '\n' : readme;
+  if (!readme.includes(':usage') && !readme.includes('## Consuming this system')) return readme;
+  // Only paired markers on lines of their own delimit a block. An unfinished
+  // marker must never eat the author's notes or the next generated section.
+  const last = readme.trimEnd().length;
+  let open: { start: number; close: string; quoted: boolean } | undefined;
+  let fence: string | undefined;
+  let from = 0;
+  const parts: string[] = [];
+  for (const line of readme.matchAll(/^.*$/gm)) {
+    const text = line[0];
+    if (text === USAGE_START || text === LEGACY_USAGE.start) {
+      open = { start: line.index, close: text === USAGE_START ? USAGE_END : LEGACY_USAGE.end, quoted: !!fence };
+    } else if (open && text === open.close) {
+      // A block in a code sample is quoted. A closing marker at the very
+      // end is ours even when the person was halfway through a code fence.
+      const end = line.index + text.length;
+      if (!open.quoted || end === last) {
+        parts.push(readme.slice(from, open.start));
+        from = end;
+      }
+      open = undefined;
+    } else if (!open) {
+      const delimiter = /^ {0,3}(~{3,}|\x60{3,})/.exec(text)?.[1];
+      if (fence) {
+        if (delimiter?.startsWith(fence) && text.trim() === delimiter) fence = undefined;
+        continue;
+      }
+      if (delimiter) fence = delimiter;
+    }
+    if (!fence && !open && text === '---' && /^\s*## Consuming this system \(generated \u2014 do not edit\)\s*(?:\r?\n|$)/.test(readme.slice(line.index + 3))) {
+      // A published project can also have an unmarked generated tail, even
+      // after a complete marked section left by a previous save.
+      parts.push(readme.slice(from, line.index));
+      from = readme.length;
+      break;
+    }
   }
-  const end = readme.indexOf(endMark, start);
-  const tail = end < 0 ? '' : readme.slice(end + endMark.length);
-  return `${readme.slice(0, start).trimEnd()}${tail.trim() ? `\n\n${tail.trim()}` : ''}\n`;
+  if (!parts.length) return readme;
+  parts.push(readme.slice(from));
+  return parts.map((part, i) => i ? part.trim() : part.trimEnd()).filter(Boolean).join('\n\n') + '\n';
 }
 
 /** The README with `block` as its generated block (replacing any previous one). */
@@ -90,21 +119,145 @@ export function usageBlock(input: GenerateInput, cards = buildApiCards(input)): 
       '',
     );
   }
+  const imported = importedStylesheets(input.files);
+  if (namespace && components.length && imported.sheets.length) {
+    lines.push(
+      `\`components/bundle.css\` imports ${listPaths(imported.sheets)}; keep ${imported.sheets.length === 1 ? 'it' : 'them'} at the same path${imported.sheets.length === 1 ? '' : 's'} beside it${imported.named.length ? `, with the files they name (${listPaths(imported.named)})` : ''}.`,
+      '',
+    );
+  }
   for (const font of tokens.fonts) lines.push(`- ${font.family} (${font.weight}, ${font.style}): \`${font.file}\`.`);
   lines.push('', '## Index (generated — do not edit)', '');
-  for (const path of Object.keys(cards)) {
-    const title = cards[path]!.split('\n', 1)[0]!.replace(/^#\s*/, '');
-    lines.push(`- \`${path}\` — ${title}`);
-  }
+  const indexLine = (path: string): string => `- \`${path}\` — ${cards[path]!.split('\n', 1)[0]!.replace(/^#\s*/, '')}`;
+  const paths = Object.keys(cards);
+  const isComponent = (path: string): boolean => path.startsWith('api/components/');
+  lines.push(...paths.filter((path) => !isComponent(path) && path !== 'api/README.md').map(indexLine));
+  const guidelines = listSections(input.files).sections.map((section) => section.path);
+  if (guidelines.length) lines.push(`- Guidelines (the rest of this brand book, a file each): ${guidelinesLine(guidelines)}`);
+  lines.push(...paths.filter((path) => isComponent(path) || path === 'api/README.md').map(indexLine));
   return lines.join('\n');
+}
+
+/** Longest the Guidelines line of the Index may grow, in characters. */
+export const GUIDELINES_LINE_ROOM = 600;
+
+/** The brand book's further pages as one line: as many paths as fit in {@link GUIDELINES_LINE_ROOM}, then a count. */
+export function guidelinesLine(paths: readonly string[]): string {
+  const shown: string[] = [];
+  let used = 0;
+  for (const path of paths) {
+    const code = `\`${path}\``;
+    if (used + code.length > GUIDELINES_LINE_ROOM) continue;
+    used += code.length + 3;
+    shown.push(code);
+  }
+  const left = paths.length - shown.length;
+  if (left) shown.push(`${left} ${shown.length ? 'more' : left === 1 ? 'page' : 'pages'} not named here`);
+  return shown.join(' · ');
+}
+
+/** Paths as a short list: the first eight in code, then how many more. */
+function listPaths(paths: readonly string[]): string {
+  const shown = paths.slice(0, 8).map((path) => `\`${path}\``);
+  if (paths.length > shown.length) shown.push(`${paths.length - shown.length} more`);
+  return shown.length < 3 ? shown.join(' and ') : `${shown.slice(0, -1).join(', ')} and ${shown.at(-1)}`;
+}
+
+/** Most stylesheets followed through `@import` from `components/bundle.css`. */
+const MAX_IMPORTED_SHEETS = 200;
+
+/** `@import` and `url()` references of a stylesheet, comments left out. */
+function cssReferences(css: string): string[] {
+  const text = css.replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
+  const out: string[] = [];
+  for (const match of text.matchAll(/@import\s+(?:url\(\s*)?(["']?)([^"')\s;]+)\1/gi)) out.push(match[2]!);
+  for (const match of text.matchAll(/url\(\s*(["']?)([^"')]+?)\1\s*\)/gi)) out.push(match[2]!);
+  return out;
+}
+
+/** A reference made by the stylesheet at `from`, as a project path; `null` when it leaves the project or is absolute. */
+function resolveReference(from: string, reference: string): string | null {
+  const bare = reference.split(/[?#]/, 1)[0]!.trim();
+  if (!bare) return null;
+  // Resolved against a made-up site with the project in a marker folder: a URL with its own scheme or host leaves the
+  // site, and a path that is absolute or climbs out of the project leaves the folder.
+  const site = 'https://files.invalid';
+  const root = '/project/';
+  let url: URL;
+  try {
+    url = new URL(bare, `${site}${root}${from}`);
+  } catch {
+    return null;
+  }
+  if (url.origin !== site || bare.startsWith('/')) return null;
+  let path: string;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return null;
+  }
+  return path.startsWith(root) && path.length > root.length ? path.slice(root.length) : null;
+}
+
+/**
+ * The stylesheets `components/bundle.css` pulls in through `@import` (following theirs too) and the other files they
+ * name in `url()` (fonts, images), all of them files the system holds: a consumer who copies the bundle needs them at
+ * the same paths.
+ */
+export function importedStylesheets(files: ReadonlyMap<string, string>): { sheets: string[]; named: string[] } {
+  const start = 'components/bundle.css';
+  if (!files.has(start)) return { sheets: [], named: [] };
+  const seen = new Set([start, 'tokens.css']);
+  const queue = [start];
+  const named: string[] = [];
+  for (let at = 0; at < queue.length && queue.length <= MAX_IMPORTED_SHEETS; at++) {
+    const from = queue[at]!;
+    for (const reference of cssReferences(files.get(from) ?? '')) {
+      const path = resolveReference(from, reference);
+      if (!path || seen.has(path) || !files.has(path) || path.startsWith('archived/')) continue;
+      seen.add(path);
+      if (/\.css$/i.test(path)) queue.push(path);
+      else named.push(path);
+    }
+  }
+  return { sheets: queue.slice(1), named };
 }
 
 /** Escapes a table cell. */
 const cell = (text: string): string => text.replace(/\|/g, '\\|').replace(/\n+/g, ' ');
 
+const TOKEN_INTRO = '# Tokens\n\nEvery token is a CSS custom property defined by `tokens.css`.';
+const TOKEN_MARK = '<!-- @generated by Open Artifacts from tokens.json -->\n';
+
+/** The first comment belongs to the generator. Keep its spelling and newline on refresh. */
+function tokenHeader(path: string, text: string): string | null {
+  const first = text.slice(0, text.indexOf('\n') + 1 || text.length);
+  const line = first.trim();
+  if (path === 'tokens.css') {
+    if (!line.startsWith('/*') || line.indexOf('*/') !== line.length - 2 || !/generated from tokens\.json \*\/$/i.test(line)) return null;
+  } else if (path === 'api/tokens.md') {
+    // Cards written before the explicit marker have a fixed two-paragraph introduction.
+    if (text.replace(/\r\n/g, '\n').startsWith(TOKEN_INTRO + '\n')) return '';
+    if (!/^<!--\s*@generated\b/i.test(line) || line.indexOf('-->') !== line.length - 3) return null;
+  } else return '';
+  return first.endsWith('\n') ? first : first + '\n';
+}
+
+/** A project can already have its own CSS or notes where a token output would go. */
+export function isAuthoredTokenFile(path: string, text: string | null | undefined): boolean {
+  return (path === 'tokens.css' || path === 'api/tokens.md') && text != null && tokenHeader(path, text) === null;
+}
+
+function tokenFile(path: string, previous: string | undefined, next: string): string {
+  if (previous === undefined) return next;
+  const keep = tokenHeader(path, previous);
+  if (keep === null) return previous;
+  return keep + next.slice(next.indexOf('\n') + 1);
+}
+
 /** The token card. */
 function tokensCard({ tokens }: GenerateInput): string {
-  const lines = ['# Tokens', '', 'Every token is a CSS custom property defined by `tokens.css`.', ''];
+  const lines = [TOKEN_INTRO, ''];
   if (tokens.colors.length) {
     lines.push('## Colors', '');
     if (tokens.themes.length > 1) lines.push(`Themes: ${tokens.themes.map((t) => `\`${t.id}\` (${t.name})`).join(', ')}.`, '');
@@ -115,12 +268,20 @@ function tokensCard({ tokens }: GenerateInput): string {
     lines.push('');
   }
   if (tokens.groups.length) {
-    lines.push('## Text styles', '', '| Class | Family | Size / line height | Weight | Usage |', '|---|---|---|---|---|');
+    const includeCase = tokens.groups.some((group) => group.styles.some((style) => style.textTransform));
+    const headings = ['Class', 'Family', 'Size / line height', 'Weight', ...(includeCase ? ['Letter case'] : []), 'Usage'];
+    lines.push('## Text styles', '', `| ${headings.join(' | ')} |`, `|${'---|'.repeat(headings.length)}`);
     for (const group of tokens.groups) {
       for (const style of group.styles) {
-        lines.push(
-          `| \`.${style.name}\` | ${cell(style.familyKey ? `var(--font-${style.familyKey})` : style.family ?? '')} | ${style.fontSize}${style.lineHeight ? ` / ${style.lineHeight}` : ''} | ${style.fontWeight ?? ''} | ${cell(style.usage ?? '')} |`,
-        );
+        const row = [
+          `\`.${style.name}\``,
+          style.familyKey ? `var(--font-${style.familyKey})` : style.family ?? '',
+          style.lineHeight ? `${style.fontSize} / ${style.lineHeight}` : style.fontSize,
+          style.fontWeight ?? '',
+          ...(includeCase ? [style.textTransform ?? ''] : []),
+          style.usage ?? '',
+        ];
+        lines.push(`| ${row.map(cell).join(' | ')} |`);
       }
     }
     lines.push('');
@@ -278,7 +439,9 @@ export function generateSystemFiles({ files, fallbackTitle }: GenerateFilesInput
   const { tokens } = normalizeTokens(raw);
   const input: GenerateInput = { index, tokens, files };
 
-  if (files.has('tokens.json') && !error) out['tokens.css'] = compileTokensCss(tokens, { title: index.title });
+  if (files.has('tokens.json') && !error) {
+    out['tokens.css'] = tokenFile('tokens.css', files.get('tokens.css'), compileTokensCss(tokens, { title: index.title }));
+  }
 
   let previous: Partial<SystemManifest> | undefined;
   try {
@@ -291,6 +454,10 @@ export function generateSystemFiles({ files, fallbackTitle }: GenerateFilesInput
   const cards = buildApiCards(input);
   for (const path of files.keys()) if (path.startsWith('api/') && !(path in cards)) out[path] = null;
   Object.assign(out, cards);
+  const previousCard = files.get('api/tokens.md');
+  out['api/tokens.md'] = error && previousCard !== undefined
+    ? previousCard
+    : tokenFile('api/tokens.md', previousCard, TOKEN_MARK + cards['api/tokens.md']);
 
   const { readme } = listSections(files);
   if (readme) out[readme.path] = withUsageBlock(files.get(readme.path) ?? '', usageBlock(input, cards));

@@ -10,7 +10,9 @@
  * picture stays still.
  */
 
-import type { Crop } from '@openartifactsai/slides-core';
+import { uiText } from '../../i18n/locale.ts';
+import { isPinned, nodeAt, patchNodeStyle, pinnedRectOf, pxValue, rotationOf, round2, setImageCrop, setImageFit, setNodeRect, updateNodeAt, type Crop, type NodePath, type Rect, type Slide } from '@openartifactsai/slides-core';
+import { rotate } from './geometry.ts';
 
 /** A width and height, px. */
 export interface Size {
@@ -94,4 +96,123 @@ export function resizeCropFrame(frame: Size, image: Size, crop: Crop, edge: Crop
   if (edge.includes('s')) bottom = clamp(frame.h + dy, top + minH, picture.y + picture.h);
   const next = { x: left, y: top, w: right - left, h: bottom - top };
   return { frame: next, crop: cropToFrame(frame, image, crop, next) };
+}
+
+/** One crop, expressed in the local coordinate system of the original window. */
+export interface CropPreview {
+  window: CropBox;
+  crop: Crop;
+}
+
+export const CENTER: Crop = { x: 50, y: 50, zoom: 1 };
+
+/** Resize about a point on the picture, or pan by a distance in slide pixels. */
+export function placePicture(
+  { window, crop }: CropPreview,
+  image: Size,
+  dx: number,
+  dy: number,
+  zoom = crop.zoom,
+  anchor = { x: window.w / 2, y: window.h / 2 },
+): CropPreview {
+  const rect = pictureRect(window, image, crop);
+  const k = clamp(zoom, 1, MAX_CROP_ZOOM) / crop.zoom;
+  const next = {
+    w: rect.w * k,
+    h: rect.h * k,
+    x: rect.x * k + anchor.x * (1 - k) + dx,
+    y: rect.y * k + anchor.y * (1 - k) + dy,
+  };
+  return { window, crop: cropFromPictureRect(window, image, next, crop) };
+}
+
+export function trimPicture(start: CropPreview, image: Size, edge: CropEdge, dx: number, dy: number, min: number): CropPreview {
+  const { crop, frame } = resizeCropFrame(start.window, image, start.crop, edge, dx, dy, min);
+  return { window: { ...frame, x: frame.x + start.window.x, y: frame.y + start.window.y }, crop };
+}
+
+/** An alignment on an axis with no visible overflow must not survive a later change of size. */
+export function cleanCrop({ window, crop }: CropPreview, image: Size): Crop {
+  const rect = pictureRect(window, image, crop);
+  return {
+    zoom: round2(crop.zoom),
+    x: rect.w - window.w < 0.5 ? 50 : round2(crop.x),
+    y: rect.h - window.h < 0.5 ? 50 : round2(crop.y),
+  };
+}
+
+export function resizedWindow(rect: Rect, window: CropBox, original: Size, degrees: number): Rect {
+  const dw = window.w - original.w;
+  const dh = window.h - original.h;
+  // CSS rotates about the new center. Move that center along the original axes.
+  const delta = rotate({ x: window.x + dw / 2, y: window.y + dh / 2 }, degrees);
+  return { x: rect.x + delta.x - dw / 2, y: rect.y + delta.y - dh / 2, w: rect.w + dw, h: rect.h + dh };
+}
+
+export function cropRefusal(slide: Slide, path: NodePath): string | null {
+  const node = nodeAt(slide, path);
+  if (node?.kind !== 'image') return uiText('Select one picture to crop.');
+  if (!node.src) return node.video ? uiText('Choose a cover before cropping this video.') : uiText('Add a picture before cropping.');
+  if (/\.svg(?:[?#]|$)|^data:image\/svg\+xml/i.test(node.src)) return uiText('Use a bitmap image to crop. SVG pictures always fit inside the frame.');
+  for (let depth = 1; depth < path.length; depth++) {
+    const parent = nodeAt(slide, path.slice(0, depth));
+    const transform = parent?.style.transform;
+    if (transform && transform !== 'none') return uiText('Move the picture outside the transformed group to crop it.');
+    if (depth === path.length - 1 && parent?.style.position === 'relative' && (!node.style.width || !node.style.height)) {
+      return uiText('Give this picture a width and height before cropping it inside a layered group.');
+    }
+  }
+  return null;
+}
+
+export function handleState(slide: Slide, path: NodePath): Partial<Record<CropEdge, string>> | null {
+  const node = nodeAt(slide, path);
+  if (node?.kind !== 'image' || /skew|scale/i.test(node.style.transform ?? '')) return null;
+  if (path.length === 1 && isPinned(node)) return {};
+  if (isPinned(node) || rotationOf(node) || (path.length > 1 && nodeAt(slide, path.slice(0, -1))?.style.position === 'relative')) return null;
+  const reason = uiText('This picture follows the layout. Drag its right or bottom edge.');
+  return { n: reason, w: reason, nw: reason, ne: reason, sw: reason };
+}
+
+/** Keep unrelated edits (including alt text), but never transfer a crop to a replacement or resized frame. */
+export function cropTarget(slide: Slide, path: NodePath): string | null {
+  const node = nodeAt(slide, path);
+  if (node?.kind !== 'image' || !node.src || cropRefusal(slide, path)) return null;
+  const chain = path.map((_, i) => {
+    const parent = i ? nodeAt(slide, path.slice(0, i)) : slide;
+    return parent && 'children' in parent ? [parent.id, parent.children.length] : null;
+  });
+  const { style, video } = node;
+  return JSON.stringify([chain, node.id, node.src, video?.src, video?.link, style.position, style.width, style.height, style.transform, style['object-fit'], node.crop]);
+}
+
+export interface PictureEdit {
+  slideId: string;
+  path: NodePath;
+  identity: string;
+  natural: Size;
+  bounds: Rect;
+  start: CropPreview;
+  live: CropPreview;
+}
+
+/** Commit only the changed fields, against the latest slide. Preview may temporarily fill a contained picture. */
+export function applyPictureEdit(slide: Slide, session: PictureEdit, preview = false): Slide | null {
+  const { path, identity, natural, live, bounds, start } = session;
+  if (slide.id !== session.slideId || cropTarget(slide, path) !== identity) return null;
+  const node = nodeAt(slide, path);
+  if (node?.kind !== 'image') return null;
+  const { window } = live;
+  const moved = window.x !== 0 || window.y !== 0 || Math.abs(window.w - start.window.w) >= .005 || Math.abs(window.h - start.window.h) >= .005;
+  const crop = cleanCrop(live, natural);
+  const before = cleanCrop(start, natural);
+  const same = !moved && crop.zoom === before.zoom && crop.x === before.x && crop.y === before.y;
+  if (same && !preview) return slide;
+  const changed = updateNodeAt(slide, path, () => setImageCrop(setImageFit(node, 'cover'), preview ? live.crop : crop));
+  if (same || (!moved && crop.zoom === 1 && crop.x === 50 && crop.y === 50)) return changed;
+  if (!moved && [node.style.width, node.style.height].every(v => v && v.endsWith('px'))) return changed;
+  const original = isPinned(node) ? pinnedRectOf(node) ?? bounds : bounds;
+  const rect = resizedWindow(original, window, start.window, rotationOf(node));
+  if (isPinned(node)) return setNodeRect(changed, path, rect);
+  return patchNodeStyle(changed, path, { flex: undefined, 'flex-grow': undefined, 'flex-basis': undefined, width: pxValue(rect.w), height: pxValue(rect.h) });
 }

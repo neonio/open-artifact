@@ -97,7 +97,7 @@ export interface PanelWidth {
 /** A panel's width between `min` and `max` (and never wider than `cap`, when given), kept in this browser under `key`. */
 export function usePanelWidth(key: string, initial: number, min: number, max: number, cap = Infinity): PanelWidth {
   const clamp = useCallback((value: number) => Math.round(Math.max(min, Math.min(max, cap, value))), [min, max, cap]);
-  const [stored, setStored] = useState(() => readWidth(key) ?? initial);
+  const [stored, setStored] = useState(() => readWidth(key));
   const resize = useCallback(
     (value: number) => {
       const next = clamp(value);
@@ -107,8 +107,8 @@ export function usePanelWidth(key: string, initial: number, min: number, max: nu
     [clamp, key],
   );
   const reset = useCallback(() => {
-    setStored(initial);
+    setStored(null);
     writeWidth(key, null);
-  }, [initial, key]);
-  return { width: clamp(stored), resize, reset };
+  }, [key]);
+  return { width: clamp(stored ?? initial), resize, reset };
 }

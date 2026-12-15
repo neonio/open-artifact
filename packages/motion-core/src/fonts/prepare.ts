@@ -1,10 +1,11 @@
 import { MAX_STORED_FONT_FAMILIES, parseFetchedFontsRecord, type StoredFontFamily } from '../records/fetched-fonts.ts';
 import { REFACED_MODULE } from '../names.ts';
 import { FONT_SLOTS, isBuiltinFontRequest, resolveBuiltinFont, type FontSlot } from './builtin.ts';
-import { mergeFontRequests, parseCatalogFontRequest } from './catalog.ts';
+import { parseCatalogFontRequest, resolveRequestedFont } from './catalog.ts';
 import { collectShownCodePoints, coversLatinCharacters, hashShownFontText, type SelectedFontFace } from './coverage.ts';
 import type { FontFetchResult, FontFetcher, PreparedFontFace } from './fetcher.ts';
 import { filmShownText, readFilmFontSlots, readRefacedSlotValues, type FontModule } from './film-fonts.ts';
+import { familiesWithLineTypefaces, filmLineTypefaces } from './line-faces.ts';
 import { GOOGLE_FONT_LIMITS, googleFontFileLimit, type FontRequest } from './google.ts';
 import { DEFAULT_FONT_WAITS, type FontWaits } from './request-cache.ts';
 import { confirmedFontAxis, isUsableWoff2, woff2DataUri } from './woff2.ts';
@@ -40,11 +41,15 @@ export interface FontStoreUpdate {
   wrong: string[];
 }
 
-/** A family the film shows without: `listed` when the catalog has it, `coming` when it may yet come, `or` its stand-in. */
+/**
+ * A family the film shows without: `listed` when the catalog has it, `coming` when it may yet come, `or` its stand-in.
+ * `slots` is empty for a family picked only for single lines; `crowded` when the film had no room left to load it.
+ */
 export interface MissingFont {
   name: string;
   listed: boolean;
   coming?: true;
+  crowded?: true;
   slots: FontSlot[];
   or: string | null;
 }
@@ -62,6 +67,8 @@ export interface PreparedFilmFonts {
   asked: Map<FontSlot, string>;
   /** The asked slots whose family is in use. */
   of: Map<FontSlot, string>;
+  /** The Google families picked for single lines that are in use: each pick's id, with the faces. */
+  picks: Map<string, PreparedFontFace[]>;
   /** The families that were late, resolving to those that came after all; `null` when none was late. */
   late: Promise<Set<string>> | null;
   store: FontStoreUpdate | null;
@@ -75,6 +82,7 @@ const EMPTY_PREPARED: PreparedFilmFonts = {
   absent: [],
   asked: new Map(),
   of: new Map(),
+  picks: new Map(),
   late: null,
   store: null,
 };
@@ -144,22 +152,33 @@ export async function prepareFilmFonts(
             return name === null ? [] : [{ name, listed: false, slot }];
           });
     const lateWaits = new Map<string, Array<Promise<boolean>>>();
-    const absentOf = (entries: ReadonlyArray<{ name: string; listed: boolean; slot: FontSlot }>): MissingFont[] =>
+    const absentOf = (entries: ReadonlyArray<{ name: string; listed: boolean; slot?: FontSlot; crowded?: true }>): MissingFont[] =>
       [...new Set(entries.map((entry) => entry.name))].map((name) => {
         const ofName = entries.filter((entry) => entry.name === name);
-        const slots = ofName.map((entry) => entry.slot);
+        const slots = ofName.flatMap((entry) => (entry.slot === undefined ? [] : [entry.slot]));
         const standInNames = new Set(slots.map((slot) => standIns[slot]?.name ?? null));
         return {
           name,
           listed: ofName[0]!.listed,
           ...(lateWaits.has(name) ? { coming: true as const } : {}),
+          ...(ofName.some((entry) => entry.crowded === true) ? { crowded: true as const } : {}),
           slots,
           or: standInNames.size === 1 ? [...standInNames][0]! : null,
         };
       });
-    if (asked.length === 0) return { ...EMPTY_PREPARED, notes: unlistedNotes, absent: absentOf(unlistedAbsent), asked: new Map(), of: new Map() };
+    // The Google families picked for single lines, loaded after the slots' own.
+    const lines = filmLineTypefaces(modules);
+    const pickedFamilies = lines.flatMap(({ id }) => {
+      const family = resolveRequestedFont(id);
+      return typeof family === 'string' ? [{ id, family }] : [];
+    });
+    if (asked.length === 0 && pickedFamilies.length === 0)
+      return { ...EMPTY_PREPARED, notes: unlistedNotes, absent: absentOf(unlistedAbsent), asked: new Map(), of: new Map(), picks: new Map() };
 
-    const wanted = mergeFontRequests(asked.map((entry) => entry.request)).slice(0, MAX_STORED_FONT_FAMILIES);
+    const wanted = familiesWithLineTypefaces(
+      asked.map((entry) => entry.request),
+      lines,
+    );
     let shownPoints: number[] | undefined;
     const points = (): number[] => (shownPoints ??= collectShownCodePoints(filmShownText(sources)));
     const storedFamilies = parseFetchedFontsRecord(storedReader.record, parseCatalogFontRequest).families;
@@ -337,9 +356,18 @@ export async function prepareFilmFonts(
         ...missing
           .filter(({ request }) => fetcher !== undefined && !unasked(request.family))
           .map(({ slot, request }) => ({ name: request.family, listed: true, slot })),
+        ...pickedFamilies
+          .filter(({ family }) => chosen.get(family) == null && fetcher !== undefined && !unasked(family))
+          .map(({ family }) => ({ name: family, listed: true, ...(wanted.some((request) => request.family === family) ? {} : { crowded: true as const }) })),
       ]),
       asked: askedFamilies,
       of: new Map([...askedFamilies].filter(([, family]) => chosen.get(family) != null)),
+      picks: new Map(
+        pickedFamilies.flatMap(({ id, family }) => {
+          const faces = chosen.get(family);
+          return faces == null ? [] : [[id, faces] as const];
+        }),
+      ),
       late:
         lateWaits.size === 0
           ? null
@@ -362,6 +390,6 @@ export async function prepareFilmFonts(
           : null,
     };
   } catch {
-    return { ...EMPTY_PREPARED, asked: new Map(), of: new Map() };
+    return { ...EMPTY_PREPARED, asked: new Map(), of: new Map(), picks: new Map() };
   }
 }

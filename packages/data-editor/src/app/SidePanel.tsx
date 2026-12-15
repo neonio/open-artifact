@@ -1,13 +1,15 @@
 /**
  * The panel beside the page: Sources, Design or History. Its left edge
  * resizes it: drag it, click it to step through the widths (home, widest,
- * narrowest, the viewer's own; a double click steps nowhere), or use the
- * arrow keys, Home and End on the separator. A panel that opens takes
- * the focus: its first row's main control, else the panel itself.
+ * narrowest, the viewer's own), or use the arrow keys, Home (narrowest) and
+ * End (widest) on the separator. In a narrow window the panel is a sheet under
+ * the page whose top edge does the same with its height. A panel that opens
+ * takes the focus: its first row's main control, else the panel itself.
  */
 
+import { uiFormat } from '../i18n/locale.ts';
 import { X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type PointerEvent, type ReactElement } from 'react';
 import type { DashboardFile, Dataset } from '@openartifactsai/data-core';
 import { IconButton, isComposingKey } from '@openartifactsai/ui';
 import { DesignPanel } from '../design/DesignPanel.tsx';
@@ -15,10 +17,12 @@ import { HistoryPanel } from '../history/HistoryPanel.tsx';
 import type { PageSnapshot } from '../page/runtime.ts';
 import { SourcesPanel, type SourcesUsage } from '../sources/SourcesPanel.tsx';
 import { useDatasets } from '../state/datasets.ts';
+import { useCanAskAgent } from '../drafts/request.ts';
 import { useShownContent } from '../state/shown.ts';
 import { dragCover, type DragCover } from '@openartifactsai/ui/drag-cover';
 import {
   clampPanelWidth,
+  clampSheetHeight,
   closePanel,
   fitPanelWidth,
   nextPanelStop,
@@ -28,16 +32,24 @@ import {
   PANEL_MAX_WIDTH,
   PANEL_MIN_WIDTH,
   resizePress,
-  RESIZE_CLICK_WAIT_MS,
   setOwnPanelWidth,
+  setOwnSheetHeight,
   setPanelWidth,
+  setSheetHeight,
+  SHEET_HOME_CSS,
+  SHEET_MEDIA,
+  sheetStops,
   usePanel,
   usePanels,
+  panelButton,
+  panelReturnTarget,
   type PanelId,
 } from './panels.ts';
-import { CLOSE_PANEL_LABEL, DESIGN_PANEL_NAME, HISTORY_PANEL_NAME, RESIZE_PANEL_LABEL, SOURCES_PANEL_NAME } from './words.ts';
+import { CLOSE_PANEL_LABEL, DESIGN_PANEL_NAME, HISTORY_PANEL_NAME, RESIZE_PANEL_LABEL, RESIZE_SHEET_LABEL, SOURCES_PANEL_NAME } from './words.ts';
 
 const KEY_STEP = 16;
+const panelWidthText = (width: number): string => uiFormat`${width} pixels wide`;
+const sheetHeightText = (height: number): string => uiFormat`${height} pixels tall`;
 const NAMES: Record<PanelId, string> = { sources: SOURCES_PANEL_NAME, design: DESIGN_PANEL_NAME, history: HISTORY_PANEL_NAME };
 
 /** How the page uses each source, from the page's snapshot. */
@@ -74,7 +86,6 @@ function Resizer(): ReactElement {
   const own = usePanels((state) => state.own);
   const handle = useRef<HTMLDivElement>(null);
   const press = useRef<{ x: number; y: number; width: number; dragging: boolean } | null>(null);
-  const clickTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const cover = useRef<DragCover | null>(null);
   const [max, setMax] = useState(PANEL_MAX_WIDTH);
 
@@ -93,18 +104,8 @@ function Resizer(): ReactElement {
     observer.observe(container);
     return () => observer.disconnect();
   }, []);
-  useEffect(
-    () => () => {
-      clearTimeout(clickTimer.current);
-      cover.current?.hide();
-    },
-    [],
-  );
+  useEffect(() => () => cover.current?.hide(), []);
 
-  const cancelClick = (): void => {
-    clearTimeout(clickTimer.current);
-    clickTimer.current = undefined;
-  };
   const stops = { home: clampPanelWidth(PANEL_DEFAULT_WIDTH), max, min: PANEL_MIN_WIDTH };
   const down = (event: PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0) return;
@@ -116,7 +117,6 @@ function Resizer(): ReactElement {
     if (pressed === null) return;
     if (!pressed.dragging && resizePress(event.clientX - pressed.x, event.clientY - pressed.y) !== 'drag') return;
     if (!pressed.dragging) {
-      cancelClick();
       cover.current ??= dragCover(event.currentTarget.ownerDocument, 'col-resize');
       cover.current.show();
     }
@@ -134,20 +134,15 @@ function Resizer(): ReactElement {
       return;
     }
     if (event.type !== 'pointerup' || resizePress(event.clientX - pressed.x, event.clientY - pressed.y) !== 'click') return;
-    // A click steps once it is clear no double click follows.
-    cancelClick();
-    clickTimer.current = setTimeout(() => {
-      clickTimer.current = undefined;
-      const current = usePanels.getState();
-      setPanelWidth(nextPanelStop(current.width, { ...stops, own: current.own }));
-    }, RESIZE_CLICK_WAIT_MS);
+    // Each click steps at once, so a double click steps twice.
+    const current = usePanels.getState();
+    setPanelWidth(nextPanelStop(current.width, { ...stops, own: current.own }));
   };
   const key = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (isComposingKey(event.nativeEvent)) return;
-    cancelClick();
     const delta = event.key === 'ArrowLeft' ? KEY_STEP : event.key === 'ArrowRight' ? -KEY_STEP : 0;
-    if (event.key === 'Home') setPanelWidth(max);
-    else if (event.key === 'End') setPanelWidth(PANEL_MIN_WIDTH);
+    if (event.key === 'Home') setPanelWidth(PANEL_MIN_WIDTH);
+    else if (event.key === 'End') setPanelWidth(max);
     else if (delta !== 0) setPanelWidth(Math.min(max, width + delta));
     else return;
     event.preventDefault();
@@ -161,6 +156,7 @@ function Resizer(): ReactElement {
       aria-valuemin={PANEL_MIN_WIDTH}
       aria-valuemax={max}
       aria-valuenow={width}
+      aria-valuetext={panelWidthText(width)}
       data-own-width={own ?? undefined}
       tabIndex={0}
       className="dash-panel-resizer"
@@ -168,9 +164,119 @@ function Resizer(): ReactElement {
       onPointerMove={move}
       onPointerUp={up}
       onPointerCancel={up}
-      onDoubleClick={cancelClick}
       onKeyDown={key}
     />
+  );
+}
+
+function subscribeToMedia(query: string, onChange: () => void): () => void {
+  const list = globalThis.matchMedia?.(query);
+  list?.addEventListener('change', onChange);
+  return () => list?.removeEventListener('change', onChange);
+}
+
+/** Whether the window is narrow enough that the panel is a sheet under the page. */
+function useSheetLayout(): boolean {
+  return useSyncExternalStore(
+    (onChange) => subscribeToMedia(SHEET_MEDIA, onChange),
+    () => globalThis.matchMedia?.(SHEET_MEDIA).matches ?? false,
+    () => false,
+  );
+}
+
+function subscribeToResize(onChange: () => void): () => void {
+  globalThis.addEventListener?.('resize', onChange);
+  return () => globalThis.removeEventListener?.('resize', onChange);
+}
+
+function useViewportHeight(): number {
+  return useSyncExternalStore(subscribeToResize, () => globalThis.innerHeight ?? 800, () => 800);
+}
+
+/** The sheet's height now and its stops; `css` is what the sheet is drawn at. */
+function useSheetHeight(): { now: number; css: string; stops: ReturnType<typeof sheetStops>; own: number | null } {
+  const chosen = usePanels((state) => state.sheet);
+  const own = usePanels((state) => state.sheetOwn);
+  const stops = sheetStops(useViewportHeight());
+  const now = chosen === null ? stops.home : clampSheetHeight(chosen, stops);
+  return { now, css: chosen === null ? SHEET_HOME_CSS : `${now}px`, stops, own: own === null ? null : clampSheetHeight(own, stops) };
+}
+
+/**
+ * The sheet's top edge: drag it, click it to step through the heights (home, tallest, shortest, the viewer's own),
+ * or use the arrow keys, Home (shortest) and End (tallest).
+ */
+function SheetResizer({ sheet }: { sheet: ReturnType<typeof useSheetHeight> }): ReactElement {
+  const { now, stops, own } = sheet;
+  const press = useRef<{ x: number; y: number; height: number; chosen: number | null; dragging: boolean } | null>(null);
+  const cover = useRef<DragCover | null>(null);
+  useEffect(() => () => cover.current?.hide(), []);
+  const setHeight = (height: number): void => setSheetHeight(clampSheetHeight(height, stops));
+  const down = (event: PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0 || !event.isPrimary) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    press.current = { x: event.clientX, y: event.clientY, height: now, chosen: usePanels.getState().sheet, dragging: false };
+  };
+  const move = (event: PointerEvent<HTMLDivElement>): void => {
+    const pressed = press.current;
+    if (pressed === null) return;
+    if (!pressed.dragging && resizePress(event.clientY - pressed.y, event.clientX - pressed.x) !== 'drag') return;
+    if (!pressed.dragging) {
+      cover.current ??= dragCover(event.currentTarget.ownerDocument, 'row-resize');
+      cover.current.show();
+    }
+    pressed.dragging = true;
+    setHeight(pressed.height - (event.clientY - pressed.y));
+  };
+  const up = (event: PointerEvent<HTMLDivElement>): void => {
+    const pressed = press.current;
+    press.current = null;
+    cover.current?.hide();
+    if (pressed === null) return;
+    if (pressed.dragging) {
+      const dragged = usePanels.getState().sheet ?? stops.home;
+      // A drag that ends where it began leaves the height as it was chosen.
+      if (dragged === pressed.height) return setSheetHeight(pressed.chosen);
+      if (ownPanelWidth(dragged, stops) !== null) setOwnSheetHeight(dragged);
+      return;
+    }
+    if (event.type !== 'pointerup' || resizePress(event.clientY - pressed.y, event.clientX - pressed.x) !== 'click') return;
+    step();
+  };
+  const step = (): void => {
+    const next = nextPanelStop(now, { ...stops, own });
+    if (next === now) return;
+    setSheetHeight(next === stops.home ? null : next);
+  };
+  const key = (event: KeyboardEvent<HTMLDivElement>): void => {
+    if (isComposingKey(event.nativeEvent) || event.altKey || event.metaKey || event.ctrlKey) return;
+    const delta = event.key === 'ArrowUp' ? KEY_STEP : event.key === 'ArrowDown' ? -KEY_STEP : 0;
+    if (event.key === 'Home') setSheetHeight(stops.min);
+    else if (event.key === 'End') setSheetHeight(stops.max);
+    else if (delta !== 0) setHeight(now + delta);
+    else return;
+    event.preventDefault();
+  };
+  return (
+    <div
+      role="separator"
+      aria-orientation="horizontal"
+      aria-label={RESIZE_SHEET_LABEL}
+      aria-valuemin={stops.min}
+      aria-valuemax={stops.max}
+      aria-valuenow={now}
+      aria-valuetext={sheetHeightText(now)}
+      tabIndex={0}
+      className="dash-sheet-resizer"
+      onPointerDown={down}
+      onPointerMove={move}
+      onPointerUp={up}
+      onPointerCancel={up}
+      onKeyDown={key}
+    >
+      <span aria-hidden="true" className="dash-sheet-grab" />
+    </div>
   );
 }
 
@@ -229,6 +335,8 @@ export function SidePanel({ usage, onAskWhy }: SidePanelProps): ReactElement | n
   const used = useMemo(() => sourcesUsage(usage, datasets, files), [usage, datasets, files]);
   const aside = useRef<HTMLElement>(null);
   const pointerLast = usePointerLast();
+  const asSheet = useSheetLayout();
+  const sheet = useSheetHeight();
   // A panel that opens takes the focus on the next frame, once its rows are drawn.
   useEffect(() => {
     if (panel === null) return;
@@ -242,6 +350,20 @@ export function SidePanel({ usage, onAskWhy }: SidePanelProps): ReactElement | n
     });
     return () => cancelAnimationFrame(frame);
   }, [panel, pointerLast]);
+  // A panel that closes while nothing has the focus (it was inside the panel) hands it back to the panel's button.
+  const lastPanel = useRef(panel);
+  useEffect(() => {
+    const closed = lastPanel.current;
+    lastPanel.current = panel;
+    if (closed === null || panel !== null || !document.hasFocus()) return;
+    const active = document.activeElement;
+    if (active === null || active === document.body) panelReturnTarget(closed)?.focus({ preventScroll: true });
+  }, [panel]);
+  // Asking going away in the Properties panel takes its controls with it; the focus they had goes to the Properties button.
+  const canAsk = useCanAskAgent();
+  useEffect(() => {
+    if (!canAsk && panel === 'design' && document.hasFocus() && document.activeElement === document.body) panelButton('design')?.focus({ preventScroll: true });
+  }, [canAsk, panel]);
   if (panel === null) return null;
   return (
     <aside
@@ -249,11 +371,12 @@ export function SidePanel({ usage, onAskWhy }: SidePanelProps): ReactElement | n
       tabIndex={-1}
       className="dash-side outline-none"
       aria-label={NAMES[panel]}
-      style={{ width }}
+      style={asSheet ? { height: sheet.css } : { width }}
       data-uncommentable=""
       data-panel={panel}
+      data-sheet={asSheet ? '' : undefined}
     >
-      <Resizer />
+      {asSheet ? <SheetResizer sheet={sheet} /> : <Resizer />}
       {panel === 'sources' ? (
         <div className="flex min-h-0 flex-1 flex-col">
           <SourcesPanel usage={used} onClose={() => closePanel('sources')} {...(onAskWhy === undefined ? {} : { onAskWhy })} />

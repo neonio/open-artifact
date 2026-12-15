@@ -70,7 +70,6 @@ export interface DrawnSortPane {
   hasHeaderRow: boolean;
   columns: SortPaneColumn[];
   keys: SortKeyInPane[];
-  isLargeEditBeingSaved: boolean;
   canAddKey: boolean;
   canSort: boolean;
   sortsFor: SortsFor | null;
@@ -100,7 +99,6 @@ interface DrawnSortPaneCached {
   reads: WorkbookReads;
   frozenRowCount: number;
   profilesById: PageState['profilesById'];
-  isLargeEditBeingSaved: boolean;
   drawn: DrawnSortPane;
 }
 export function withSortPaneSortsFor(state: PageState, sortsFor: SortsFor | null): PageState {
@@ -333,26 +331,19 @@ export function drawnSortPane(state: PageState, workbook: WorkbookReads): DrawnS
   if (sort === null) return null;
   let { frozenRowCount } = sheetOfViewOrEmpty(state, workbook);
   let { profilesById } = state;
-  let isLargeEditBeingSaved = state.isLargeEditUnsaved && state.saving !== 'allSaved';
   let cached = drawnSortPaneCache.get(sort);
-  if (
-    cached?.reads === workbook &&
-    cached.isLargeEditBeingSaved === isLargeEditBeingSaved &&
-    cached.frozenRowCount === frozenRowCount &&
-    cached.profilesById === profilesById
-  )
+  if (cached?.reads === workbook && cached.frozenRowCount === frozenRowCount && cached.profilesById === profilesById)
     return cached.drawn;
-  let drawn = drawSortPane(state, workbook, sort, isLargeEditBeingSaved);
+  let drawn = drawSortPane(state, workbook, sort);
   drawnSortPaneCache.set(sort, {
     reads: workbook,
     frozenRowCount,
     profilesById,
-    isLargeEditBeingSaved,
     drawn,
   });
   return drawn;
 }
-export function drawSortPane(state: PageState, workbook: WorkbookReads, sort: SortOfPane, isLargeEditBeingSaved: boolean): DrawnSortPane {
+export function drawSortPane(state: PageState, workbook: WorkbookReads, sort: SortOfPane): DrawnSortPane {
   const area = areaOfSortCorners(workbook, sort);
   const recordsArea = recordsAreaOfSort(state, workbook, sort);
   let { sheetId, hasHeaderRow, keys } = sort;
@@ -407,27 +398,24 @@ export function drawSortPane(state: PageState, workbook: WorkbookReads, sort: So
     areCellsTypedRefused: sort.areCellsTypedRefused === true,
     hasHeaderRow,
     columns,
-    keys: keys.map(
-      ({ keyId, columnId, direction }) => ({
-        keyId,
-        columnId,
-        direction,
-        holds:
-          recordsArea === null
-            ? null
-            : sortHoldsOfColumn(
-                workbook,
-                {
-                  sheetId,
-                  columnId,
-                },
-                recordsArea,
-              ),
-      }),
-    ),
-    isLargeEditBeingSaved,
+    keys: keys.map(({ keyId, columnId, direction }) => ({
+      keyId,
+      columnId,
+      direction,
+      holds:
+        recordsArea === null
+          ? null
+          : sortHoldsOfColumn(
+              workbook,
+              {
+                sheetId,
+                columnId,
+              },
+              recordsArea,
+            ),
+    })),
     canAddKey: keys.length < columns.length,
-    canSort: !isLargeEditBeingSaved && recordsArea !== null && recordsArea.rowCount > 1 && sort.areCellsTypedRefused !== true,
+    canSort: recordsArea !== null && recordsArea.rowCount > 1 && sort.areCellsTypedRefused !== true,
     sortsFor: sort.isAskedForEveryone === true ? 'everyone' : (sort.sortsFor ?? null),
   };
 }

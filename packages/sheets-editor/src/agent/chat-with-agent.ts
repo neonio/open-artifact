@@ -1,10 +1,10 @@
 import { isNonNullObject } from '../utils/objects.ts';
 import { cleanAskWords } from './ask-words.ts';
 import { isViewId } from './view-context.ts';
-import { isAskTaken, type AskSentToChat } from '../messages/charts.ts';
+import type { AskSentToChat } from '../messages/charts.ts';
 import type { ChartKindOrAny } from '../charts/chart-words.ts';
 import type { RuleNumber } from '../format/conditional/ask-agent-about-rule.tsx';
-import type { SelectionForAgent } from '../state/initial-state.ts';
+import type { SelectionForAgent, TableSelectedForAgent } from '../state/initial-state.ts';
 import type { ErrorsToldToAgent } from './ask-agent-menu.tsx';
 import type { ConnectedTableRefusalWhy } from '../tables/connected-table-host.ts';
 /** The room the agent's session is reached through, as the agent gives it. */
@@ -47,6 +47,19 @@ export interface AskBesidePress extends ErrorsToldToAgent {
 }
 /** Cells put in the chat by a press, with what the press was. */
 export type WithWhatWasPressed = AskBesidePress & AboutCells & { pressed: string };
+/** A connected table the agent is asked to change. */
+interface ToChangeConnectedTable {
+  label: string;
+  isToChangeConnectedTable: true;
+  sheetNumber: number;
+}
+/** An ask that the agent connect data to the sheet. */
+interface ToConnectData {
+  label: string;
+  isToConnectData: true;
+}
+/** Records of a table put in the chat, maybe with what was pressed and asked beside them. */
+export type AboutRecords = TableSelectedForAgent & AskBesidePress & { label: string; pressed?: string };
 /** What the page puts in the chat with the agent. */
 export type ChatPayload =
   | AboutBlankSheet
@@ -56,7 +69,10 @@ export type ChatPayload =
   | AboutRefresh
   | AboutFormulaColumn
   | AboutCells
-  | WithWhatWasPressed;
+  | WithWhatWasPressed
+  | ToChangeConnectedTable
+  | ToConnectData
+  | AboutRecords;
 /** How a payload goes to the session: sent, or left for the person to send; and whether the page's presence goes with it. */
 interface SendOptions {
   deliver?: 'send' | 'stage';
@@ -105,7 +121,10 @@ export interface ChatWithAgent {
   openAboutRefresh(label: string, whyNotRefreshed: ConnectedTableRefusalWhy, sheetNumber: number): Promise<boolean>;
   openAboutFormulaColumn(label: string, column: FormulaColumnInError): Promise<boolean>;
   openAboutCells(cells: SelectionForAgent): Promise<boolean>;
+  openToChangeConnectedTable(label: string, sheetNumber: number): Promise<boolean>;
+  openToConnectData(label: string): Promise<boolean>;
   openWithWhatWasPressed(label: string, cells: SelectionForAgent, pressed: string, ask: AskBesidePress): Promise<boolean>;
+  openAboutRecords(label: string, records: TableSelectedForAgent, ask: AskBesidePress & { pressed?: string }): Promise<boolean>;
   onPressRefused(listener: PressRefusedListener): () => void;
   takesWordsAtOnce(): boolean;
   sendAboutChart(...send: ChartSendArgs): Promise<AskSentToChat>;
@@ -247,7 +266,10 @@ export function createChatWithAgent(
     try {
       if (typeof sendToAgentSession !== 'function') return false;
       releaseKeys = skipsKeyGuard ? null : keepKeysOffCells();
-      await (sendOptions === undefined ? sendToAgentSession.call(room, payload) : sendToAgentSession.call(room, payload, sendOptions));
+      let payloadToSend = withCleanLabel(payload);
+      await (sendOptions === undefined
+        ? sendToAgentSession.call(room, payloadToSend)
+        : sendToAgentSession.call(room, payloadToSend, sendOptions));
       return true;
     } catch (fault) {
       let code = isNonNullObject(fault) ? fault.code : null;
@@ -287,7 +309,7 @@ export function createChatWithAgent(
             deliver,
             attachPresence: false,
           };
-      let sent: unknown = sendToAgentSession.call(room, payload, sendOptions);
+      let sent: unknown = sendToAgentSession.call(room, withCleanLabel(payload), sendOptions);
       let drafted = false;
       let taken = await withAnswerTimeout(
         Promise.resolve(sent).then((answer) => {
@@ -351,12 +373,10 @@ export function createChatWithAgent(
       became,
     };
     chartSendInFlight = inFlight;
-    became
-      .then((outcome) => (isAskTaken(outcome) ? sleep(CHART_SEND_SETTLE_MS) : undefined))
-      .then(() => {
-        if (chartSendInFlight === inFlight) chartSendInFlight = null;
-        return;
-      });
+    became.then(() => {
+      if (chartSendInFlight === inFlight) chartSendInFlight = null;
+      return;
+    });
     return became;
   };
   return {
@@ -406,6 +426,29 @@ export function createChatWithAgent(
         sheetNumber,
       }),
     openAboutFormulaColumn: (label: string, column: FormulaColumnInError) => sendToSession({ label, ...column }),
+    openToChangeConnectedTable: (label: string, sheetNumber: number) =>
+      sendToSession(
+        {
+          label,
+          isToChangeConnectedTable: true,
+          sheetNumber,
+        },
+        {
+          attachPresence: false,
+        },
+      ),
+    openToConnectData: (label: string) =>
+      isNotBeside && leavingLosesWork()
+        ? Promise.resolve(false)
+        : sendToSession(
+            {
+              label,
+              isToConnectData: true,
+            },
+            {
+              attachPresence: false,
+            },
+          ),
     openAboutCells: (cells: SelectionForAgent) =>
       isNotBeside && leavingLosesWork()
         ? Promise.resolve(false)
@@ -432,6 +475,19 @@ export function createChatWithAgent(
               attachPresence: false,
             },
           ),
+    openAboutRecords: (label: string, records: TableSelectedForAgent, ask: AskBesidePress & { pressed?: string }) =>
+      isNotBeside && leavingLosesWork()
+        ? Promise.resolve(false)
+        : sendToSession(
+            {
+              ...ask,
+              label,
+              ...records,
+            },
+            {
+              attachPresence: false,
+            },
+          ),
     onPressRefused(listener: PressRefusedListener) {
       pressRefusedListeners.add(listener);
       return () => void pressRefusedListeners.delete(listener);
@@ -442,13 +498,17 @@ export function createChatWithAgent(
       let releaseKeys = keepKeysOffCells();
       let outcome = await ((chartSendInFlight?.chartId === send[1] ? chartSendInFlight.became : null) ??
         startChartSend(...send));
-      if (outcome !== 'taken') releaseKeys(true);
+      if (outcome !== 'taken') releaseKeys();
       return outcome;
     },
   };
 }
 export { MAX_ASK_WORDS_LENGTH, tooLongNoteOf, UNSHOWN_CHARACTERS_PATTERN, collapseWhitespace, hasUnshownCharacters, cleanAskWords } from './ask-words.ts';
-export const pressedCellsOf = ({ sheetNumber, range, pressed }: PressedCellsHeard): Pick<SelectionForAgent, 'sheetNumber' | 'range'> | null =>
+/** The payload with its label cleaned as the agent's words are, so that no unshown characters go with it. */
+export const withCleanLabel = <Payload extends { label?: unknown }>(payload: Payload): Payload =>
+  typeof payload.label === 'string' ? { ...payload, label: cleanAskWords(payload.label) } : payload;
+/** The cells a refused press took to the chat, to stand in for it; null when the press was not of cells alone. */
+export const chatStandInOfRefusedPress = ({ sheetNumber, range, pressed }: PressedCellsHeard): Pick<SelectionForAgent, 'sheetNumber' | 'range'> | null =>
   typeof sheetNumber === 'number' && typeof range === 'string' && pressed === undefined
     ? {
         sheetNumber,
@@ -466,8 +526,11 @@ export const NO_CHAT_WITH_AGENT: ChatWithAgent = {
   openAboutRule: () => Promise.resolve(false),
   openAboutRefresh: () => Promise.resolve(false),
   openAboutFormulaColumn: () => Promise.resolve(false),
+  openToChangeConnectedTable: () => Promise.resolve(false),
+  openToConnectData: () => Promise.resolve(false),
   openAboutCells: () => Promise.resolve(false),
   openWithWhatWasPressed: () => Promise.resolve(false),
+  openAboutRecords: () => Promise.resolve(false),
   onPressRefused: () => () => {},
   takesWordsAtOnce: () => false,
   sendAboutChart: () => Promise.resolve('failed'),
@@ -477,4 +540,3 @@ export const CHAT_SEND_TIMEOUT_MS = 4000;
 export const LOOK_AGAIN_DELAYS_MS = [2500, 5000, 1e4, 20000];
 export const LEAVE_CHECK_INTERVAL_MS = 250;
 export const SUMMON_UNAVAILABLE_HOLD_MS = 60000;
-export const CHART_SEND_SETTLE_MS = 1000;

@@ -119,14 +119,13 @@ describe('scenes.json in the current format', () => {
 });
 
 describe('page records and versions', () => {
-  it('keeps hand titles and laid things the page’s own, whole and unsplit', () => {
-    for (const name of ['hand-titles.json', 'laid.json']) {
+  it('keeps titles, layers, tuning and music choices editable only on the page, whole and unsplit', () => {
+    for (const name of ['hand-titles.json', 'laid.json', 'tuned.json', 'clip-music.json']) {
       assert.ok(isPageOnlyPath(`modules/${name}`));
       assert.ok(isReplaceOnlyPath(`modules/${name}`));
       assert.ok(isUnsplitModule(name));
       assert.equal(videoWritesProblem([{ op: 'set', path: `modules/${name}`, data: { kind: 'json', text: '{}' } }], none)?.code, 'READ_ONLY_PATH');
     }
-    assert.equal(isPageOnlyPath('modules/clip-music.json'), false);
   });
 
   it('refuses the agent a version’s by-hand records, and gives each version collection its budget', () => {
@@ -172,7 +171,7 @@ describe('check of the current format', () => {
     assert.equal(messages(film({ ...current, scenes: [{ id: 'yard', name: 'Yard', dur: 3, enter: { kind: 'fade', dur: -1 } }] }, [yard])).length, 1);
   });
 
-  it('warns of a person or an animal it cannot draw, and of a shared module that never runs', () => {
+  it('accepts figure calls and warns about a shared module that never runs', () => {
     const found = messages(
       film(current, [
         ['modules/scene-yard.js', module("kit.scene('yard', { init(kit) { kit.person({ pose: 'wave' }); } })")],
@@ -180,8 +179,8 @@ describe('check of the current format', () => {
         ['modules/shared-cat.js', module('window.W ||= {};')],
       ]),
     );
-    assert.ok(found.some((line) => line.includes('scene-yard.js') && /kit\.person\(\).*not drawn/.test(line)));
-    assert.ok(found.some((line) => line.includes('shared-1-kit.js') && /kit\.animal\(\)/.test(line)));
+    assert.ok(!found.some((line) => line.includes('scene-yard.js')));
+    assert.ok(!found.some((line) => line.includes('shared-1-kit.js') && /kit\.animal\(\)/.test(line)));
     assert.ok(found.some((line) => line.includes('shared-cat.js') && /never runs/.test(line)));
     assert.ok(!found.some((line) => line.includes('shared-1-kit.js') && /never runs/.test(line)));
   });

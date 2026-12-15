@@ -1,3 +1,4 @@
+import { cameraMotion } from '../src/runtime/kit/lens-effects.ts';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CAMERA_SLANT_DEG, cameraGlides, cameraSlant, type CameraKey } from '../src/runtime/kit/camera.ts';
@@ -37,4 +38,19 @@ test('a box measured through the slant is put back where it was before it', () =
   assert.ok(Math.abs(back.y - box.y) < 1e-9);
   assert.ok(Math.abs(back.h - box.h) < 1e-9);
   assert.deepEqual(unslanted(box, { tx: 0, ty: 0, z: 1, cx: 960, cy: 540 }), box);
+});
+
+test('camera adjustments repeat at the same instant and fall away around a drawn transition', () => {
+  const read = (t: number, room: number, scene = 'trees') => cameraMotion(scene, t, 8, room, 1, 1);
+  const quiet = read(6, 0);
+  assert.equal(quiet.zoom, 1);
+  assert.equal(quiet.x, 0);
+  assert.equal(quiet.y, 0);
+  const moving = read(6, Infinity);
+  assert.deepEqual(read(6, 0.6), moving);
+  assert.notEqual(moving.x, read(6, 1, 'lake').x);
+  assert.notEqual(moving.y, read(6.1, 1).y);
+  assert.ok(moving.zoom > 1.26 && moving.zoom < 1.34);
+  assert.equal(read(6, 0.3).weight, 0.5);
+  assert.ok(Math.abs(cameraMotion('x', 4, 8, Infinity, 1, 0).zoom - 1.12) < 1e-10);
 });

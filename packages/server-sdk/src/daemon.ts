@@ -17,6 +17,7 @@ import {
   type PeerNames,
   type SampleLimits,
   type TypeApiArtifact,
+  type TypeApiArtifactInfo,
   type TypeApiEvent,
   type TypeApiPresence,
   type TypeApiSampleLimitsQuery,
@@ -159,6 +160,11 @@ export class TypeApi {
   /** The daemon's record of an artifact. */
   artifact(id: string): Promise<TypeApiArtifact> {
     return this.call<TypeApiArtifact>(TYPE_API_ROUTES.artifact, { query: { id } });
+  }
+
+  /** The title and type of the artifacts that `links` on artifact `id` point at; a link that names none is left out. */
+  artifactInfo(id: string, links: string[]): Promise<TypeApiArtifactInfo> {
+    return this.call<TypeApiArtifactInfo>(TYPE_API_ROUTES.artifactInfo, { body: { id, links } });
   }
 
   /** Hands comment threads and page requests to the owner's session. */

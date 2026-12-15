@@ -1,9 +1,12 @@
 /** How the editor draws what plain DOM can't: check boxes, chips, pictures and blocks still being written. */
 import { type ChipLookup, chipText, shownDate, tabOfRef } from '@openartifactsai/docs-core';
 import type { Node as PMNode } from 'prosemirror-model';
+import { NodeSelection } from 'prosemirror-state';
 import type { EditorView, NodeView, NodeViewConstructor } from 'prosemirror-view';
 import { nameOfPerson, usePeopleNames } from '../app/people.ts';
 import { getDocs, useDocs } from '../app/store.ts';
+import { isVideoType, storedDims } from '../images/geometry.ts';
+import { playerTakes, type VideoPlayer, videoPlayer } from '../images/video-player.ts';
 import { schema } from './schema.ts';
 
 /** The URL a picture's bytes are at. */
@@ -119,39 +122,91 @@ export function cropOf(value: unknown): Crop | null {
 
 class MediaView implements NodeView {
   dom: HTMLElement;
-  private img: HTMLImageElement;
+  /** The picture, or the video when the stored file is one. */
+  private shown: HTMLImageElement | HTMLVideoElement;
+  /** The video's own controls, around it. */
+  private player: VideoPlayer | null = null;
   private node: PMNode;
+  private readonly view: EditorView;
+  private readonly getPos: () => number | undefined;
 
-  constructor(node: PMNode) {
+  constructor(node: PMNode, view: EditorView, getPos: () => number | undefined) {
     this.node = node;
+    this.view = view;
+    this.getPos = getPos;
     this.dom = document.createElement('span');
     this.dom.className = 'doc-media';
-    this.img = document.createElement('img');
-    this.img.draggable = false;
-    this.dom.append(this.img);
+    this.shown = this.make(isVideoType(node.attrs.mime));
+    this.dom.append(this.player?.dom ?? this.shown);
     this.draw();
+  }
+
+  private make(video: boolean): HTMLImageElement | HTMLVideoElement {
+    this.player = null;
+    if (!video) {
+      const img = document.createElement('img');
+      img.draggable = false;
+      return img;
+    }
+    const element = document.createElement('video');
+    element.playsInline = true;
+    element.preload = 'metadata';
+    element.draggable = false;
+    this.player = videoPlayer(document, element, {
+      name: typeof this.node.attrs.name === 'string' ? this.node.attrs.name : '',
+      editable: () => this.view.editable,
+      leave: () => {
+        const at = this.getPos();
+        const { state } = this.view;
+        if (at !== undefined) this.view.dispatch(state.tr.setSelection(new NodeSelection(state.doc.resolve(at))));
+        this.view.focus();
+      },
+    });
+    return element;
   }
 
   private draw(): void {
     const { attrs } = this.node;
+    const video = isVideoType(attrs.mime);
+    if (video !== this.shown instanceof HTMLVideoElement) {
+      const was = this.player?.dom ?? this.shown;
+      const next = this.make(video);
+      was.replaceWith(this.player?.dom ?? next);
+      this.shown = next;
+    }
+    this.dom.dataset.kind = video ? 'video' : 'image';
+    const dims = video ? null : storedDims(attrs.dims);
+    const crop = video ? null : cropOf(attrs.crop);
+    if (this.shown instanceof HTMLImageElement) {
+      // A deferred picture needs its space before a jump to a heading or a later picture.
+      this.shown.loading = dims ? 'lazy' : 'eager';
+      this.shown.style.aspectRatio = dims && !crop ? `auto ${dims.w} / ${dims.h}` : '';
+      this.shown.alt = (attrs.alt as string | null) ?? '';
+    } else this.player?.rename(typeof attrs.name === 'string' ? attrs.name : '');
     const src = mediaSrc(attrs);
-    if (this.img.getAttribute('src') !== src) this.img.src = src;
-    this.img.alt = (attrs.alt as string | null) ?? '';
+    if (this.shown.getAttribute('src') !== src) this.shown.src = src;
     const width = attrs.width as string | number | null;
     this.dom.dataset.size = typeof width === 'string' ? width : '';
-    const crop = cropOf(attrs.crop);
-    const dims = attrs.dims as { w?: number; h?: number } | null;
-    this.dom.style.width = typeof width === 'number' ? `${width}px` : crop && !width && dims?.w ? `${Math.round(dims.w * crop.w)}px` : '';
+    const align = attrs.align as string | null;
+    if (align === 'center' || align === 'right') this.dom.dataset.align = align;
+    else delete this.dom.dataset.align;
+    const naturalWidth = dims && !width ? Math.round(dims.w * (crop?.w ?? 1)) : null;
+    this.dom.style.width = typeof width === 'number' ? `${width}px` : naturalWidth ? `${naturalWidth}px` : '';
     if (crop) {
       this.dom.classList.add('doc-media-cropped');
-      const ratio = dims?.w && dims?.h ? (crop.w * dims.w) / (crop.h * dims.h) : crop.w / crop.h;
+      const ratio = dims ? (crop.w * dims.w) / (crop.h * dims.h) : crop.w / crop.h;
       Object.assign(this.dom.style, { aspectRatio: String(ratio) });
-      Object.assign(this.img.style, { width: `${100 / crop.w}%`, height: `${100 / crop.h}%`, left: `${(-crop.x / crop.w) * 100}%`, top: `${(-crop.y / crop.h) * 100}%` });
+      Object.assign(this.shown.style, { width: `${100 / crop.w}%`, height: `${100 / crop.h}%`, left: `${(-crop.x / crop.w) * 100}%`, top: `${(-crop.y / crop.h) * 100}%` });
     } else {
       this.dom.classList.remove('doc-media-cropped');
       Object.assign(this.dom.style, { aspectRatio: '' });
-      Object.assign(this.img.style, { width: '', height: '', left: '', top: '' });
+      Object.assign(this.shown.style, { width: '', height: '', left: '', top: '' });
     }
+  }
+
+  /** The video's own controls take their presses and keys; the editor keeps the frame. */
+  stopEvent(event: Event): boolean {
+    return playerTakes(event);
   }
 
   update(node: PMNode): boolean {
@@ -263,7 +318,7 @@ const drawEmbed = (node: PMNode) => {
 /** Node views the editor always has; more are added by the features that draw blocks themselves. */
 export const baseNodeViews: Record<string, NodeViewConstructor> = {
   listItem: (node, view, getPos) => (node.attrs.checked === null ? (undefined as unknown as NodeView) : new CheckItemView(node, view, getPos)),
-  media: node => new MediaView(node),
+  media: (node, view, getPos) => new MediaView(node, view, getPos),
   date: node => new AtomChipView(node, drawDate),
   mention: node => new AtomChipView(node, drawMention, true),
   dropdown: node => new AtomChipView(node, drawDropdown),

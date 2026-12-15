@@ -8,7 +8,7 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import { DRAWING_STYLES, createCommandHistory, decodeSvgDataUrl, drawingLayersOf, setDrawingLayerHidden, svgToBase64DataUrl, type Board, type ImageElement } from '@openartifactsai/whiteboard-core';
-import { drawnImageSrc } from '../src/export/drawn-svg.ts';
+import { applyLookToDrawnSvg } from '../src/export/drawn-svg.ts';
 import {
   LAYER_UNSAVED_AFTER_MS,
   drawingPointAt,
@@ -114,9 +114,11 @@ describe('layer picking helpers', () => {
 
   it('keeps a hidden layer hidden in every style', () => {
     const hidden = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">${SKY}<g opacity='0' id="sun"><circle cx="80" cy="18" r="10" fill="#facc15"/></g></svg>`;
+    const sunless = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 60">${SKY}</svg>`;
     for (const style of DRAWING_STYLES) {
-      const drawn = decodeSvgDataUrl(drawnImageSrc({ src: svgToBase64DataUrl(hidden), style }, 'ink')) ?? '';
-      assert.ok(drawn.includes('<circle cx="80"'), style);
+      const drawn = applyLookToDrawnSvg(hidden, style, 'ink');
+      assert.match(drawn, /^<svg\b/, style);
+      assert.ok(drawn.includes('<circle cx="80"') || drawn === applyLookToDrawnSvg(sunless, style, 'ink'), `${style} keeps the hidden sun or leaves it out`);
       assert.ok(!shownPart(drawn).includes('<circle cx="80"'), `${style} draws the hidden sun`);
     }
   });
@@ -157,12 +159,18 @@ describe('picking layers on the board', () => {
     assert.equal(enterFirstLayer(), false);
   });
 
-  it('switches layers with a press on the drawing and ends with a press elsewhere', () => {
+  it('switches layers with a tap on the drawing and ends with a press elsewhere', () => {
     load(drawing());
     const element = useBoard.getState().byId.get('pic');
     enterLayerAt(drawing(), { x: 160, y: 36 }, 'mouse');
-    assert.equal(pressWhilePicked(element, { x: 100, y: 110 }, 'mouse'), true);
+    const press = pressWhilePicked(element, { x: 100, y: 110 }, 'mouse');
+    assert.notEqual(press, false);
+    assert.equal(useSelection.getState().layer?.id, 'sun', 'a press alone picks nothing yet');
+    if (press !== false) press.tap();
     assert.equal(useSelection.getState().layer?.id, 'green-hill');
+    const again = pressWhilePicked(element, { x: 160, y: 36 }, 'mouse');
+    if (again !== false) again.choose();
+    assert.equal(useSelection.getState().layer?.id, 'sun', 'a drag where the picked layer is not picks the layer there');
     assert.equal(pressWhilePicked(undefined, { x: 500, y: 500 }, 'mouse'), false);
     assert.equal(useSelection.getState().layer, null);
     assert.deepEqual(useSelection.getState().ids, ['pic'], 'the whole drawing stays selected');

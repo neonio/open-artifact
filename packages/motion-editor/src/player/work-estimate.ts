@@ -4,6 +4,7 @@
  * Pure: the working bar feeds it the scene count and the time.
  */
 
+import { uiText } from '../i18n/labels.ts';
 import { TIME_LEFT_SETTINGS } from '@openartifactsai/motion-core';
 
 export type WorkWhat = 'making' | 'finalizing';
@@ -83,12 +84,12 @@ export function timeLeftWords(left: TimeLeft): string {
   switch (left.kind) {
     case 'usual': {
       const [from, to] = left.range;
-      return from === to ? `usually about ${to} min` : `usually ${from} to ${to} min`;
+      return from === to ? uiText('usually about {0} min', to) : `usually ${from} to ${to} min`;
     }
     case 'left':
-      return left.minutes === 0 ? 'Finishing up' : `about ${left.minutes} min left`;
+      return left.minutes === 0 ? uiText('Finishing up') : uiText('about {0} min left', left.minutes);
     case 'late':
-      return 'Taking longer than usual';
+      return uiText('Taking longer than usual');
     default: {
       const never: never = left;
       return never;

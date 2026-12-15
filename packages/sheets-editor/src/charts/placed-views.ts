@@ -6,8 +6,9 @@ import { referenceHue } from '../formulas/reference-pointing.ts';
 import { layoutOfView, clampScrollOfView } from '../grid/layout.ts';
 import {
   rangeSpansOnScreen,
-  cellsAreaWidth,
   cellsAreaHeight,
+  cellsAreaWidth,
+  gridAtRowBelowSideCard,
   scrollToShowBoxInCell,
   clampBetween,
   DRAG_START_DISTANCE,
@@ -39,6 +40,7 @@ import type { CellArea, CellPosition } from '../selection/model.ts';
 import type { KeyAct } from '../keys/key-acts.ts';
 import type { ScrollPosition } from '../model/line-sizes.ts';
 import type { StepShown } from '../state/edit-answers.ts';
+import type { PlaceOfLink } from '../shell/sheet-links.ts';
 
 /** Where a placed view is anchored: the cell its top left lies in, and how far into that cell. */
 export type PlacementAnchor = Pick<PlacementOnGrid, 'rowIndex' | 'columnIndex' | 'offsetFromAnchorCell'>;
@@ -82,6 +84,12 @@ export interface ChartInputArea {
   area: CellArea;
   hue: string;
 }
+/** The sheet and area an input of a chart reads, and whether its values were handed to the chart. */
+export interface ChartInputPlace {
+  sheetId: SheetId;
+  area: CellArea;
+  isHanded: boolean;
+}
 /** The way an arrow key moves or sizes a placed view. */
 type StepDirection = Extract<PlacedViewAct, { kind: 'moveByStep' | 'sizeByStep' }>['toward'];
 
@@ -111,10 +119,10 @@ export function selectedPlacedViewId(state: PageState, reads: WorkbookReads): st
   if (placementSelected === null) return null;
   return placementById(state, reads, placementSelected)?.viewId ?? null;
 }
-/** The areas of this sheet each input of a chart reads, as stored; `null` for an input read from elsewhere. */
-export function selectedChartInputAreas(viewId: string, sheetIdShown: SheetId, reads: WorkbookReads): (CellArea | null)[] {
-  const viewAsItStands = reads.viewAsItStands(viewId);
-  const element = viewAsItStands?.view.elements[0];
+/** The sheet and area each input of a chart reads, as stored; `null` for an input whose range is not found. */
+export function selectedChartInputAreas(viewId: string, reads: WorkbookReads): (ChartInputPlace | null)[] {
+  let viewAsItStands = reads.viewAsItStands(viewId);
+  let element = viewAsItStands?.view.elements[0];
   if (viewAsItStands === null || element === undefined) return [];
   let inputsOfElement =
     'refusal' in viewAsItStands.inputs ? undefined : viewAsItStands.inputs.byElement.get(element.elementId);
@@ -131,14 +139,21 @@ export function selectedChartInputAreas(viewId: string, sheetIdShown: SheetId, r
     ];
     let topRowIndex = lowerIndexOrFallback(topRow, bottomRow, isIndexAfter(leftColumn, rightColumn));
     let leftColumnIndex = lowerIndexOrFallback(leftColumn, rightColumn, isIndexAfter(topRow, bottomRow));
-    return sheetId !== sheetIdShown || topRowIndex === null || leftColumnIndex === null || values[0] === undefined
-      ? null
-      : {
-          topRowIndex,
-          leftColumnIndex,
-          rowCount: values.length,
-          columnCount: values[0].length,
-        };
+    if (topRowIndex === null || leftColumnIndex === null) return null;
+    let [rowCount, columnCount] =
+      values[0] === undefined
+        ? [spanFromTo(topRow, bottomRow), spanFromTo(leftColumn, rightColumn)]
+        : [values.length, values[0].length];
+    return {
+      sheetId,
+      area: {
+        topRowIndex,
+        leftColumnIndex,
+        rowCount,
+        columnCount,
+      },
+      isHanded: values[0] !== undefined,
+    };
   });
 }
 export function placementAsDragged(state: PageState, reads: WorkbookReads, placement: PlacementOnGrid): PlacementOnGrid {
@@ -180,6 +195,7 @@ export function placedViewBox(state: PageState, reads: ReadsWithTextMeasurer, pl
   const layout = layoutOfView(state, reads);
   const { across, down } = rangeSpansOnScreen(anchorArea, state, layout, state);
   const offset = anchorOffsetPixels(layout, placement);
+  const bottom = Math.min(down.start + offset.top + placement.heightInPixels, cellsAreaHeight(state));
   return {
     left: across.start + offset.left,
     top: down.start + offset.top,
@@ -188,7 +204,7 @@ export function placedViewBox(state: PageState, reads: ReadsWithTextMeasurer, pl
     showsIn: {
       left: across.showFrom,
       top: down.showFrom,
-      width: cellsAreaWidth(state) - across.showFrom,
+      width: cellsAreaWidth(gridAtRowBelowSideCard(state, bottom - 1)) - across.showFrom,
       height: cellsAreaHeight(state) - down.showFrom,
     },
   };
@@ -265,15 +281,17 @@ export function askBoxStand(
   { left, top, width, height, showsIn }: DrawnBox,
   zoom: number,
   bottomLimit: number,
+  rightLimitAt: (boxTop: number) => number = () => 1 / 0,
 ): AskBoxStand {
   const gap = ASK_BOX_SIZE.gap / zoom;
   const boxWidth = ASK_BOX_SIZE.width / zoom;
   const [minLeft, minTop] = [showsIn.left + gap, showsIn.top + gap];
-  const maxLeft = showsIn.left + showsIn.width - gap - boxWidth;
   const maxTop = Math.min(showsIn.top + showsIn.height, bottomLimit) - ASK_BOX_SIZE.height / zoom;
+  const boxTop = clampBetween(top + height + gap, minTop, maxTop);
+  const maxLeft = Math.min(showsIn.left + showsIn.width, rightLimitAt(boxTop)) - gap - boxWidth;
   return {
     left: clampBetween(left + (width - boxWidth) / 2, minLeft, maxLeft) - left,
-    top: clampBetween(top + height + gap, minTop, maxTop) - top,
+    top: boxTop - top,
     width: boxWidth,
     isRoomEnough: maxLeft >= minLeft && maxTop >= minTop,
   };
@@ -363,7 +381,7 @@ export function showPlacedViewChange(
   };
 }
 export function clampPlacementSide(reads: WorkbookReads, pixels: number): number {
-  const { smallestSideOfAPlacementInPixels: smallest, largestSideOfAPlacementInPixels: largest } = reads.limitsOfPlacements();
+  const { smallestSideOfAPlacementInPixels: smallest, largestSideOfAPlacementInPixels: largest } = reads.limits;
   return Math.max(smallest, Math.min(Math.round(pixels), largest));
 }
 export function stepPlacementAnchor(
@@ -503,7 +521,6 @@ export function reducePlacedViewAct(
       });
     }
     case 'askForMenu': {
-      if (refusalOfEveryEdit !== null) return withNoEffects(selectedState);
       if (act.isForNobody === true || state.mode.kind === 'editing') return withNoEffects(selectedState);
       const selected = selectPlacement(state, placementId);
       const scrolled = act.at === null ? scrollToPlacedView(selected, reads, placement) : selected;
@@ -518,13 +535,28 @@ export function reducePlacedViewAct(
           },
           side: null,
           isAskedByKey: act.at === null,
-          holds: 'chart',
+          holds: refusalOfEveryEdit === null ? 'chart' : 'noEdits',
           ofChart: {
             placementId,
             canAgentChangeIt: act.canAgentChangeIt,
+            hasDataToGoTo: selectedChartInputRanges(placement.viewId, reads) !== null,
           },
         },
       });
+    }
+    case 'goToData': {
+      const ranges = selectedChartInputRanges(placement.viewId, reads);
+      return withNoEffects(
+        ranges === null
+          ? selectedState
+          : {
+              ...selectedState,
+              cellsLinkedTo: {
+                kind: 'asked',
+                place: ranges,
+              },
+            },
+      );
     }
     case 'delete': {
       const deselected = {
@@ -758,20 +790,33 @@ export function scrollBackIfNewChartGone(state: PageState, reads: ReadsWithTextM
     : state;
 }
 /** The areas the selected chart reads on this sheet, as seen, each in the hue of its input. */
-export function chartInputAreasWithHue(state: PageState, reads: WorkbookReads): ChartInputArea[] {
-  let viewId = selectedPlacedViewId(state, reads);
+export function chartInputAreasWithHue(state: Pick<PageState, 'sheetId'>, reads: WorkbookReads, viewId: string | null): ChartInputArea[] {
   if (viewId === null) return [];
   let rowOrder = ownRowOrderOfSheet(reads, state.sheetId);
-  return selectedChartInputAreas(viewId, state.sheetId, reads).flatMap((stored, inputIndex) =>
-    (stored === null ? [] : areasAsSeen(stored, rowOrder)).map((area) => ({ area, hue: referenceHue(inputIndex) })),
+  return chartInputAreasInSheet(viewId, state.sheetId, reads).flatMap((stored: CellArea | null, inputIndex: number) =>
+    (stored === null ? [] : areasAsSeen(stored, rowOrder)).map((area) => ({
+      area,
+      hue: referenceHue(inputIndex),
+    })),
   );
 }
 /** The ranges a chart reads, when every one is on this sheet. */
 export function commonSheetOfChartInputs(viewId: string, sheetId: SheetId, reads: WorkbookReads): string | null {
-  let areas = selectedChartInputAreas(viewId, sheetId, reads);
-  let onSheet = areas.filter((area): area is CellArea => area !== null);
+  let areas = chartInputAreasInSheet(viewId, sheetId, reads),
+    onSheet = areas.filter((area): area is CellArea => area !== null);
   if (onSheet.length === 0 || onSheet.length < areas.length) return null;
   return [...new Set(onSheet.map((area) => areaToA1AsStored(area, null)))].join(', ');
+}
+/** The ranges a chart reads on the sheet of its first input, to go to. */
+export function selectedChartInputRanges(viewId: string, reads: WorkbookReads): PlaceOfLink | null {
+  let inputs = selectedChartInputAreas(viewId, reads).filter((input): input is ChartInputPlace => input !== null),
+    sheetId = inputs[0]?.sheetId;
+  if (sheetId === void 0) return null;
+  let onSheet = inputs.filter((input: ChartInputPlace) => input.sheetId === sheetId);
+  return {
+    sheetId,
+    ranges: onSheet.map(({ area }: ChartInputPlace) => areaToA1AsStored(area, null)),
+  };
 }
 export const ARROW_KEY_DIRECTIONS: Readonly<Record<string, StepDirection>> = {
   ArrowUp: 'up',
@@ -789,6 +834,11 @@ export const placedViewName = (reads: WorkbookReads, { viewId }: Pick<PlacementO
 export const lowerIndexOrFallback = (first: number | null, second: number | null, prefersSecond: boolean): number | null =>
   first !== null && second !== null ? Math.min(first, second) : prefersSecond ? second : first;
 export const isIndexAfter = (first: number | null, second: number | null): boolean => first !== null && second !== null && first > second;
+export const spanFromTo = (first: number | null, second: number | null): number =>
+  first === null || second === null ? 1 : Math.abs(first - second) + 1;
+/** The areas of this sheet each input of a chart reads, as stored; `null` for an input read from elsewhere or not handed to it. */
+export const chartInputAreasInSheet = (viewId: string, sheetId: SheetId, reads: WorkbookReads): (CellArea | null)[] =>
+  selectedChartInputAreas(viewId, reads).map((input: ChartInputPlace | null) => (input?.sheetId === sheetId && input.isHanded ? input.area : null));
 export const columnAnchorOf = ({ columnIndex, offsetFromAnchorCell }: PlacementAnchor): ScrollPosition => ({
   index: columnIndex,
   pixelsPast: offsetFromAnchorCell.xInPixels,
@@ -857,7 +907,9 @@ export const placedViewsToDraw = (state: PageState, reads: ReadsWithTextMeasurer
       doesMouseBringTools: !isReadOnly && state.mode.kind === 'navigating' && dragging === null,
       isHeld: (dragging?.kind === 'movingPlacedView' || dragging?.kind === 'sizingPlacedView') && dragging.placementId === placementId,
       isHeldOnTheSpot: dragging?.kind === 'movingPlacedView' && dragging.placementId === placementId && dragging.landing === null,
-      askBoxStands: isReadOnly ? null : askBoxStand(box, state.zoom, cellsHeightAboveFloats(state)),
+      askBoxStands: isReadOnly
+        ? null
+        : askBoxStand(box, state.zoom, cellsHeightAboveFloats(state), (boxTop: number) => cellsAreaWidth(gridAtRowBelowSideCard(state, boxTop))),
     };
   });
 export const cellAddressAt = ({ rowIndex, columnIndex }: CellPosition, ownRowOrder: OwnRowOrder | null): string =>

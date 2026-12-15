@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from
 import { registerPageEditSession, type PageEditSession } from '../drafts/edit-flow.ts';
 import { createPageTemplate } from '../page/parse.ts';
 import type { PageHandle } from '../page/runtime.ts';
-import type { ElementSelection } from '../page/selection.ts';
+import type { ElementSelection, SelectionPoint } from '../page/selection.ts';
 import { createMountedPageDraft, type PageDraft } from './draft.ts';
 import { PageEditMode } from './EditMode.tsx';
 import type { SourceNameOf } from './SourceMarksLayer.tsx';
@@ -25,6 +25,7 @@ export interface EditModeLayerProps {
   adopts?: () => boolean;
   sourceOf?: SourceNameOf;
   onSource?: (target: Element | null) => void;
+  onPoint?: ((point: SelectionPoint | null) => void) | undefined;
 }
 
 const NO_SUBSCRIPTION = (): (() => void) => () => undefined;
@@ -39,6 +40,7 @@ function createDraftSession(current: () => PageDraft | null): PageEditSession & 
       draft.settle(true);
       return draft.text();
     },
+    snapshot: () => current()?.snapshot() ?? null,
     typing: () => current()?.visit() != null,
     count: () => current()?.count() ?? 0,
     revert() {
@@ -61,7 +63,7 @@ function createDraftSession(current: () => PageDraft | null): PageEditSession & 
   };
 }
 
-export function EditModeLayer({ page, editing, off, onAsk, adopts, sourceOf, onSource }: EditModeLayerProps): ReactNode {
+export function EditModeLayer({ page, editing, off, onAsk, adopts, sourceOf, onSource, onPoint }: EditModeLayerProps): ReactNode {
   const mount = useSyncExternalStore(page === null ? NO_SUBSCRIPTION : page.subscribe, () => page?.snapshot().n ?? 0);
   const draft = useMemo(() => (page === null || !editing ? null : createMountedPageDraft(page)), [page, editing, mount]);
   const draftRef = useRef(draft);
@@ -81,5 +83,5 @@ export function EditModeLayer({ page, editing, off, onAsk, adopts, sourceOf, onS
   }, [session, draft]);
 
   if (page === null || draft === null) return null;
-  return <PageEditMode key={mount} root={page.root} draft={draft} off={off} onAsk={onAsk} adopts={adopts} sourceOf={sourceOf} onSource={onSource} />;
+  return <PageEditMode key={mount} root={page.root} draft={draft} off={off} onAsk={onAsk} adopts={adopts} sourceOf={sourceOf} onSource={onSource} onPoint={onPoint} />;
 }

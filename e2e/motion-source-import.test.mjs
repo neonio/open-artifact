@@ -27,6 +27,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { zipBytes, zipEntries } from '@openartifactsai/server-sdk/zip';
 import { findChrome, launch } from './lib/browser.mjs';
+import { enableMotionTools } from './lib/motion.mjs';
 import { png, until } from './lib/http.mjs';
 import { browserOff, removeTmp, repoRoot, tmpDir, typePath } from './lib/target.mjs';
 
@@ -275,9 +276,16 @@ describe('importing a Motion film’s source ZIP', { skip: skip() }, () => {
   it('(d) the Motion page’s own source ZIP imports back as the same film', { ...T, timeout: 240000, skip: browserSkip }, async () => {
     const page = ctx.page;
     assert.ok(page, 'the film is open');
+    const flag = 'db/sources/on.json';
+    assert.ok(!fs.existsSync(path.join(ctx.made.root, flag)), 'no Context record until enabled');
+    const optional = { sourceExport: true, media: true, sources: true };
+    await enableMotionTools(page, optional);
+    assert.ok(await until(() => fs.existsSync(path.join(ctx.made.root, flag)), 10000), 'the editor now advertises Context');
     const DIALOG = '[role="dialog"]:not([data-toast])';
     const inEditor = expression => `document.querySelector('[data-video-transport]') ? (${expression}) : undefined`;
-    await page.evaluateAll(inEditor(`document.querySelector('button[aria-label="Export"]:not(:disabled)')?.click()`));
+    const trigger = `document.querySelector('button[aria-label="Export"]:not(:disabled)')`;
+    assert.ok(await page.waitFor(inEditor(trigger), 20000), 'the editor can export');
+    await page.evaluateAll(inEditor(`${trigger}?.click()`));
     assert.ok(await page.waitFor(inEditor(`(() => { const dialog = document.querySelector('${DIALOG}'); return !!dialog && !dialog.textContent.includes('Checking this browser'); })()`), 20000), 'the Export dialog opens');
     await page.evaluateAll(inEditor(`[...document.querySelectorAll('${DIALOG} [aria-label="Format"] button')].find((b) => b.textContent.trim() === 'Code')?.click()`));
     assert.ok(await page.waitFor(inEditor(`[...document.querySelectorAll('${DIALOG} [aria-label="Format"] button')].find((b) => b.textContent.trim() === 'Code')?.getAttribute('aria-pressed') === 'true'`), 10000), 'Code is chosen');
@@ -303,8 +311,9 @@ describe('importing a Motion film’s source ZIP', { skip: skip() }, () => {
     const first = filmFiles(ctx.made.root);
     const second = filmFiles(again.root);
     const own = files => [...files.keys()].filter(rel => rel !== 'db/film/meta.json' && !/^db\/film\/versions\.json$/.test(rel)).sort();
-    assert.deepEqual(own(second), own(first));
-    for (const rel of own(first)) assert.ok(second.get(rel).equals(first.get(rel)), `${rel}, byte for byte`);
+    // The editor's local preference must not travel in the archive.
+    assert.ok(first.has(flag));
+    assert.ok(!second.has(flag));
     const meta = JSON.parse(second.get('db/film/meta.json').toString('utf8'));
     assert.equal(meta.title, 'Hello film');
     assert.ok(!Number.isNaN(Date.parse(meta.updatedAt)), meta.updatedAt);
@@ -313,6 +322,11 @@ describe('importing a Motion film’s source ZIP', { skip: skip() }, () => {
     const opened = await ctx.browser.load(again.view_url, { ready: PLAYER, timeout: 60000, ignore: [/favicon/] });
     try {
       assert.ok(await opened.waitFor(`${TITLE} === 'Hello'`, 30000), `the round trip's first scene is not on the stage: ${JSON.stringify(await opened.evaluateAll(TITLE).catch(() => []))}`);
+      await enableMotionTools(opened, optional);
+      assert.ok(await until(() => fs.existsSync(path.join(again.root, flag)), 10000), 'the new page advertises Context');
+      const loaded = filmFiles(again.root);
+      assert.deepEqual(own(loaded), own(first));
+      for (const rel of own(first)) assert.ok(loaded.get(rel).equals(first.get(rel)), `${rel}, byte for byte`);
       assert.deepEqual(opened.problems, []);
     } finally {
       await opened.close();

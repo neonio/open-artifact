@@ -1,21 +1,22 @@
-import { useState, type ReactElement } from 'react';
-import { ChevronDown, Info } from 'lucide-react';
-import { Button, Dialog, IconButton, Menu, MenuCheckboxItem, MenuLabel, toast } from '@openartifactsai/ui';
+import { uiText } from '../i18n/locale.ts';
+import type { ReactElement } from 'react';
+import { ChevronDown } from 'lucide-react';
+import { Button, Dialog, Menu, MenuRadioGroup, MenuRadioItem, Section, toast } from '@openartifactsai/ui';
 import type { DashboardUpdateSetting } from '@openartifactsai/data-core';
+import { useSharedAccess } from '../data/shared-access.ts';
 import { joinSentences } from '../data/util.ts';
 import { useDocument } from '../state/document.ts';
 import { SETTING_NOT_SAVED_MESSAGE, getUpdatesChoices, updatesLabel } from './refresh.ts';
 import { writeSettingsRead } from './run-as-actions.ts';
 import {
   ABOUT_SOURCES_TITLE,
-  REFRESH_DATA_LABEL,
+  LOAD_NEW_DATA_LABEL,
   REFRESH_LOADS_NOW_MESSAGE,
   RESULTS_REUSED_MESSAGE,
   SAVED_DATA_LABEL,
   SAVED_FILES_MESSAGE,
   SOURCES_LOAD_FROM_MESSAGE,
-  WHEN_SOMEONE_OPENS_IT_LABEL,
-  refreshDataChoiceLabel,
+  loadNewDataChoiceLabel,
 } from './words.ts';
 
 /** Stores how long results are reused, settling once the document has it; a refused write says so. */
@@ -33,66 +34,82 @@ export interface RefreshDataMenuProps {
   disabled?: boolean;
 }
 
-/** Refresh data: a menu of how long the page reuses its sources' results before loading them again. */
+/** Load new data: a menu of how long the page reuses its sources' results before loading them again. */
 export function RefreshDataMenu({ value, onChange, disabled = false }: RefreshDataMenuProps): ReactElement {
   const stored = useDocument((state) => state.content.updates);
   const updates = value ?? stored;
   const label = updatesLabel(updates);
   const choose = onChange ?? ((next: DashboardUpdateSetting) => void saveRefreshSetting(next));
+  const choices = getUpdatesChoices(updates);
   return (
     <Menu
+      side="top"
       align="end"
       trigger={
-        <Button variant="ghost" size="sm" disabled={disabled} aria-label={refreshDataChoiceLabel(label)}>
+        <Button variant="ghost" size="sm" disabled={disabled} aria-label={loadNewDataChoiceLabel(label)}>
           {label}
           <ChevronDown className="size-3.5" aria-hidden />
         </Button>
       }
     >
-      <MenuLabel>{WHEN_SOMEONE_OPENS_IT_LABEL}</MenuLabel>
-      {getUpdatesChoices(updates).map((choice) => (
-        <MenuCheckboxItem
-          key={String(choice)}
-          checked={choice === updates}
-          closeOnClick
-          onCheckedChange={() => {
-            if (choice !== updates) choose(choice);
-          }}
-        >
-          {updatesLabel(choice)}
-        </MenuCheckboxItem>
-      ))}
+      <MenuRadioGroup
+        value={String(updates)}
+        onValueChange={(picked) => {
+          const choice = choices.find((candidate) => String(candidate) === picked);
+          if (choice !== undefined && choice !== updates) choose(choice);
+        }}
+      >
+        {choices.map((choice) => (
+          <MenuRadioItem key={String(choice)} value={String(choice)}>
+            {updatesLabel(choice)}
+          </MenuRadioItem>
+        ))}
+      </MenuRadioGroup>
     </Menu>
   );
 }
 
-/** What sources are and how their results are kept. */
-export function AboutSourcesDialog({ open, onOpenChange, editor }: { open: boolean; onOpenChange: (open: boolean) => void; editor: boolean }): ReactElement {
+export interface AboutSourcesDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  /** Some source is a query: its results are reused, and the refresh button loads new ones. */
+  queries: boolean;
+}
+
+/** What sources are and how their results are kept; its section starts closed. */
+export function AboutSourcesDialog({ open, onOpenChange, queries }: AboutSourcesDialogProps): ReactElement {
+  const sharing = useSharedAccess((state) => state.supported);
+  const saved = [SAVED_FILES_MESSAGE, ...(queries ? [RESULTS_REUSED_MESSAGE, REFRESH_LOADS_NOW_MESSAGE] : [])];
   return (
     <Dialog open={open} onOpenChange={onOpenChange} title={ABOUT_SOURCES_TITLE} description={SOURCES_LOAD_FROM_MESSAGE}>
-      <section className="flex flex-col gap-1.5 text-[13px] text-fg">
-        <h3 className="m-0 text-[13px] font-medium">{SAVED_DATA_LABEL}</h3>
-        <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-fg-muted">
-          <li>{SAVED_FILES_MESSAGE}</li>
-          <li>{RESULTS_REUSED_MESSAGE}</li>
-          {editor ? <li>{REFRESH_LOADS_NOW_MESSAGE}</li> : null}
+      <Section title={SAVED_DATA_LABEL} defaultOpen={false}>
+        <ul className="m-0 flex list-disc flex-col gap-1 pl-4 text-[13px] text-fg-muted">
+          {saved.map((line) => (
+            <li key={line}>{line}</li>
+          ))}
         </ul>
-      </section>
+      </Section>
+      {queries && sharing ? (
+        <Section title={uiText('Live sharing')} defaultOpen={false}>
+          <ul className="m-0 flex list-disc flex-col gap-1 ps-4 text-[13px] text-fg-muted">
+            <li>{uiText('By default only the owner can run queries on this computer.')}</li>
+            <li>{uiText('Viewers can see everything a shared query returns, even if it\u2019s not on the page.')}</li>
+            <li>{uiText('Viewers can change filter values within the query\u2019s rules. The owner\u2019s connection runs the query.')}</li>
+            <li>{uiText('The owner can stop sharing at any time by choosing Their access in Sources.')}</li>
+          </ul>
+        </Section>
+      ) : null}
     </Dialog>
   );
 }
 
-/** The Sources panel's footer row: Refresh data, its setting (a menu for editors), and About sources. */
+/** The Sources panel's footer row: Load new data and its setting (a menu for editors). */
 export function RefreshDataRow({ canChange }: { canChange: boolean }): ReactElement {
   const updates = useDocument((state) => state.content.updates);
-  const [about, setAbout] = useState(false);
   return (
     <div className="flex min-h-9 items-center gap-1 border-t border-line px-3 py-1 text-[13px] text-fg">
-      <span>{REFRESH_DATA_LABEL}</span>
-      <IconButton size="sm" label={SAVED_DATA_LABEL} icon={<Info className="size-3.5" />} onClick={() => setAbout(true)} />
-      <span className="flex-1" />
+      <span className="flex-1">{LOAD_NEW_DATA_LABEL}</span>
       {canChange ? <RefreshDataMenu value={updates} /> : <span className="text-fg-muted">{updatesLabel(updates)}</span>}
-      <AboutSourcesDialog open={about} onOpenChange={setAbout} editor={canChange} />
     </div>
   );
 }

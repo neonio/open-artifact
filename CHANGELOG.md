@@ -8,6 +8,141 @@ the entries before 0.23.0 keep those names. Since 0.9.0 they all share one versi
 Each entry is written from the commits since the previous tag (`node scripts/changelog.mjs` lists them); see
 [Releasing](README.md#releasing).
 
+## [0.28.5] - 2026-12-15
+
+Hermes gateway profiles now keep their Open Artifacts sessions and publishing accounts separate.
+
+### Fixed
+
+- Hermes uses each profile’s own CLI, session map and site credentials even when profiles share a plugin folder. Profiles without a configured Open Artifacts home get a separate runtime directory ([#163](https://github.com/openartifactsai/open-artifacts/issues/163)).
+- Corrected Brazilian Portuguese labels and messages in Slides, including the table, crop and canvas commands ([#162](https://github.com/openartifactsai/open-artifacts/issues/162)).
+
+## [0.28.4] - 2026-12-15
+
+You can resize the Ask pane and send images alongside your message from the local Shell.
+
+### Added
+
+- Drag the Ask pane's edge or use the arrow keys to resize it. The Shell remembers the width across artifacts. [#160](https://github.com/openartifactsai/open-artifacts/issues/160)
+- Paste, drop or choose up to four PNG, JPEG, GIF or WebP images per message, up to 20 MB each.
+- The Shell, library and settings now support Brazilian Portuguese. Thanks to @gustavo-sacchi for [#161](https://github.com/openartifactsai/open-artifacts/pull/161).
+
+### Changed
+
+- Large pages in Design respond faster.
+
+### Fixed
+
+- The Ask pane now finds the owning session even when the artifact finishes loading after the Shell starts.
+- This release includes the Windows Codex hook launcher fix from the npm-only 0.28.3 release.
+
+### Integrators
+
+- With `wake.request.attachments`, each entry in `source.requests[]` can carry an `attachments` list with image names, types and local paths. The agent also receives the paths in the message text.
+
+## [0.28.3] - 2026-12-15
+
+Codex hooks on Windows can now find their launcher from any working directory.
+
+### Fixed
+
+- The three Codex hooks resolve the launcher from the plugin directory in PowerShell and cmd.exe. [#159](https://github.com/openartifactsai/open-artifacts/issues/159)
+- Chrome relaunch tests retry temporary profile removal when a late file write leaves the directory nonempty.
+
+## [0.28.2] - 2026-12-14
+
+Large Design canvases stay responsive while loading, and trackpad pinches keep zooming the active view.
+
+### Changed
+
+- **Design** loads visible and selected artboards first and shows previews of the others. Click an artboard to move it to the front of the loading queue.
+
+### Fixed
+
+- **Design, Whiteboard, Slides, Sheets, Docs and Motion** now handle trackpad pinches over floating controls and comment marks. The title bar stays fixed, and pinching over film annotations in Motion leaves the timeline zoom unchanged.
+
+## [0.28.1] - 2026-12-14
+
+Recover unsaved Docs text and keep comment marks where they were drawn.
+
+### Changed
+
+- **Motion** opens comment mode from the **Comments** button or the `C` shortcut.
+
+### Fixed
+
+- If a collaborator deletes a passage while you're typing in it, **Docs** keeps any unsaved text at the top of the page. Use **Copy** to recover it (#158).
+- New comment marks stay where they were drawn when you drag the pin. In **Motion**, a comment pinned to a moment closes when the playhead leaves it.
+
+### Integrators
+
+- A marked comment's wake payload can include `annotation.anchor`, the original spot where the marks were drawn. See [Comment numbers and marks](docs/integrating/wake.md#comment-numbers-and-marks-n-annotation-and-picture).
+
+## [0.28.0] - 2026-12-14
+
+Draw marks on comments, file artifacts with your agent, and build multi-screen prototypes with shared state.
+
+### Added
+
+- **Comments** can carry marks in all eight editors: draw with a pen, shapes, arrows, numbered steps or text, then post with or without words. Threads have numbers; a marked comment shows a picture of the view and redraws its marks when opened. Its thumbnail draws thin strokes wider so they stay visible. Your agent receives the location, marks and available picture along with the comment.
+- Agents can list library folders, create artifacts in them and move existing artifacts on this computer or on a site. A conditional move checks where the artifact is before filing it. On a site, moves or creates that change access through a shared folder are left to the owner. On this computer, artifacts an agent files in a shared folder wait there without being sent to the site (#155).
+- **Design** supports multi-screen prototypes with shared state in Main and separately editable screens. Component imports can receive grouped props and child content. See [Multi-screen prototypes](docs/types/design.md#multi-screen-prototypes).
+
+### Changed
+
+- **Motion** shows a still, time and scene or chapter when hovering over the scene strip or scrub track.
+- Slides, Docs, Whiteboard and Design System defer loading distant pictures, and slide thumbnails reuse decoded pictures. Media playback streams the requested bytes instead of loading the whole upload for each range request (#156).
+
+### Fixed
+
+- The daemon's home pages and Shell pages share an event stream. Pages on a plain HTTP LAN site share one too when SharedWorker can run and connect, so open pages do not exhaust the browser's connections to the host (#157).
+- Desktop keeps **Re-detect** disabled while plugin scans are queued and recovers when the CLI fails to start.
+
+### Integrators
+
+- A daemon advertising `wake.comment.marks` can include a comment's number, target, coordinate space, marks and picture in wake messages; `ArtifactComments` accepts a thread number such as `#12`. See [Comment numbers and marks](docs/integrating/wake.md#comment-numbers-and-marks-n-annotation-and-picture).
+- The `Artifact` tool lists folders with `list {scope: "folders"}`, files artifacts with `move`, and accepts `library_folder` when creating an artifact. List results include the artifact's folder. See the [agent guide](docs/agent-guide.md).
+
+## [0.27.0] - 2026-12-12
+
+Edit diagrams in slides and docs, draw on individual whiteboard layers, trace spreadsheet formulas, and work with Open Artifacts in OpenCode 2.
+
+### Added
+
+- [OpenCode 2](plugins/opencode/README.md) gets native artifact tools, `/open-artifacts` and comments that wake the session. Pages can ask OpenCode's model for text and open in OpenCode Desktop's side browser. Install `opencode-open-artifacts` from **Agent plugins** in Open Artifacts Desktop or with `open-artifacts agents install opencode`.
+- **Slides** lets you label shapes, attach connectors that follow them and paste spreadsheet cells into tables. Find and replace across the deck, including speaker notes, and use **Check layout** to spot overlaps, low contrast and text off the slide. PowerPoint exports keep shape labels editable and can embed eligible fonts.
+- **Docs** adds charts you can trace back to their rows, diagrams with editable labels, footnotes, toggle lists, videos and plain text export. Suggest formatting, paragraph breaks and table edits, review proposed drawings before they render, and undo an acceptance or rejection. With your permission, a model can review selected text.
+- **Whiteboard** adds pages with their own views, links to pages and groups, and find and replace across the board. Draw, recolor or erase on one layer. Crayon, marker and watercolor strokes respond to pen pressure and tilt. Paste formatted tables or FigJam notes and vote on table cells.
+- **Design** groups artboards into sections, finds and replaces text across pages and lets you preview **Tweaks** on one element. Add tables, remove picture backgrounds and zoom or pan while a prototype runs (#148).
+- **Design System** searches passages in the brand book. Edit rich text and links, change tokens across themes, organize assets in groups and recover drafts after a file changes.
+- **Sheets** agents can build pivot tables, trace a cell's inputs and dependents, copy cells with their formatting and create dropdowns that accept several choices. Save filter views from the filter bar and follow a walkthrough to the cells it describes.
+- **Data** lets you link to a chart, follow a collaborator across tabs and ask about a point or a range of cells. With **Your access**, the owner's computer runs approved connector queries for viewers within the filter rules. Review who can see the results before sharing.
+- **Motion** adds Watch mode, links to moments and playback speed controls. On hosts with version history, preview an earlier save and restore a film or one file while keeping the current cut in history (#152).
+- **Pages** can keep state across live edits with `openArtifacts.hot`, link to a view by `#name`, supply light and dark thumbnails and appear in library searches by description.
+
+### Changed
+
+- The library returns you to the folder you opened. Move or trash an artifact from its title menu. Link imports and ZIP uploads remember the folder where you started (#150).
+- **Share** separates addresses from invitations, shows access inherited from folders and asks you to choose comment or edit access explicitly. Copying an address no longer starts LAN sharing (#151).
+- **Ask** keeps your draft and choice of session and model when you hide the pane. On the owner's computer, the page can show the active Antigravity, Codex or Claude Code session's title, model and reasoning effort.
+- Motion puts playback above the picture and scene names below it on wide screens. In Open Artifacts Desktop, `⌘\` hides the sidebar along with Motion's side panel. Storyboard view, recording, keyframes, layer editing, alternate cuts and single-scene exports are [off by default](docs/types/motion.md#default-player). Saved edits still play. MOV export uses disk space for frames when available.
+- [One forwarded port](docs/settings.md#from-another-computer-through-one-port) now reaches the local library, all built-in editors and Pages. The new editor addresses reset browser preferences once. Artifact files stay in place. Set `OPEN_ARTIFACTS_EDITOR_ADDRESSES=ports` to keep the old addresses (#146).
+
+### Fixed
+
+- Artifact names survive reopening, editing and syncing (#149). Pages reload after edits in Safari (#146), and HTML imports from claude.ai pass checksum verification after the injected runtime is removed.
+- Open editors pick up changed permissions, including restrictions on built-in printing and exports. Page guests can look up only the owner and themselves. A failed send keeps the Page comment available to retry (#151, #152).
+- Sheets serializes writes to the edit log and restores cells when undoing a restore that removed a sheet.
+- DeepSeek Harness can update the plugin on Windows and pauses live artifact streams during desktop updates (#145, #154). **Upgrading from 0.26.3 or earlier on Windows?** Turn off `autoStart`, stop the old daemon and its type servers, update the plugin, then turn `autoStart` back on. See the [one-time upgrade steps](plugins/dsh/README.md#how-it-starts-the-daemon).
+- The npm build can generate TypeScript declarations for the drawing and lighting APIs in `@openartifactsai/motion-stage`.
+
+### Integrators
+
+- The new `opencode` profile uses the Harness API with live and inbox feedback. Only [profiles on disk](docs/spec/profile.md) may set `sessionInfo`. The owner's local view can receive `sessionTitle`, `model` and `effort` in `ArtifactView.owner`.
+- In `harness-kit`, [`embedArtifact`](docs/integrating/embedding.md) adds `home`, `onOpenBrowser`, `sidebar`, `onSidebar` and `setSidebar`. Preserve the full `onPlace` fragment for `goto(hash)` and clear it on an empty hash. Opening an outer iframe at a dashboard card requests a read-only view. For editing, load the base URL first and then call `goto`.
+- The kit runs a [bundled runtime](docs/integrating/runtime.md) from a versioned copy so the package manager can replace the plugin while the daemon runs.
+- [Sheets agent calls](artifact-types/sheets/reference/core.md) now use `setNamedRange` and `deleteNamedRange` for names, `setProtection` for protection, and `saveAsDefaults`, `removeDefaults`, `resetToDefaults` and `setLimits` for model inputs.
+
 ## [0.26.3] - 2026-12-09
 
 Export Motion films faster, see where whiteboard exports are saved, and edit or delete comments from their menus.
@@ -1236,6 +1371,13 @@ One version for every package, with Docs and Sheets in every plugin.
 - Plugins for Claude Code, Codex, Cursor, Copilot, ChatGPT and DeepSeek Harness.
 - English and Chinese READMEs, under Apache-2.0.
 
+[0.28.5]: https://github.com/openartifactsai/open-artifacts/compare/v0.28.4...v0.28.5
+[0.28.4]: https://github.com/openartifactsai/open-artifacts/compare/v0.28.2...v0.28.4
+[0.28.3]: https://github.com/openartifactsai/open-artifacts/compare/v0.28.2...1b5e3916
+[0.28.2]: https://github.com/openartifactsai/open-artifacts/compare/v0.28.1...v0.28.2
+[0.28.1]: https://github.com/openartifactsai/open-artifacts/compare/v0.28.0...v0.28.1
+[0.28.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.27.0...v0.28.0
+[0.27.0]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.3...v0.27.0
 [0.26.3]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.2...v0.26.3
 [0.26.2]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.1...v0.26.2
 [0.26.1]: https://github.com/openartifactsai/open-artifacts/compare/v0.26.0...v0.26.1

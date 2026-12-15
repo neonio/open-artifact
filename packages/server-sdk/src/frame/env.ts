@@ -10,7 +10,7 @@
  * and core.ts, never local.ts.
  */
 
-import type { SampleLimits, TypeApiSampleLimitsQuery, TypeApiSampleRequest, TypeApiSampleToolRequest } from '@openartifactsai/protocol';
+import type { RequestState, SampleLimits, TypeApiSampleLimitsQuery, TypeApiSampleRequest, TypeApiSampleToolRequest } from '@openartifactsai/protocol';
 import type { FrameMcpService } from './mcp-relay.ts';
 import type { AgentHook } from '../serve.ts';
 import type { TypeApi } from '../daemon.ts';
@@ -38,6 +38,9 @@ export interface FrameViewer {
   guest: boolean;
   /** Whether this viewer may comment: its own input, not derived from {@link level}. */
   canComment: boolean;
+  /** Current sharing decisions for this person on a site. A non-owner needs an explicit grant. */
+  canAskAgent?: boolean;
+  canExport?: boolean;
   /**
    * A request that came with the page's read-only token (see {@link FrameEnv.reader}): it may GET this artifact's
    * files and the type's, nothing else. The core refuses it on every route of the inner shell's origin.
@@ -205,10 +208,17 @@ export interface FrameEnv {
    */
   pageOrigin(viewer: FrameViewer): string;
   /**
-   * The people who can reach this artifact (its owner, collaborators, …): all that `user.profiles` and `user.search`
-   * answer about. Local: the owner alone.
+   * The origins of a request that came by another name than {@link origins}' (local: through the daemon's port,
+   * `<label>.type.localhost:<port>` and `<id>.frame.localhost:<port>`), or `null` for the fixed ones. Such a request
+   * is answered with this pair alone: its inner shell is the only shell the page trusts, its page origin the one
+   * framed, and the CSP and the page's preamble name them. Absent: every request has the fixed origins.
    */
-  people(): readonly FramePerson[] | Promise<readonly FramePerson[]>;
+  originsFor?(req: FrameRequest): FrameOrigins | null;
+  /**
+   * People on this artifact whom the viewer may see in `user.profiles`, `user.search` and `user.access`.
+   * The core includes the viewer separately. Local: the owner alone.
+   */
+  people(viewer: FrameViewer): readonly FramePerson[] | Promise<readonly FramePerson[]>;
   /**
    * Whether the declaration's `user` scopes withhold identity from the page (a site: true, as the contract says): a
    * name and avatar only under `profile`, an email only under `email`, a room sender's id only when `user` is
@@ -273,6 +283,8 @@ export interface FrameEnv {
   mcp?: FrameMcpService | undefined;
   /** Wakes the owner's session. */
   agentHook: AgentHook;
+  /** A site's record of the last wake of each of these comment threads. */
+  threadReceipts?(ids: string[]): Promise<Map<string, { operation: string | null; state: RequestState; at: string }>>;
   agentName?: string;
   agentWakesIdle?: boolean;
 }

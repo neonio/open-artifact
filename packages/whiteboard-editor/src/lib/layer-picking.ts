@@ -5,6 +5,7 @@
  * said and shown.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { DRAWING_STYLES, drawingPlacement, type ImageCrop, type LayerBox } from '@openartifactsai/whiteboard-core';
 import type { SyncStatus } from '../state/board.ts';
 
@@ -96,50 +97,60 @@ function spokenName(name: string): string {
 
 /** What is said and shown about layers. */
 export const LAYER_MESSAGES = {
-  layers: 'Layers',
-  menu: 'Layer actions',
-  list: 'Layers of this drawing',
-  select: 'Select layer',
-  all: 'All layers',
-  forward: 'Bring forward',
-  backward: 'Send backward',
-  hide: 'Hide',
-  show: 'Show',
-  whole: 'This works on the whole drawing, not on one layer.',
-  held: 'That works on the whole drawing, so nothing was done. Press Esc first.',
-  ended: 'Whole drawing selected',
-  atFront: 'This layer is already at the front.',
-  atBack: 'This layer is already at the back.',
-  nothingOver: 'Nothing lies over this layer.',
-  nothingUnder: 'Nothing lies under this layer.',
+  layers: uiText('Layers'),
+  menu: uiText('Layer actions'),
+  list: uiText('Layers of this drawing'),
+  select: uiText('Select layer'),
+  all: uiText('All layers'),
+  forward: uiText('Bring forward'),
+  backward: uiText('Send backward'),
+  hide: uiText('Hide'),
+  show: uiText('Show'),
+  whole: uiText('This works on the whole drawing, not on one layer.'),
+  held: uiText('That works on the whole drawing, so nothing was done. Press Esc first.'),
+  ended: uiText('Whole drawing selected'),
+  atFront: uiText('This layer is already at the front.'),
+  atBack: uiText('This layer is already at the back.'),
+  nothingOver: uiText('Nothing lies over this layer.'),
+  nothingUnder: uiText('Nothing lies under this layer.'),
   refused: {
-    gone: 'This layer has been changed or removed, so nothing was done.',
-    last: 'This is the only layer that shows.',
-    long: 'This drawing has no room for that change.',
-    unread: 'This layer can’t be changed.',
-    offline: 'Layers can’t be changed while you’re offline.',
-    unsaved: 'Your last change isn’t saved yet. Try again in a moment.',
+    gone: uiText('This layer has been changed or removed, so nothing was done.'),
+    last: uiText('This is the only layer that shows.'),
+    long: uiText('This drawing has no room for that change.'),
+    unread: uiText('This layer can\u2019t be changed.'),
+    offline: uiText('Layers can\u2019t be changed while you\u2019re offline.'),
+    unsaved: uiText('Your last change isn\u2019t saved yet. Try again in a moment.'),
   } satisfies Record<LayerRefusal, string>,
 } as const;
 
 /** Said when a layer is picked: "{name}, layer {n} of {of}, selected". */
 export function layerSelectedMessage(name: string, n: number, of: number): string {
-  return `${spokenName(name)}, layer ${String(n)} of ${String(of)}, selected`;
+  return uiFormat`${spokenName(name)}, layer ${String(n)} of ${String(of)}, selected`;
 }
 
 /** The picked layer's name on its button. */
 export function layerNameLabel(name: string): string {
-  return `Layer: ${spokenName(name)}`;
+  return uiFormat`Layer: ${spokenName(name)}`;
+}
+
+/** Said when a layer was resized by hand. */
+export function layerResizedMessage(name: string): string {
+  return uiFormat`${spokenName(name)} resized`;
 }
 
 /** Said when a layer is hidden. */
 export function layerHiddenMessage(name: string): string {
-  return `${spokenName(name)} hidden`;
+  return uiFormat`${spokenName(name)} hidden`;
+}
+
+/** Said as hiding a picked layer ends picking: what went, and that the whole (`ended`) is selected again. */
+export function layerHiddenEndedMessage(name: string, ended: string): string {
+  return `${layerHiddenMessage(name)}. ${ended}`;
 }
 
 /** Said when a hidden layer is shown and picked. */
 export function layerShownMessage(name: string, n: number, of: number): string {
-  return `${spokenName(name)} shown, layer ${String(n)} of ${String(of)}, selected`;
+  return uiFormat`${spokenName(name)} shown, layer ${String(n)} of ${String(of)}, selected`;
 }
 
 /** How a layer moved. */
@@ -147,16 +158,18 @@ export type LayerStep = 'front' | 'back' | 'forward' | 'backward';
 
 /** Said when a layer moved. */
 export function layerMovedMessage(name: string, step: LayerStep): string {
-  const how = { front: 'brought to front', back: 'sent to back', forward: 'brought forward', backward: 'sent backward' }[step];
+  const how = { front: uiText('brought to front'), back: uiText('sent to back'), forward: uiText('brought forward'), backward: uiText('sent backward') }[step];
   return `${spokenName(name)} ${how}`;
 }
 
 /** Undo labels of layer edits. */
-export const LAYER_EDIT_LABELS: Readonly<Record<LayerStep | 'hide' | 'show', string>> = {
-  front: 'Bring layer to front',
-  back: 'Send layer to back',
-  forward: 'Bring layer forward',
-  backward: 'Send layer backward',
-  hide: 'Hide layer',
-  show: 'Show layer',
+export const LAYER_EDIT_LABELS: Readonly<Record<LayerStep | 'hide' | 'show' | 'move' | 'resize', string>> = {
+  front: uiText('Bring layer to front'),
+  back: uiText('Send layer to back'),
+  forward: uiText('Bring layer forward'),
+  backward: uiText('Send layer backward'),
+  hide: uiText('Hide layer'),
+  show: uiText('Show layer'),
+  move: uiText('Move layer'),
+  resize: uiText('Resize layer'),
 };

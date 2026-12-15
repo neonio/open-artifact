@@ -8,6 +8,7 @@
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync, type Dirent } from 'node:fs';
 import { lstat, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
+import { dashboardCheckSummary, type DashboardCheckSummary } from '@openartifactsai/data-core';
 import { connectorsFile, parseConnectors } from './connectors.ts';
 import { readDbFiles } from './db-host.ts';
 import { staleCopyFindings } from './ds-sync.ts';
@@ -141,16 +142,18 @@ function readSheetFiles(root: string): Map<string, string> {
  * stale-copy notes, which read the source folder an installed design system records (a hosted server reads no
  * folder outside the artifact).
  */
-export async function runCheck(root: string, type: TypeName, { staleCopies = true }: { staleCopies?: boolean } = {}): Promise<{ files: Map<string, string>; findings: CheckFinding[] }> {
+export async function runCheck(root: string, type: TypeName, { staleCopies = true }: { staleCopies?: boolean } = {}): Promise<{ files: Map<string, string>; findings: CheckFinding[]; pageCheck?: DashboardCheckSummary }> {
   // A db-backed type is checked from its documents (paths already start with `db/` in findings).
   const store = TYPES[type].store;
   const files =
     store === 'db' ? readDbFiles(root) : store === 'workbook' ? readSheetFiles(root) : store === 'doc' ? readDocFiles(root) : await new ArtifactStore(root).readProject();
-  const findings = TYPES[type].check(files, await checkContextOf(root, type));
+  const context = await checkContextOf(root, type);
+  const findings = TYPES[type].check(files, context);
+  const pageCheck = type === 'data' ? dashboardCheckSummary(files, context) : undefined;
   if (staleCopies) try {
     findings.push(...staleCopyFindings(root, type));
   } catch {
     // An index that cannot be read is reported by the type's own check.
   }
-  return { files, findings };
+  return { files, findings, ...(pageCheck && { pageCheck }) };
 }

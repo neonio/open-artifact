@@ -9,20 +9,23 @@
  * The keys this page publishes (and so reads from peers) are:
  * - `user`: the person's id, so one person keeps one color across tabs;
  * - `camera` `{x, y, zoom}`, `viewport` `{w, h}` and `view` (the board area
- *   in sight, clear of chrome, for followers);
+ *   in sight, clear of chrome, for followers), and `page`: the page it is
+ *   on, left out for the first;
  * - `pointer` `{x, y}` in board units, or `null` off the board;
  * - `selection`: selected element ids;
  * - `chat` (cursor chat text) and `chatAsk` (the text is a request to the agent);
  * - `leading`: a serial while the peer asks everyone to follow it;
+ * - `follows`: the peer id of the page it follows, while it follows one;
  * - `asks`: requests to the agent the peer is waiting on;
  * - `color` `{c, t}`: the color the page wears and when it settled on it
  *   (`t` is `null` while it has not; see `peer-colors.ts` in `@openartifactsai/editor-kit`);
  * - `viewContext`: what the agent reads (see `view-context.ts`).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import type { Peer } from '@openartifactsai/runtime';
-import { CLAIM_KEY_PATTERN, readFollowArea, type Box } from '@openartifactsai/whiteboard-core';
+import { CLAIM_KEY_PATTERN, FIRST_PAGE_ID, isPageId, readFollowArea, type Box, type PageId } from '@openartifactsai/whiteboard-core';
 import { normalizePeerColor, peerColorFor, type PeerColorClaim } from '@openartifactsai/editor-kit';
 import type { Camera, Point } from '../lib/camera.ts';
 import type { BoardPeer } from '../state/presence.ts';
@@ -86,6 +89,8 @@ export interface CollabPeer {
   viewport?: { w: number; h: number };
   /** The board area in sight, clear of chrome. */
   view?: Box;
+  /** The page it is on (left out: the first). */
+  page?: PageId;
   /** Pointer in board units. */
   pointer?: Point;
   /** When this page saw the pointer move (epoch ms). */
@@ -94,6 +99,8 @@ export interface CollabPeer {
   chat?: PeerChat;
   /** Serial of the peer's current "follow me", while it asks. */
   leading?: number;
+  /** The page it follows (a peer id), while it follows one. */
+  follows?: string;
   asks: SharedAsk[];
 }
 
@@ -193,15 +200,17 @@ function samePoint(a: Point | undefined, b: Point | undefined): boolean {
 export function parsePeer(peer: Peer, now: number, previous?: CollabPeer): CollabPeer {
   const state = isRecord(peer.state) ? peer.state : {};
   const user = typeof state.user === 'string' && state.user.length > 0 && state.user.length <= 128 ? state.user : peer.id;
-  const name = cleanPeerText(peer.name, MAX_PEER_NAME) ?? (peer.kind === 'agent' ? 'Agent' : 'Someone');
+  const name = cleanPeerText(peer.name, MAX_PEER_NAME) ?? (peer.kind === 'agent' ? 'Agent' : uiText('Someone'));
   const camera = parseCamera(state.camera);
   const viewportBox = isRecord(state.viewport) ? { x: 0, y: 0, w: state.viewport.w, h: state.viewport.h } : undefined;
   const viewport = parseBox(viewportBox);
   const view = readFollowArea(state.view);
+  const page = isPageId(state.page) ? state.page : FIRST_PAGE_ID;
   const pointer = parsePoint(state.pointer);
   const chatText = cleanPeerText(state.chat, MAX_PEER_CHAT);
   const asking = state.chatAsk === true;
   const leading = finite(state.leading, Number.MAX_SAFE_INTEGER);
+  const follows = typeof state.follows === 'string' && state.follows.length > 0 && state.follows.length <= 128 ? state.follows : undefined;
   const color = parsePeerColor(state.color);
   const asks = (Array.isArray(state.asks) ? state.asks : []).slice(0, MAX_PEER_ASKS).flatMap((item: unknown) => parseSharedAsk(item) ?? []);
   const chat: PeerChat | undefined =
@@ -220,13 +229,20 @@ export function parsePeer(peer: Peer, now: number, previous?: CollabPeer): Colla
     ...(camera !== undefined ? { camera } : {}),
     ...(viewport !== undefined ? { viewport: { w: viewport.w, h: viewport.h } } : {}),
     ...(view !== undefined ? { view } : {}),
+    ...(page !== FIRST_PAGE_ID ? { page } : {}),
     ...(pointer !== undefined ? { pointer } : {}),
     movedAt: previous !== undefined && samePoint(previous.pointer, pointer) ? previous.movedAt : now,
     selection: parseIds(state.selection, MAX_PEER_SELECTION),
     ...(chat !== undefined ? { chat } : {}),
     ...(leading !== undefined && leading > 0 ? { leading } : {}),
+    ...(follows !== undefined ? { follows } : {}),
     asks,
   };
+}
+
+/** The peers on `page`: only their cursors, selections and strokes are drawn there. */
+export function peersOnPage(peers: ReadonlyMap<string, CollabPeer>, page: PageId): CollabPeer[] {
+  return [...peers.values()].filter((peer) => (peer.page ?? FIRST_PAGE_ID) === page);
 }
 
 /**

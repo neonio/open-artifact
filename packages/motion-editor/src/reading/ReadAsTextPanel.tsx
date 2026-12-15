@@ -1,9 +1,9 @@
-import { useState, type ReactElement } from 'react';
+import { useRef, useState, type ReactElement } from 'react';
 import { Download } from 'lucide-react';
-import { saveFile } from '@openartifactsai/editor-kit';
+import { assertMayExport, saveFile } from '@openartifactsai/editor-kit';
 import { subripText } from '@openartifactsai/motion-core';
 import { captionsFile } from '@openartifactsai/motion-export';
-import { ChromeButton } from '@openartifactsai/editor-kit/react';
+import { ChromeButton, useExportAllowed } from '@openartifactsai/editor-kit/react';
 import { toast } from '@openartifactsai/ui';
 import { pause, seekTo } from '../engine/actions.ts';
 import { maybeSession } from '../host/session.ts';
@@ -13,6 +13,9 @@ import { useWorking } from '../stores/working.ts';
 import { filmTextFile, linesByLanguage, textFileName, type SceneText } from './film-text.ts';
 import { useSceneTexts, useSpokenLines } from './use-scene-texts.ts';
 import * as words from './words.ts';
+import { useWhenReady } from '../edit-tools/when-ready.ts';
+import * as toolWords from '../edit-tools/words.ts';
+import { focusBackAfter } from '../app/focus-return.ts';
 
 function Lines({ head, lines, langs }: { head: string; lines: readonly string[]; langs?: readonly (string | undefined)[] }): ReactElement | null {
   if (lines.length === 0) return null;
@@ -56,9 +59,16 @@ function Scene({ scene, index }: { scene: SceneText; index: number }): ReactElem
           {scene.note}
         </p>
       ) : null}
+      {scene.trimmed === true ? <p className="text-[11px] text-chrome-muted">{words.TRIMMED_NOTE}</p> : null}
+      {(scene.also ?? []).map((also, at) => (
+        <p key={`also${at}`} dir="auto" data-read-also="" className="break-words text-[12px] text-chrome-muted">
+          {also}
+        </p>
+      ))}
       {scene.shown === null ? <p className="text-[12px] text-chrome-muted">{words.WORDS_UNREAD}</p> : null}
       <Lines head={words.ON_SCREEN} lines={scene.shown ?? []} />
       <Lines head={words.SPOKEN} lines={scene.spoken} langs={scene.spokenLang} />
+      <Lines head={words.SOUND} lines={scene.sounds ?? []} />
     </li>
   );
 }
@@ -72,36 +82,57 @@ export function ReadAsTextPanel(): ReactElement {
   const ready = useFilm((s) => s.stage === 'ready');
   const playing = usePlayback((s) => s.playing);
   const agent = useWorking((s) => s.name);
-  const [saving, setSaving] = useState(false);
+  const [savingText, setSavingText] = useState(false);
+  const [savingSubtitles, setSavingSubtitles] = useState(false);
+  // One download at a time: a second waits for the first; the control pressed keeps the focus.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const oneAtATime = (busy: (on: boolean) => void, work: () => Promise<void>): void => {
+    busy(true);
+    const focused = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null;
+    const refocus = focused === null ? null : focusBackAfter(() => (focused.isConnected ? focused : null), focused.matches(':focus-visible'));
+    queue.current = queue.current
+      .catch(() => undefined)
+      .then(work)
+      .finally(() => {
+        busy(false);
+        refocus?.();
+      });
+  };
+  // Saving waits while the film is loading again, then saves what it shows.
+  const canExport = useExportAllowed(maybeSession()?.downloads);
+  const saveWait = useWhenReady(() => useFilm.getState().stage === 'ready');
   if (!ready) return <p className="px-4 py-3 text-[12px] text-chrome-muted">{words.NOTHING_TO_READ}</p>;
   const reading = scenes.some((scene) => scene.shown === undefined);
   const save = async (): Promise<void> => {
+    if (useFilm.getState().stage !== 'ready') return void toast.add({ title: words.TEXT_NOT_SAVED_BUSY });
     const name = textFileName(title);
-    const text = filmTextFile(title, scenes, { scene: words.sceneName, startsAt: words.startsAt, onScreen: words.ON_SCREEN, spoken: words.SPOKEN, unread: words.WORDS_UNREAD });
-    setSaving(true);
-    try {
-      await saveFile(maybeSession()?.downloads ?? null, name, new Blob([text], { type: 'text/plain;charset=utf-8' }));
-      toast.add({ title: words.savedFile(name) });
-    } catch {
-      toast.add({ title: words.SAVE_FAILED });
-    } finally {
-      setSaving(false);
-    }
+    oneAtATime(setSavingText, async () => {
+      try {
+        const downloads = maybeSession()?.downloads ?? null;
+        await assertMayExport(downloads);
+        const text = filmTextFile(title, duration, scenes, words.TEXT_FILE_WORDS);
+        await saveFile(downloads, name, new Blob([text], { type: 'text/plain;charset=utf-8' }));
+        toast.add({ title: words.savedFile(name) });
+      } catch (error) {
+        toast.add({ title: words.SAVE_FAILED, description: error instanceof Error ? error.message : undefined });
+      }
+    });
   };
   const tracks = linesByLanguage(spoken)
     .map((group) => ({ ...(group.lang === undefined ? {} : { lang: group.lang }), subrip: subripText(group.lines, duration) }))
     .filter((track) => track.subrip !== '');
   const saveSubtitles = async (): Promise<void> => {
-    setSaving(true);
-    try {
-      const file = await captionsFile(title.trim() === '' ? words.UNTITLED : title, tracks);
-      await saveFile(maybeSession()?.downloads ?? null, file.filename, file.blob);
-      toast.add({ title: words.savedFile(file.filename) });
-    } catch {
-      toast.add({ title: words.SAVE_FAILED });
-    } finally {
-      setSaving(false);
-    }
+    oneAtATime(setSavingSubtitles, async () => {
+      try {
+        const downloads = maybeSession()?.downloads ?? null;
+        await assertMayExport(downloads);
+        const file = await captionsFile(title.trim() === '' ? words.UNTITLED : title, tracks);
+        await saveFile(downloads, file.filename, file.blob);
+        toast.add({ title: words.savedFile(file.filename) });
+      } catch (error) {
+        toast.add({ title: words.SAVE_FAILED, description: error instanceof Error ? error.message : undefined });
+      }
+    });
   };
   return (
     <div className="flex min-h-full flex-col" data-video-read="">
@@ -114,18 +145,25 @@ export function ReadAsTextPanel(): ReactElement {
         {scenes.some((scene) => scene.note !== '') ? <p>{words.notesBy(agent)}</p> : null}
         <p>{words.PICTURE_WORDS}</p>
         {reading ? <p role="status">{playing ? words.PAUSE_TO_READ : words.WORDS_READING}</p> : null}
-        <div className="flex flex-wrap gap-2">
-          <ChromeButton disabled={reading || saving} title={reading ? words.SAVE_WHEN_DONE : undefined} onClick={() => void save()}>
-            <Download className="size-4" />
-            {words.SAVE_TEXT}
-          </ChromeButton>
-          {tracks.length === 0 ? null : (
-            <ChromeButton disabled={saving} data-save-subtitles="" onClick={() => void saveSubtitles()}>
+        {canExport ? (
+          <div className="flex flex-wrap gap-2">
+            <ChromeButton
+              disabled={reading || savingText}
+              aria-busy={saveWait.waiting || undefined}
+              title={reading ? words.SAVE_WHEN_DONE : undefined}
+              onClick={() => saveWait.press(() => void save())}
+            >
               <Download className="size-4" />
-              {words.SAVE_SUBTITLES}
+              {saveWait.waiting ? toolWords.UPDATING_ANIMATION : words.SAVE_TEXT}
             </ChromeButton>
-          )}
-        </div>
+            {tracks.length === 0 ? null : (
+              <ChromeButton disabled={savingSubtitles} aria-busy={saveWait.waiting || undefined} data-save-subtitles="" onClick={() => saveWait.press(() => void saveSubtitles())}>
+                <Download className="size-4" />
+                {words.SAVE_SUBTITLES}
+              </ChromeButton>
+            )}
+          </div>
+        ) : null}
       </div>
     </div>
   );

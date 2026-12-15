@@ -1,4 +1,4 @@
-/** Adding pictures: from a paste, a drop or the file picker, uploaded to the host and put in as `media` atoms. */
+/** Adding pictures and videos: from a paste, a drop or the file picker, uploaded to the host and put in as `media` atoms. */
 import { blobRef } from '@openartifactsai/docs-core';
 import type { AssetRecord } from '@openartifactsai/runtime';
 import { announce } from '@openartifactsai/editor-kit';
@@ -10,9 +10,12 @@ import { maybeSession } from '../app/session.ts';
 import { getDocs } from '../app/store.ts';
 import { currentView, useEditor } from '../editor/format.ts';
 import { schema } from '../editor/schema.ts';
-import { type FileVerdict, IMAGE_TYPES, judgeImageFile, MAX_IMAGE_FILES, pixelDims, placeholderBox, refusalMessage } from './geometry.ts';
+import { addedMessage, firstOfMessage, isVideoType, judgeImageFile, MAX_IMAGE_FILES, type MediaRefusal, PICK_TYPES, pixelDims, placeholderBox, refusalMessages, VIDEO_TYPES } from './geometry.ts';
 import { addPending, liveUploads, markReplacing, pendingPos, removePending } from './pending.ts';
 import { dropPlace } from './place.ts';
+import { useSuggestMode } from '../suggest/mode.ts';
+import { showNotice } from '../suggest/store.ts';
+import { REFUSALS, UPLOADED } from '../suggest/typing.ts';
 
 const { nodes } = schema;
 
@@ -23,6 +26,9 @@ export function canAddImages(): boolean {
 
 let serial = 0;
 const nextId = () => `upload-${Date.now().toString(36)}-${(serial += 1)}`;
+
+/** What the pickers ask for: pictures, or videos. */
+export type MediaKind = keyof typeof PICK_TYPES;
 
 /** The pixel size of a picture file, or null when the browser can't read it. */
 async function decodeDims(file: Blob): Promise<{ w: number; h: number } | null> {
@@ -39,7 +45,35 @@ async function decodeDims(file: Blob): Promise<{ w: number; h: number } | null> 
   }
 }
 
-async function upload(file: File): Promise<AssetRecord> {
+/** The frame size of a video file, or null when the browser can't read it. */
+function videoDims(file: Blob): Promise<{ w: number; h: number } | null> {
+  const url = URL.createObjectURL(file);
+  const video = document.createElement('video');
+  video.preload = 'metadata';
+  video.muted = true;
+  return new Promise<{ w: number; h: number } | null>(resolve => {
+    const timer = setTimeout(() => resolve(null), 10000);
+    video.addEventListener('loadedmetadata', () => (clearTimeout(timer), resolve(pixelDims(video.videoWidth, video.videoHeight))), { once: true });
+    video.addEventListener('error', () => (clearTimeout(timer), resolve(null)), { once: true });
+    video.src = url;
+  }).finally(() => {
+    video.removeAttribute('src');
+    URL.revokeObjectURL(url);
+  });
+}
+
+/** A picture's or a video's size, read from the file; null when it can't be read (a damaged file). */
+const probeDims = (file: File): Promise<{ w: number; h: number } | null> => (VIDEO_TYPES.has(file.type.toLowerCase()) ? videoDims(file) : decodeDims(file));
+
+/** The name a refusal calls a file by. */
+const nameOf = (file: File, index: number): string => file.name || (index ? `file ${index + 1}` : 'file');
+
+/** Says each kind of refusal once. */
+function sayRefusals(refused: readonly { kind: MediaRefusal; name: string }[]): void {
+  for (const title of refusalMessages(refused)) toast.add({ title, type: 'error' });
+}
+
+export async function upload(file: File): Promise<AssetRecord> {
   const assets = maybeSession()?.assets;
   if (!assets) throw new Error('This doc can’t take uploads.');
   return assets.upload(file, file.name ? { name: file.name } : undefined);
@@ -85,21 +119,17 @@ function insertMediaAt(tr: Transaction, pos: number, node: PMNode): void {
   tr.insert(at, nodes.paragraph!.create(null, node));
 }
 
-function verdicts(files: readonly File[]): { taken: File[]; refused: FileVerdict[]; overCount: number } {
+function verdicts(files: readonly File[]): { taken: File[]; refused: { kind: MediaRefusal; name: string }[] } {
   const taken: File[] = [];
-  const refused: FileVerdict[] = [];
-  for (const file of files) {
+  const refused: { kind: MediaRefusal; name: string }[] = [];
+  for (const [index, file] of files.entries()) {
     const verdict = judgeImageFile(file);
     if (verdict === 'ok') taken.push(file);
-    else refused.push(verdict);
+    else refused.push({ kind: verdict, name: nameOf(file, index) });
   }
-  const overCount = Math.max(0, taken.length - MAX_IMAGE_FILES);
-  return { taken: taken.slice(0, MAX_IMAGE_FILES), refused, overCount };
+  return { taken, refused };
 }
 
-function addedMessage(count: number): string {
-  return count === 1 ? 'Image added' : `${count} images added`;
-}
 
 const failMessage = (error: unknown) => (error instanceof Error && error.message ? error.message : 'Try again in a moment.');
 
@@ -107,20 +137,27 @@ const failMessage = (error: unknown) => (error instanceof Error && error.message
  * Uploads `files` and puts each picture in where the selection is (or at `at`), in the order given. While they
  * upload a box holds each one's place; one that fails is left out and a toast says why.
  */
-export function addImageFiles(view: EditorView, files: readonly File[], at?: number): boolean {
+export function addImageFiles(view: EditorView, files: readonly File[], at?: number, picked = false): boolean {
   if (!canAddImages()) {
     toast.add({ title: 'You can’t add images to this doc' });
     return false;
   }
-  const { taken, refused, overCount } = verdicts(files);
-  const refusal = refusalMessage(refused, overCount);
-  if (refusal) toast.add({ title: refusal });
+  // In Suggesting, only what the person uploads with the file picker goes in, as a suggestion of theirs, where the
+  // caret is in a line; pasted or dropped files are refused.
+  const suggesting = useSuggestMode.getState().suggesting;
+  if (suggesting && (!picked || !view.state.selection.$to.parent.inlineContent || view.state.selection.$to.parent.type === nodes.codeBlock)) {
+    showNotice(picked ? REFUSALS.notYet : REFUSALS.uploads);
+    return true;
+  }
+  if (files.length > MAX_IMAGE_FILES) toast.add({ title: firstOfMessage(files.length) });
+  const { taken, refused } = verdicts(files.slice(0, MAX_IMAGE_FILES));
+  sayRefusals(refused);
   if (!taken.length) return refused.length > 0;
   const tab = useEditor.getState().tab;
   if (!tab) return false;
 
   const tr = view.state.tr;
-  const pos = at === undefined ? inlinePlace(tr) : dropPlace(tr, at);
+  const pos = suggesting ? tr.selection.to : at === undefined ? inlinePlace(tr) : dropPlace(tr, at);
   const room = view.dom.clientWidth || 640;
   const ids = taken.map(() => nextId());
   for (const id of ids) liveUploads.add(id);
@@ -128,44 +165,57 @@ export function addImageFiles(view: EditorView, files: readonly File[], at?: num
   view.dispatch(tr.scrollIntoView());
   announce('Uploading…');
 
+  // A file the browser can't read is damaged: it is left out before it is uploaded.
   const results = taken.map(async file => {
-    const [dims, record] = await Promise.all([decodeDims(file), upload(file)]);
-    return { file, dims, record };
+    const dims = await probeDims(file);
+    if (!dims) return { file, dims, record: null };
+    return { file, dims, record: await upload(file) };
   });
   // Each is awaited in turn below; this keeps a later one's failure from being reported as unhandled meanwhile.
   for (const result of results) result.catch(() => undefined);
   void (async () => {
-    let added = 0;
+    const added: File[] = [];
+    const later: { kind: MediaRefusal; name: string }[] = [];
     for (const [index, result] of results.entries()) {
       const id = ids[index]!;
+      const name = nameOf(taken[index]!, index);
       try {
         const { file, dims, record } = await result;
         const live = viewOf(tab);
         const place = live ? pendingPos(live.state, id) : null;
+        if (!record) {
+          later.push({ kind: 'damaged', name });
+          if (live && place !== null) live.dispatch(removePending(live.state.tr, [id]));
+          continue;
+        }
         if (!live || place === null) continue;
-        const done = removePending(live.state.tr, [id]);
-        insertMediaAt(done, place, nodes.media!.create(mediaAttrs(record, file, dims)));
+        const picture = nodes.media!.create(mediaAttrs(record, file, dims));
+        // In Suggesting the picture is written as the person's suggestion apart from this transaction: the box goes first.
+        if (suggesting) live.dispatch(removePending(live.state.tr, [id]));
+        const done = suggesting ? live.state.tr.setMeta(UPLOADED, true) : removePending(live.state.tr, [id]);
+        insertMediaAt(done, place, picture);
         live.dispatch(done);
-        added += 1;
-      } catch (error) {
-        toast.add({ title: 'Couldn’t upload the image', description: failMessage(error) });
+        added.push(file);
+      } catch {
+        later.push({ kind: 'failed', name });
         const live = viewOf(tab);
         if (live) live.dispatch(removePending(live.state.tr, [id]));
       } finally {
         liveUploads.delete(id);
       }
     }
-    if (added) announce(addedMessage(added));
+    sayRefusals(later);
+    if (added.length) announce(addedMessage(added.filter(file => !VIDEO_TYPES.has(file.type.toLowerCase())).length, added.filter(file => VIDEO_TYPES.has(file.type.toLowerCase())).length));
   })();
   return true;
 }
 
-/** Asks for picture files with the system's file picker; empty when none were chosen. */
-function chooseFiles(multiple: boolean): Promise<File[]> {
+/** Asks for picture or video files with the system's file picker; empty when none were chosen. */
+function chooseFiles(multiple: boolean, kind: MediaKind): Promise<File[]> {
   return new Promise(resolve => {
     const input = document.createElement('input');
     input.type = 'file';
-    input.accept = [...IMAGE_TYPES].join(',');
+    input.accept = PICK_TYPES[kind];
     input.multiple = multiple;
     input.style.display = 'none';
     let settled = false;
@@ -182,8 +232,8 @@ function chooseFiles(multiple: boolean): Promise<File[]> {
   });
 }
 
-/** Opens the file picker and puts the pictures chosen in at the cursor of the tab shown. */
-export async function pickImage(): Promise<void> {
+/** Opens the file picker and puts the pictures (or videos) chosen in at the cursor of the tab shown. */
+export async function pickImage(kind: MediaKind = 'image'): Promise<void> {
   if (!canAddImages()) {
     toast.add({ title: 'You can’t add images to this doc' });
     return;
@@ -191,10 +241,10 @@ export async function pickImage(): Promise<void> {
   const view = currentView();
   if (!view) return;
   const tab = useEditor.getState().tab;
-  const files = await chooseFiles(true);
+  const files = await chooseFiles(true, kind);
   const live = tab ? viewOf(tab) : null;
   if (!files.length || !live) return;
-  addImageFiles(live, files);
+  addImageFiles(live, files, undefined, true);
   live.focus();
 }
 
@@ -205,17 +255,18 @@ export async function replaceImage(pos: number): Promise<void> {
   if (!view || !tab || !canAddImages()) return;
   const before = view.state.doc.nodeAt(pos);
   if (before?.type !== nodes.media) return;
-  const [file] = await chooseFiles(false);
+  const noun = isVideoType(before.attrs.mime) ? 'video' : 'image';
+  const [file] = await chooseFiles(false, noun);
   if (!file) return;
   const verdict = judgeImageFile(file);
   if (verdict !== 'ok') {
-    toast.add({ title: refusalMessage([verdict]) ?? 'That file can’t be added.' });
+    sayRefusals([{ kind: verdict, name: nameOf(file, 0) }]);
     return;
   }
   const live = viewOf(tab);
   const node = live?.state.doc.nodeAt(pos);
   if (!live || node?.type !== nodes.media || node.attrs.blob !== before.attrs.blob) {
-    toast.add({ title: 'Couldn’t replace the image. It was changed or deleted.' });
+    toast.add({ title: `Couldn’t replace the ${noun}. It was changed or deleted.` });
     return;
   }
   const id = nextId();
@@ -223,21 +274,28 @@ export async function replaceImage(pos: number): Promise<void> {
   live.dispatch(markReplacing(live.state.tr, id, pos));
   announce('Uploading…');
   try {
-    const [dims, record] = await Promise.all([decodeDims(file), upload(file)]);
+    const dims = await probeDims(file);
+    if (!dims) {
+      sayRefusals([{ kind: 'damaged', name: nameOf(file, 0) }]);
+      const now = viewOf(tab);
+      if (now) now.dispatch(removePending(now.state.tr, [id]));
+      return;
+    }
+    const record = await upload(file);
     const now = viewOf(tab);
     const place = now ? pendingPos(now.state, id) : null;
     const target = place === null ? null : now?.state.doc.nodeAt(place);
     if (!now || place === null || target?.type !== nodes.media) {
-      toast.add({ title: 'Couldn’t replace the image. It was deleted.' });
+      toast.add({ title: `Couldn’t replace the ${noun}. It was deleted.` });
       return;
     }
     const tr = removePending(now.state.tr, [id]);
     tr.setNodeMarkup(place, undefined, { ...target.attrs, ...mediaAttrs(record, file, dims), src: null, url: null, crop: null, alt: null });
     tr.setSelection(NodeSelection.create(tr.doc, place));
     now.dispatch(tr);
-    announce('Image replaced');
+    announce(isVideoType(file.type) ? 'Video replaced' : 'Image replaced');
   } catch (error) {
-    toast.add({ title: 'Couldn’t replace the image', description: failMessage(error) });
+    toast.add({ title: `Couldn’t replace the ${noun}`, description: failMessage(error) });
     const now = viewOf(tab);
     if (now) now.dispatch(removePending(now.state.tr, [id]));
   } finally {

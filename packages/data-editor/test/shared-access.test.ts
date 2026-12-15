@@ -7,6 +7,7 @@ import { createDataEngine } from '../src/data/engine.ts';
 import type { McpToolClient } from '../src/data/mcp.ts';
 import {
   SHARED_RESULTS_UPDATING_MESSAGE,
+  callsAfterEdit,
   collectSharedCalls,
   describeUnsharedQueries,
   dropRunBeforeShare,
@@ -19,6 +20,7 @@ import {
   withSharedAccess,
   type SharedAccessTransport,
 } from '../src/data/shared-access.ts';
+import { shareNotice } from '../src/sources/sharing.ts';
 import { describeSharingLine, isRunAsBusy, runAsShortLabel, runAsTriggerLabel, shortPersonName, track, useRunAsBusy, waitForDocumentEcho } from '../src/sources/run-as.ts';
 import { useDocument } from '../src/state/document.ts';
 
@@ -86,6 +88,40 @@ const ownClient = (said: string[]): McpToolClient =>
 beforeEach(() => resetSharedAccess());
 
 describe('shared source calls', () => {
+  it('prioritizes the draft over connector access and offers only actions the viewer can use', () => {
+    const used = prepareDashboardContent(content({ a: totals, b: crm })).datasets;
+    const base = {
+      viewer: 'reader', draft: false, used, runOf: () => ({ status: 'idle' as const }),
+      canOffer: false, shared: { sales: mark },
+      approvals: new Map([['sales', { keys: new Set(['a']), sharer: mark, at: mark.at }]]),
+    };
+    const reader = shareNotice(base);
+    assert.match(reader?.text ?? '', /shared by Ada/);
+    assert.equal(reader?.action, undefined);
+    const owner = { ...base, viewer: mark.id, canOffer: true };
+    const both = shareNotice(owner);
+    assert.match(both?.text ?? '', /shared by you.*Sources/);
+    assert.equal(both?.action?.id, 'sources');
+    const draft = shareNotice({ ...owner, draft: true });
+    assert.equal(draft?.action?.id, 'publish');
+    assert.doesNotMatch(draft?.text ?? '', /Sources/);
+    assert.equal(shareNotice({ ...owner, shared: undefined, approvals: null }), undefined);
+    assert.equal(shareNotice({ ...owner, shared: undefined, runOf: () => ({ status: 'declined', at: 0, message: 'Offline' }) }), undefined);
+    assert.equal(shareNotice({ ...owner, used: [], approvals: new Map() }), undefined);
+    assert.equal(shareNotice({ ...owner, used: [] })?.action, undefined);
+  });
+
+  it('updates only the query just saved, preserving other approvals and holding back unrelated edits', () => {
+    const changed = { ...totals, source: { ...totals.source, args: { q: 'today' } } };
+    const first = prepareDashboardContent(content({ a: totals, b: byRegion })).datasets;
+    const next = prepareDashboardContent(content({ a: changed, b: byRegion })).datasets;
+    const other = prepareDashboardContent(content({ a: changed, b: { ...byRegion, source: { ...byRegion.source, args: { region: 'East' } } } })).datasets;
+    const keys = new Set(collectSharedCalls('sales', first).map(sharedCallKey));
+    assert.deepEqual(callsAfterEdit(first[0]!, next[0]!, next, keys), collectSharedCalls('sales', next));
+    for (const current of [first, other, next.slice(0, 1)]) assert.equal(callsAfterEdit(first[0]!, next[0]!, current, keys), null);
+    assert.equal(callsAfterEdit(first[0]!, next[0]!, next, new Set()), null);
+  });
+
   it('collects each distinct call on a connector with its blanks and rules, and finds a source by its filled call', () => {
     const prepared = prepareDashboardContent(content({ a: byRegion, b: byRegion, c: totals, d: crm }, { params: { region: 'North' } })).datasets;
     const calls = collectSharedCalls('sales', prepared);
@@ -158,6 +194,21 @@ describe('withSharedAccess', () => {
     assert.deepEqual(said, ['sales.totals', 'sales.totals']);
   });
 
+  it('explains who can restore a missing shared tool without switching to the viewer\u2019s connector', async () => {
+    const local: string[] = [];
+    const client = withSharedAccess(ownClient(local), options(fakeTransport(() => ({
+      ok: false, code: 'tool_missing', sharer: { id: 'owner', name: 'Ada' },
+    }))));
+    await assert.rejects(client.call('sales', 'totals', { q: 'all' }), (error: unknown) => {
+      assert.ok(isSharedCallError(error));
+      const failure = sharedErrorToLoadFailure(error);
+      assert.equal(failure.kind, 'declined');
+      assert.match(failure.message, /until Ada updates the query/);
+      return true;
+    });
+    assert.deepEqual(local, []);
+  });
+
   it('on the sharer’s page, holds back a source call the share doesn’t have yet', async () => {
     const said: string[] = [];
     const approved = collectSharedCalls('sales', prepared).find((call) => call.tool === 'totals')!;
@@ -194,6 +245,48 @@ describe('withSharedAccess', () => {
 });
 
 describe('a guest’s dashboard with a shared connector', () => {
+  it('removes the last shared rows immediately when access is revoked, even if the next load fails', async () => {
+    const shared = fakeTransport(() => ({ ok: true, result: rows([{ n: 12 }]), ranAt: Date.now(), sharer: mark, at: mark.at }));
+    const engine = createDataEngine({ mcp: () => null, agent: () => null, sharedAccess: shared, viewerId: () => 'reader' });
+    try {
+      engine.setContent(content({ a: totals }, { settings: { shared: { sales: mark } } }));
+      engine.read('a');
+      await engine.settled();
+      assert.deepEqual(engine.read('a').rows, [{ n: 12 }]);
+      engine.setContent(content({ a: totals }));
+      assert.notEqual(engine.read('a').status, 'ok');
+      await engine.settled();
+      assert.notEqual(engine.read('a').status, 'ok');
+      assert.deepEqual(engine.read('a').rows, []);
+      assert.equal(shared.batches.length, 1);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it('keeps hosted answers independent of local sharing marks', async () => {
+    const engine = createDataEngine({
+      mcp: () => null, agent: () => null, viewerId: () => 'reader', sharedAccess: null,
+      snapshot: {
+        find: async (server, tool, args) => server === 'sales' && tool === 'totals' && args.q === 'all'
+          ? { result: rows([{ n: 6 }]), at: '2026-01-05T00:00:00Z' } : null,
+        subscribe: () => () => {},
+        dispose() {},
+      },
+    });
+    try {
+      assert.equal(engine.sharedAccess, null);
+      engine.setContent(content({ a: totals }, { settings: { shared: { sales: { ...mark, at: Date.now() } } } }));
+      engine.read('a');
+      await engine.settled();
+      assert.deepEqual(engine.read('a').rows, [{ n: 6 }]);
+      engine.setContent(content({ a: totals }));
+      assert.deepEqual(engine.read('a').rows, [{ n: 6 }]);
+    } finally {
+      engine.dispose();
+    }
+  });
+
   it('loads the shared answer where the page has no connectors', async () => {
     const transport = fakeTransport(() => ({ ok: true, result: rows([{ region: 'North', n: 3 }]), ranAt: Date.now(), sharer: { id: 'owner', name: 'Ada' }, at: 1 }));
     const storage = new MemoryStorage();

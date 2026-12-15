@@ -14,7 +14,7 @@ import { sharedFormatOfAllRanges } from '../selection/shared-format.ts';
 import { selectionOfShownPieces } from '../tables/filtered-rows.ts';
 import { areasToA1AsStored } from '../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
-import { cellRefOf, areasOverlap } from '../model/workbook.ts';
+import { cellRefOf, areasOverlap, answerUnlessRefused, cellPlaceOf } from '../model/workbook.ts';
 import { isDefaultsDialogRefusal } from '../model/refusals.ts';
 import { IF_QUEUED_DEFAULTS, queueEdit } from '../model/edit-effects.ts';
 import { cellBlockOfSelection } from '../model/cell-blocks.ts';
@@ -142,7 +142,12 @@ export function fieldOfDefaultOrLimit(isShared: boolean, value: ShownAndEdited |
       };
 }
 export function defaultAndLimitsFormOf(state: PageState, reads: WorkbookReads): DefaultAndLimitsShown | null {
-  let ofActiveCell = reads.defaultValueAndLimitsOf(activeAnchorCell(state, reads));
+  let ofActiveCell = answerUnlessRefused(
+    reads.ask({
+      kind: 'readDefaultValueAndLimits',
+      ...cellPlaceOf(activeAnchorCell(state, reads)),
+    }),
+  );
   let shared = sharedFormatOfAllRanges(selectionOfShownPieces(state, reads, 'theFirstParts'), reads);
   if (ofActiveCell === null || shared === null) return null;
   return {
@@ -152,7 +157,7 @@ export function defaultAndLimitsFormOf(state: PageState, reads: WorkbookReads): 
     maximum: fieldOfDefaultOrLimit(shared.valueLimits !== null, ofActiveCell.maximum),
     takesLimits: shared.cellControl === null || shared.cellControl.kind === 'none',
     isOfCheckboxes: shared.cellControl?.kind === 'checkbox',
-    longestDefault: reads.limitsOfDefaultValues().longestDefaultValueInCharacters,
+    longestDefault: reads.limits.longestDefaultValueInCharacters,
     refused: null,
   };
 }

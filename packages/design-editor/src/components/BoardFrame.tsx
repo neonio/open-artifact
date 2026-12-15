@@ -6,18 +6,26 @@
  * survives template edits and nothing flashes.
  */
 
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { uiText } from '../i18n/locale.ts';
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { BoardBoot, BoardEvent, BoardMode } from '@openartifactsai/dc';
 import { frameDocument, needsFrameReboot } from '../lib/frame.ts';
 import { useDocument } from '../state/document.ts';
 import { useView } from '../state/view.ts';
+import { useTryOn } from '../state/try-on.ts';
 import { boardApi, registerFrame } from '../services/frames.ts';
 import { textEditEvent } from '../services/text-edit.ts';
 import { artifactPath, session } from '../services/session.ts';
-import { handleFrameKey } from '../keyboard.ts';
+import { handleFrameKey, handleZoomKey } from '../keyboard.ts';
+import { isTextField } from '@openartifactsai/editor-kit';
+import { watchBoardGestures, type BoardGestures } from '../services/board-gestures.ts';
 import { liveAll } from '../services/live.ts';
+import { noteMediaDrop } from '../services/media-drop.ts';
 import { watchSwipes } from '../services/swipe.ts';
 import type { SwipeStep } from '../lib/swipe.ts';
+
+/** Only a zoomable view supplies a viewport. Fill leaves all gestures to the page. */
+export const BoardViewport = createContext<BoardGestures | null>(null);
 
 export interface BoardFrameProps {
   path: string;
@@ -44,6 +52,15 @@ export interface BoardFrameProps {
 /** Absolute URLs the frame document needs. */
 const urls = () => ({ runtime: new URL('support.js', location.href).toString(), project: new URL('project/', location.href).toString() });
 
+function shownSource(path: string, source: string | null, trial: ReturnType<typeof useTryOn.getState>['tryOn']): string | null {
+  // A tweak is only valid while it still matches the saved source.
+  return trial && trial.board === path && trial.base === source ? trial.source : source;
+}
+
+function currentShownSource(path: string): string | null {
+  return shownSource(path, useDocument.getState().boards[path]?.source ?? null, useTryOn.getState().tryOn);
+}
+
 export function BoardFrame({ path, mode, width, height, interactive, onNavigate, hideUntilBooted = false, hidden = false, onSwipe, canSwipe }: BoardFrameProps) {
   const ref = useRef<HTMLIFrameElement>(null);
   const sent = useRef<string | null>(null);
@@ -56,15 +73,16 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
   swipe.current = { onSwipe, canSwipe };
   const swipes = Boolean(onSwipe);
   const source = useDocument((s) => s.boards[path]?.source ?? null);
+  const shown = useTryOn((s) => shownSource(path, source, s.tryOn));
   const frameless = useDocument((s) => s.canvas.boards[path]?.frameless === true);
   const overrides = useView((s) => s.overrides[path]);
   const hasSource = source !== null;
   const booted = useView((s) => s.frames[path]?.booted ?? false);
 
-  // Boot once the source is known; never reboot for later changes.
+  // Boot once the source is known; reboot when the surrounding HTML changes.
   useLayoutEffect(() => {
     const iframe = ref.current;
-    const initial = useDocument.getState().boards[path]?.source;
+    const initial = currentShownSource(path);
     if (!iframe || initial == null) return;
     const view = useView.getState();
     let stopSwipes: (() => void) | null = null;
@@ -88,8 +106,8 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
             });
           }
           // Catch up with edits made while the frame was loading.
-          const latest = useDocument.getState().boards[path]?.source;
-          if (latest && latest !== sent.current) {
+          const latest = currentShownSource(path);
+          if (latest !== null && latest !== sent.current) {
             if (sent.current !== null && needsFrameReboot(sent.current, latest)) {
               setBootGeneration((n) => n + 1);
               break;
@@ -109,6 +127,9 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
         case 'navigate':
           navigate.current?.(event.path);
           break;
+        case 'media-drop':
+          noteMediaDrop(path, event.video);
+          break;
         case 'key':
           handleFrameKey(event);
           break;
@@ -120,7 +141,10 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
       mode,
       props: view.overrides[path] ?? {},
       load: async (target) => {
-        const known = useDocument.getState().boards[target]?.source;
+        const { boards, canvas } = useDocument.getState();
+        const known = boards[target]?.source;
+        // The index arrives before the screens. Sync invalidates the import when its file arrives.
+        if (known == null && canvas.boards[target]) return null;
         return known ?? session().artifact.readText(artifactPath(target));
       },
       report,
@@ -140,22 +164,39 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
     // `bootGeneration` only bumps when `needsFrameReboot` detects edits outside `<x-dc>`.
   }, [path, hasSource, bootGeneration]);
 
+  const viewport = useContext(BoardViewport);
+  useEffect(() => {
+    const frame = ref.current;
+    const doc = frame?.contentDocument;
+    if (!booted || !frame || !doc || !viewport || mode !== 'play') return;
+    const stop = watchBoardGestures(frame, viewport);
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || !(event.metaKey || event.ctrlKey) || event.altKey || isTextField(event.target)) return;
+      if (handleZoomKey(event.key, true)) event.preventDefault();
+    };
+    doc.addEventListener('keydown', onKey);
+    return () => {
+      doc.removeEventListener('keydown', onKey);
+      stop();
+    };
+  }, [booted, mode, viewport, path]);
+
   // Push source changes into the running board.
   useEffect(() => {
-    if (source === null || source === sent.current) return;
-    if (sent.current !== null && needsFrameReboot(sent.current, source)) {
+    if (shown === null || shown === sent.current) return;
+    if (sent.current !== null && needsFrameReboot(sent.current, shown)) {
       setBootGeneration((n) => n + 1);
       return;
     }
     const api = boardApi(path);
     if (!api) return; // the 'booted' handler catches up
-    sent.current = source;
-    api.setSource(source);
+    sent.current = shown;
+    api.setSource(shown);
     // Element boxes move once the board re-renders; React commits within a frame or two.
     requestAnimationFrame(() => useView.getState().tick());
     const late = setTimeout(() => useView.getState().tick(), 120);
     return () => clearTimeout(late);
-  }, [path, source]);
+  }, [path, shown]);
 
   // Playing starts the prototype over: a board played again, or reached by a
   // link, begins from its first state rather than where the last run left it.
@@ -176,7 +217,7 @@ export function BoardFrame({ path, mode, width, height, interactive, onNavigate,
   if (!hasSource) {
     return (
       <div className="flex size-full items-center justify-center bg-surface text-xs text-fg-subtle" style={{ width, height }}>
-        Waiting for the artboard…
+        {uiText("Waiting for the artboard\u2026")}
       </div>
     );
   }

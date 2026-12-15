@@ -15,4 +15,10 @@ describe('formatted text on the clipboard', () => {
     assert.equal(richClipboardHtml('see [the "docs"](https://example.com/?a=1&b=2)'), 'see <a href="https://example.com/?a=1&amp;b=2">the &quot;docs&quot;</a>');
     assert.equal(richClipboardHtml('a < b\n- item'), 'a &lt; b<br>- item');
   });
+
+  it('carries struck and underlined words as <s> and <u>, a link drawing its lines inside itself', () => {
+    assert.equal(hasInlineFormat('~~old~~ plan'), true);
+    assert.equal(hasInlineFormat('typed ~\u200c~ tildes'), false);
+    assert.equal(richClipboardHtml('~~<u>both</u>~~ and <u>[x](https://x.dev)</u>'), '<s><u>both</u></s> and <a href="https://x.dev"><u>x</u></a>');
+  });
 });

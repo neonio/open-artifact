@@ -6,6 +6,7 @@
  * a label moves the section (or the selected sections) between rows.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Plus } from 'lucide-react';
 import { Button, cn } from '@openartifactsai/ui';
@@ -18,7 +19,7 @@ import { useSlideDrag } from '../useSlideDrag.ts';
 import { useSectionDrag } from './sectionDrag.ts';
 import { CreationView, GridPlanned } from '../Creation.tsx';
 import { useCreation } from '../../services/creation.ts';
-import { sendGridCursor } from '../../services/cursors.ts';
+import { sendCursor } from '../../services/cursors.ts';
 import { TileCursors } from '../Presence.tsx';
 import { GapAdd, SectionLabel, SlideTile } from './shared.tsx';
 
@@ -47,7 +48,7 @@ export function GridView(): ReactNode {
   const writing = useCreation((s) => s.writing);
   const scroller = useRef<HTMLDivElement>(null);
   const size = useElementSize(scroller);
-  const { drag, onPointerDown } = useSlideDrag(scroller, 'grid');
+  const { drag, onPointerDown, sweep } = useSlideDrag(scroller, 'grid');
   const sectionDrag = useSectionDrag((s) => s.drag);
   const dragging = new Set(drag?.ids ?? []);
   const columns = size ? Math.max(1, Math.floor((size.w - PAD * 2 + GAP) / (MIN_TILE + GAP))) : 4;
@@ -65,10 +66,10 @@ export function GridView(): ReactNode {
     if (writing) return <CreationView />;
     return (
       <div className="flex flex-1 flex-col items-center justify-center gap-3 bg-stage text-sm text-chrome-muted">
-        <p>No slides yet.</p>
+        <p>{uiText('No slides yet.')}</p>
         {editable ? (
           <Button variant="primary" icon={<Plus className="size-4" />} onClick={() => addSlide('blank', null)}>
-            Add slide
+            {uiText('Add slide')}
           </Button>
         ) : null}
       </div>
@@ -86,7 +87,7 @@ export function GridView(): ReactNode {
     <div
       ref={scroller}
       role="listbox"
-      aria-label="Slides"
+      aria-label={uiText('Slides')}
       aria-multiselectable
       data-open-artifacts-grid-columns={columns}
       data-section-rows
@@ -98,19 +99,12 @@ export function GridView(): ReactNode {
         // Where this pointer is on a tile goes to the others (as a fraction of the tile).
         const tile = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-slide-id]') : null;
         const slideId = tile?.dataset.slideId;
-        if (!tile || !slideId) return sendGridCursor(null);
+        if (!tile || !slideId) return sendCursor(null);
         const box = tile.getBoundingClientRect();
-        sendGridCursor({ slideId, x: (event.clientX - box.left) / Math.max(1, box.width), y: (event.clientY - box.top) / Math.max(1, box.height) });
+        sendCursor({ slideId, on: 'grid', x: (event.clientX - box.left) / Math.max(1, box.width), y: (event.clientY - box.top) / Math.max(1, box.height) });
       }}
-      onPointerLeave={() => sendGridCursor(null)}
-      onPointerDown={(event) => {
-        // A click on the background keeps only the current slide selected.
-        if (event.target === event.currentTarget) {
-          const view = useView.getState();
-          view.selectSections([]);
-          view.selectSlides(view.current ? [view.current] : []);
-        }
-      }}
+      onPointerLeave={() => sendCursor(null)}
+      onPointerDownCapture={sweep}
     >
       {groups.map((group, row) => {
         const first = starts[row]!;
@@ -124,7 +118,7 @@ export function GridView(): ReactNode {
             data-section-row={row}
             data-section-key={group.section?.key ?? ''}
             className={cn('relative mb-8', lifted && 'opacity-40')}
-            aria-label={group.section?.description || `Section ${row + 1}`}
+            aria-label={group.section?.description || uiFormat`Section ${row + 1}`}
           >
             {sectionDrag?.gap === row ? <RowDropLine /> : null}
             {showLabel ? (
@@ -138,7 +132,7 @@ export function GridView(): ReactNode {
                   drag?.section === group.section?.key && 'border-accent bg-accent-soft text-accent',
                 )}
               >
-                An empty section. Drop slides here.
+                {uiText('An empty section. Drop slides here.')}
               </div>
             ) : (
               <div className="grid" style={{ gridTemplateColumns: `repeat(${columns}, ${tile}px)`, columnGap: GAP, rowGap: GAP }}>
@@ -180,7 +174,7 @@ export function GridView(): ReactNode {
       ) : null}
       {editable ? (
         <Button variant="ghost" icon={<Plus className="size-4" />} onClick={() => addSlide('blank', order.at(-1) ?? null)}>
-          Add slide
+          {uiText('Add slide')}
         </Button>
       ) : null}
     </div>

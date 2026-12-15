@@ -13,8 +13,9 @@
 //  (c) The lighthouse, reached only through its folder: the switch is off, and Stop has one choice, saying it leaves
 //      its folders too.
 //  (d) In Chinese: the tide chart's card.
+//  (e) An open artifact's title menu moves it to a shared folder with Move only, then opens that folder.
 //
-// With OA_E2E_SHOTS=<folder>, pictures of the panel go there (names start `panel-`).
+// With OA_E2E_SHOTS=<folder>, pictures of the panel and title menu go there (names start `panel-` or `shell-`).
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -231,6 +232,43 @@ describe('the Share panel of an artifact in shared folders', { skip: skip() }, (
       assert.equal(await text(page, LINE), '在文件夹「Coast walk」里（还有 1 个）');
       assert.match(await text(page, OWN), /^独立链接/);
       await panelShot(page, 'panel-folder-line-zh.png');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('the title menu moves an open artifact without publishing it and opens its current folder', T, async () => {
+    const artifact = await make('Harbour map');
+    const trigger = 'header button[aria-label="Artifact options"]';
+    const page = await ctx.browser.load(`${ctx.daemon.origin}/a/${artifact.id}`, {
+      // This page type offers no invite links (the menu checks for Copy link); the first move asks for confirmation.
+      ready: `!!${q(trigger)}`, ignore: [...IGNORE, /HTTP 409: \S+artifact\.share\?/, /HTTP 409: \S+folders\.move$/, /status of 409/],
+    });
+    const tap = async selector => {
+      assert.ok(await page.waitFor(`!!${q(selector)}`, 10000), `missing ${selector}: ${await body(page)}`);
+      const at = await page.evaluate(`(() => { const e = ${q(selector)}; e.scrollIntoView({ block: 'nearest' }); const r = e.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; })()`);
+      await page.click(...at);
+    };
+    try {
+      await tap(trigger);
+      assert.ok(await page.waitFor(`!!${q('[data-move-artifact]')}`, 10000), await body(page));
+      assert.equal(await text(page, '[data-open-folder]'), null, 'at the top level');
+      await tap('[data-move-artifact]');
+      await tap(`[role=option][data-folder-id="${ctx.guide.id}"]`);
+      await shots(page, 'shell-artifact-move.png');
+      await tap('[data-testid=folder-move-dialog] button[type=submit]');
+      await tap('[data-testid=move-only]');
+      assert.ok(await page.waitFor(`!!${q(trigger)} && !${q('[data-testid=folder-move-confirm]')}`, 10000), await body(page));
+      assert.equal((await call('artifact', undefined, { id: artifact.id })).folderId, ctx.guide.id);
+      assert.equal(visibility(artifact), undefined, 'Move only keeps this artifact off the site');
+      await tap(trigger);
+      const folder = `[data-open-folder="${ctx.guide.id}"]`;
+      assert.ok(await page.waitFor(`!!${q(folder)}`, 10000), 'the next visit reads the new location');
+      assert.match(await text(page, folder), /Harbour guide/);
+      await shots(page, 'shell-artifact-folder.png');
+      await tap(folder);
+      assert.ok(await page.waitFor(`location.pathname === '/' && location.hash === ${J(`#folder/${ctx.guide.id}`)}`, 10000));
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();

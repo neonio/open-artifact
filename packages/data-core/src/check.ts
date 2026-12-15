@@ -142,6 +142,9 @@ type Report = (doc: string, level: Level, message: string, line?: number) => voi
 const kb = (bytes: number): string => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`);
 const utf8Bytes = (text: string): number => new TextEncoder().encode(text).length;
 
+/** An ISO time that carries its hour and a zone (`Z` or an offset); a date alone is read as midnight UTC. */
+const hasClockTime = (at: string): boolean => /T\d{2}:\d{2}/.test(at) && /(?:Z|[+-]\d{2}:?\d{2})$/i.test(at);
+
 /**
  * The `edit` stamp is the page's own: `{by, byAt}`, the person who last changed the document on the page. History
  * names the agent by itself, so a stamp the agent wrote (`{via, at}`) is only noted.
@@ -414,7 +417,7 @@ function checkDataset(
       issue(`snapshot is false or left out (false keeps this query's rows off a published dashboard's snapshot); the page ignores ${JSON.stringify(data.snapshot)}.`);
     if (!source.call) report(doc, 'info', 'is written with the older kind "query"; "call" takes filters with rules.');
     if (source.rulesRefused)
-      issue('source.rules are refused: each names a filter and holds only type, enum, pattern, minLength, maxLength, minimum, maximum, or items with minItems and maxItems.');
+      issue('source.rules are refused. Use a scalar type, enum, pattern, length or numeric bounds (including exclusiveMinimum and exclusiveMaximum), or items with minItems and maxItems. Describe a filter with title or description.');
     for (const problem of getSourceRuleProblems(source).filter((problem) => problem.filter !== '*'))
       issue(
         problem.what === 'filter_without_rule'
@@ -477,11 +480,63 @@ function checkDataset(
   const updated = isPlainObject(data.updated) ? data.updated : null;
   if (updated === null || typeof updated.at !== 'string' || Number.isNaN(Date.parse(updated.at)))
     issue('needs updated: {at: <ISO time>, by: <who>} on every file write; without it the file shows a warning.');
+  else if (!hasClockTime(updated.at))
+    warn(`updated.at ${JSON.stringify(updated.at)}: write the time now from a clock, in ISO with its hour and Z or an offset; a date alone reads as hours old.`);
   else if (typeof updated.by !== 'string' || !updated.by.trim()) warn('updated.by is empty: say who wrote it.');
   if (data.staleAfterHours !== undefined && !(Number.isInteger(data.staleAfterHours) && (data.staleAfterHours as number) >= 1))
     issue('staleAfterHours is a whole number of hours, 1 or more.');
   if (data.schedule !== undefined && data.staleAfterHours === undefined) warn('has a schedule but no staleAfterHours (about twice the cadence).');
   return info;
+}
+
+const PAGE_STATUS = {
+  checking: 'The page is checking its output. Run check again in a few seconds.',
+  still_loading: 'A source is still loading. Check again after it responds.',
+  not_shown: 'Bring the dashboard tab to the front so it can finish checking.',
+  passed: 'The open page finished its checks.',
+  failed: 'Review the findings from the open page and check the reported sources.',
+};
+
+export interface DashboardCheckSummary {
+  status: keyof typeof PAGE_STATUS | null;
+  at?: string | number;
+  stale?: true;
+  note: string;
+}
+
+/** The runtime report is separate from file validation. Never return another viewer’s documents. */
+export function dashboardCheckSummary(files: ReadonlyMap<string, string>, context: DataCheckContext = {}): DashboardCheckSummary | undefined {
+  const owner = context.ownerId ?? LOCAL_OWNER_ID;
+  const path = userCheckPath(owner);
+  const raw = files.get(path);
+  if (raw === undefined && !files.has(DASHBOARD_ENTRY_PATH)) return undefined;
+  const retry = 'Keep the page visible after an edit to its files. Run check again in about 10 seconds.';
+  if (raw === undefined) {
+    return {
+      status: null,
+      note: `An initial visit between agent turns reports only failures. ${retry} If no report arrives, look for a stalled source in ${userRunsPath(owner)}.`,
+    };
+  }
+  let record: unknown;
+  try {
+    record = JSON.parse(raw);
+  } catch {
+    // Invalid document JSON already has a finding.
+  }
+  if (!isPlainObject(record) || typeof record.status !== 'string' || !Object.hasOwn(PAGE_STATUS, record.status)) {
+    return { status: null, note: `The page report is unreadable. ${retry}` };
+  }
+  const status = record.status as keyof typeof PAGE_STATUS;
+  const written = context.modifiedAt?.(path);
+  const stale = written !== undefined && [...files.keys()].some(name =>
+    /^(files|datasets|dash)\//.test(name) && (context.modifiedAt?.(name) ?? 0) > written,
+  );
+  return {
+    status,
+    ...(typeof record.at === 'string' || typeof record.at === 'number' ? { at: record.at } : {}),
+    ...(stale ? { stale: true } : {}),
+    note: stale ? `The page report predates a change to this dashboard. ${retry}` : PAGE_STATUS[status],
+  };
 }
 
 /** What the owner's open page reported in `data/users/<uid>/runs` and `…/check`, as findings. */

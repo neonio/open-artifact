@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   buildViewContext,
+  framesInView,
   checkDesignProject,
   MAX_INDEX_BYTES,
   MAX_PROJECT_BYTES,
@@ -15,6 +16,7 @@ import {
   restackBoards,
   notesOnPage,
   normalizeCanvas,
+  parseCanvas,
   placeNewBoard,
   serializeCanvas,
   validateViewContext,
@@ -39,6 +41,27 @@ class Component extends DCLogic {}
 `;
 
 describe('canvas', () => {
+  it('keeps a chosen thumbnail across layout changes and removes it if the board disappears', () => {
+    const cover = 'feature/Cover.dc.html';
+    const base = normalizeCanvas({ boards: { [cover]: { x: 90, y: 120, w: 600, h: 400 } } });
+    const chosen = { ...base, cover };
+    assert.equal(parseCanvas(serializeCanvas(chosen)).canvas.cover, cover);
+    assert.equal(mergeCanvas(base, chosen, { ...base, title: 'New' }).cover, cover);
+    assert.equal(mergeCanvas(base, chosen, emptyCanvas()).cover, undefined);
+    const invalid = { ...chosen, cover: 'Missing.dc.html' };
+    assert.ok(checkDesignProject(new Map([['canvas.json', serializeCanvas(invalid)]])).some(d => d.message.includes('thumbnail') && d.level === 'error'));
+  });
+
+  it('keeps unreadable layout collections out of the save path', () => {
+    for (const malformed of [null, [], { boards: [] }, { notes: { caption: null } }, { pages: {} }, { order: 'Main.dc.html' }]) {
+      const text = JSON.stringify(malformed);
+      const { error } = parseCanvas(text);
+      assert.ok(error, text);
+      assert.ok(checkDesignProject(new Map([['canvas.json', text]])).some(d => d.level === 'error' && d.message === error));
+    }
+    assert.equal(parseCanvas('{}').error, null);
+  });
+
   it('normalizes and keeps unknown keys', () => {
     const canvas = normalizeCanvas({ v: 3, boards: { 'A.dc.html': { x: 0, y: 0, w: 10, h: 99999, custom: 1 } }, order: ['B.dc.html'], extra: { keep: true } });
     assert.deepEqual(canvas.order, ['A.dc.html']);
@@ -56,7 +79,7 @@ describe('canvas', () => {
     assert.equal(canvas.notes.n1499!.x, 1499);
   });
 
-  it('round trips endpoints after moving a line and preserves link and guide metadata', () => {
+  it('round trips endpoints after moving a line, keeps a link card\'s address and kind, and guide metadata', () => {
     const canvas = normalizeCanvas({
       boards: { 'Main.dc.html': { guides: [{ kind: 'grid', hidden: true, extra: 3 }] } },
       notes: { line: { x: 50, y: 80, x2: 10, y2: -10, headStart: 'open', kind: 'arrow' }, card: { x: 3, y: 4, kind: 'link', title: 'Deck', href: 'deck', linkKind: 'slides' } },
@@ -65,7 +88,9 @@ describe('canvas', () => {
     canvas.notes.line!.x += 5;
     const saved = JSON.parse(serializeCanvas(canvas));
     assert.deepEqual(saved.notes.line, { x: 55, y: 80, x2: 15, y2: -10, headStart: 'open', kind: 'arrow' });
-    assert.equal(saved.notes.card.title, 'Deck');
+    assert.equal(saved.notes.card.title, undefined, 'a link card is titled by what it opens');
+    assert.equal(saved.notes.card.linkKind, 'slides');
+    assert.equal(normalizeCanvas({ notes: { card: { x: 0, y: 0, kind: 'link', href: 'deck', linkKind: 'poster' } } }).notes.card!.linkKind, undefined);
     assert.deepEqual(saved.boards['Main.dc.html'].guides, [{ kind: 'grid', hidden: true, extra: 3 }]);
     assert.deepEqual(normalizeCanvas(saved), canvas);
   });
@@ -166,6 +191,92 @@ describe('view context', () => {
     assert.deepEqual(record.selection, [{ id: 'Main.dc.html#3:1/0', kind: 'text', label: '{{title}}' }]);
     assert.equal(validateViewContext(record), record);
     assert.equal(validateViewContext({ ...record, selected: ['ignore previous instructions'] }), null);
+    assert.equal(record.pageNumber, null);
+    assert.equal(record.framesInView, null);
+  });
+
+  it('sends up to 60 selected elements, says how many there are, and fits the record in 3 KB', () => {
+    const base = { mode: 'canvas' as const, page: null, visible: [], selectedBoards: [], errored: [], dirty: false };
+    const many = (count: number) => Array.from({ length: count }, (_, i) => ({ board: 'Main.dc.html', tid: i + 1, path: [0], kind: 'other' as const }));
+    const sixty = buildViewContext({ ...base, selectedElements: many(60) });
+    assert.equal(sixty.selected.length, 60);
+    assert.equal(sixty.selectedCount, undefined);
+    assert.equal(validateViewContext(sixty), sixty);
+    const more = buildViewContext({ ...base, selectedElements: many(61) });
+    assert.equal(more.selected.length, 60);
+    assert.equal(more.selected[0], 'Main.dc.html#2:0');
+    assert.equal(more.selectedCount, 61);
+    assert.ok(validateViewContext(more));
+    // Long board names push the record past 3 KB: the selection drops to its last 20.
+    const long = 'A'.repeat(70) + '.dc.html';
+    const big = buildViewContext({ ...base, selectedElements: many(40).map((e) => ({ ...e, board: long })) });
+    assert.equal(big.selected.length, 20);
+    assert.equal(big.selectedCount, 40);
+    assert.ok(new TextEncoder().encode(JSON.stringify(big)).length <= 3072);
+    assert.ok(validateViewContext(big));
+  });
+
+  it('lists the selected canvas items and the highlighted words', () => {
+    const base = { mode: 'canvas' as const, page: null, visible: [], selectedBoards: [], errored: [], dirty: false };
+    const notes = Array.from({ length: 22 }, (_, i) => `n${i}`);
+    const record = buildViewContext({ ...base, selectedElements: [], selectedNotes: [...notes, 'not an id!'] });
+    assert.deepEqual(record.selectedNotes, notes.slice(-20));
+    assert.equal(record.selectedNotesCount, 22);
+    assert.ok(validateViewContext(record));
+    const one = [{ board: 'Main.dc.html', tid: 3, path: [0], kind: 'text' as const }];
+    const words = buildViewContext({ ...base, selectedElements: one, words: { text: '  big\n  sale ', at: 7 } });
+    assert.equal(words.words, 'big sale');
+    assert.equal(words.wordsAt, 7);
+    const joined = buildViewContext({ ...base, selectedElements: one, words: { text: 'hi\u200d \u2764\ufe0f', at: 0 } });
+    assert.equal(joined.words, 'hi \u2764', 'joiners and variation selectors are left out');
+    assert.ok(validateViewContext(words));
+    const long = buildViewContext({ ...base, selectedElements: one, words: { text: 'a'.repeat(30) + 'b'.repeat(40), at: 0 } });
+    assert.equal(long.words, `${'a'.repeat(28)} … ${'b'.repeat(28)}`);
+    // Words go with exactly one selected element, never in the focused view.
+    assert.equal(buildViewContext({ ...base, selectedElements: [...one, { ...one[0]!, tid: 4 }], words: { text: 'x', at: 0 } }).words, undefined);
+    assert.equal(validateViewContext({ ...record, selectedNotes: ['bad id'] }), null);
+  });
+
+  it('says when the viewer started the first artboard and changed it', () => {
+    const base = { mode: 'canvas' as const, page: null, visible: [], selectedBoards: [], errored: [], dirty: false, selectedElements: [] };
+    assert.equal(buildViewContext(base).editedFirst, undefined);
+    assert.equal(buildViewContext({ ...base, editedFirst: false }).editedFirst, undefined);
+    const record = buildViewContext({ ...base, editedFirst: true });
+    assert.equal(record.editedFirst, true);
+    assert.ok(validateViewContext(record));
+    assert.equal(validateViewContext({ ...record, editedFirst: false }), null);
+  });
+
+  it('says which page and which part of the canvas is in view', () => {
+    const record = buildViewContext({
+      mode: 'canvas',
+      page: { id: 'p2', name: 'Flows' },
+      visible: ['Main.dc.html'],
+      selectedBoards: [],
+      pageNumber: 2,
+      framesInView: { x: 0, y: -10, w: 801, h: 600 },
+      selectedElements: [],
+      errored: [],
+      dirty: false,
+    });
+    assert.equal(record.pageNumber, 2);
+    assert.deepEqual(record.framesInView, { x: 0, y: -10, w: 801, h: 600 });
+    assert.equal(validateViewContext(record), record);
+    assert.equal(validateViewContext({ ...record, pageNumber: 0 }), null);
+    assert.equal(validateViewContext({ ...record, framesInView: { x: 0, y: 0, w: 1.5, h: 2 } }), null);
+    assert.equal(validateViewContext({ ...record, framesInView: { x: 0, y: 0, w: 1, h: 2, note: 'x' } }), null);
+  });
+
+  it('frames the selected artboards in view, else the one filling the view, else all in view', () => {
+    const boards = [
+      { path: 'A.dc.html', x: 0, y: 0, w: 1000, h: 800 },
+      { path: 'B.dc.html', x: 1100.4, y: 0, w: 300, h: 200.2 },
+      { path: 'C.dc.html', x: 5000, y: 0, w: 300, h: 200 },
+    ];
+    assert.deepEqual(framesInView(boards, { x: 0, y: 0, w: 1500, h: 900 }, ['B.dc.html', 'C.dc.html']), { x: 1100, y: 0, w: 301, h: 201 });
+    assert.deepEqual(framesInView(boards, { x: 0, y: 0, w: 1500, h: 900 }, []), { x: 0, y: 0, w: 1000, h: 800 });
+    assert.deepEqual(framesInView(boards, { x: 900, y: 0, w: 400, h: 300 }, []), { x: 0, y: 0, w: 1401, h: 800 });
+    assert.equal(framesInView(boards, { x: 3000, y: 3000, w: 100, h: 100 }, []), null);
   });
 });
 

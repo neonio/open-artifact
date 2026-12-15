@@ -41,15 +41,32 @@ export const useAnyCoarsePointer = () =>
 export const PHONE_DEVICE_QUERY = ['(max-device-width:599px)', '(max-device-height:599px)']
   .map((deviceQuery) => [COARSE_POINTER_MEDIA, deviceQuery].join(' and '))
   .join(',');
-export const isOnPhone = () => matchMedia(PHONE_DEVICE_QUERY).matches;
-export const useOnPhone = () => React.useSyncExternalStore(subscribeToCoarsePointer, isOnPhone, matchesNothingOnServer);
-export const NARROW_PHONE_QUERY = PHONE_DEVICE_QUERY.split(',')
+
+/** A phone's screen, held upright (narrower than 600px). */
+export const PHONE_NARROW_MEDIA = PHONE_DEVICE_QUERY.split(',')
   .map((deviceQuery) => [deviceQuery, '(width < 600px)'].join(' and '))
   .join(',');
-export const subscribeNarrowPhone = (onChange: () => void) => {
-  let query = matchMedia(NARROW_PHONE_QUERY);
-  query.addEventListener('change', onChange);
-  return () => query.removeEventListener('change', onChange);
+
+export const onPhoneNarrowChanged = (listener: () => void): (() => void) => {
+  let query = matchMedia(PHONE_NARROW_MEDIA);
+  return (query.addEventListener('change', listener), () => query.removeEventListener('change', listener));
 };
+
+/** A phone's screen, turned on its side (600px wide or more). */
+export const PHONE_WIDE_MEDIA = PHONE_DEVICE_QUERY.split(',')
+  .map((deviceQuery) => [deviceQuery, '(min-width:600px)'].join(' and '))
+  .join(',');
+
+export const onPhoneWideChanged = (listener: () => void): (() => void) => {
+  let query = matchMedia(PHONE_WIDE_MEDIA);
+  return (query.addEventListener('change', listener), () => query.removeEventListener('change', listener));
+};
+
+export const isPhoneWide = (): boolean => matchMedia(PHONE_WIDE_MEDIA).matches;
+
+export const useIsPhoneWide = (): boolean => React.useSyncExternalStore(onPhoneWideChanged, isPhoneWide, matchesNothingOnServer);
+export const isOnPhone = () => matchMedia(PHONE_DEVICE_QUERY).matches;
+export const useOnPhone = () => React.useSyncExternalStore(subscribeToCoarsePointer, isOnPhone, matchesNothingOnServer);
 export const useNarrowPhone = () =>
-  React.useSyncExternalStore(subscribeNarrowPhone, () => matchMedia(NARROW_PHONE_QUERY).matches, matchesNothingOnServer);
+  React.useSyncExternalStore(
+    onPhoneNarrowChanged, () => matchMedia(PHONE_NARROW_MEDIA).matches, matchesNothingOnServer);

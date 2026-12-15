@@ -26,6 +26,7 @@ import {
   setAttribute,
   setStyle,
   setText,
+  holeRanges,
   splitHoles,
   evaluateHole,
   interpolate,
@@ -89,6 +90,55 @@ describe('document', () => {
     const next = replaceTemplate(doc, '\n<p>x</p>\n');
     assert.equal(next.slice(0, doc.template!.start), MINIMAL.slice(0, doc.template!.start));
     assert.equal(next.slice(next.lastIndexOf('</x-dc>')), MINIMAL.slice(MINIMAL.lastIndexOf('</x-dc>')));
+  });
+});
+
+const UNCLOSED = MINIMAL.replace('</x-dc>\n', '');
+
+describe('document: markup that leaves out </x-dc>', () => {
+  it('reads it up to the logic script, the script and props as usual', () => {
+    const closed = parseDcDocument(MINIMAL);
+    const doc = parseDcDocument(UNCLOSED);
+    assert.ok(doc.template);
+    assert.equal(doc.template.closed, false);
+    assert.equal(closed.template!.closed, true);
+    assert.equal(doc.template.text, closed.template!.text);
+    assert.ok(UNCLOSED.startsWith('<script type="text/x-dc"', doc.template.end));
+    assert.deepEqual(doc.props, closed.props);
+    assert.equal(doc.script!.body.text, closed.script!.body.text);
+  });
+
+  it('writes </x-dc> back once the markup changes, and leaves the file alone until then', () => {
+    const doc = parseDcDocument(UNCLOSED);
+    assert.equal(replaceTemplate(doc, doc.template!.text), UNCLOSED);
+    const next = replaceTemplate(doc, '\n<p>x</p>\n');
+    assert.equal(next, replaceTemplate(parseDcDocument(MINIMAL), '\n<p>x</p>\n'));
+    assert.equal(parseDcDocument(next).template!.closed, true);
+    assert.equal(next.match(/<\/x-dc>/g)?.length, 1);
+  });
+
+  it('ends the markup at its own </x-dc> when the logic script holds another', () => {
+    const note = (source: string) => source.replace('class Component', "// the markup ends at '</x-dc>'\nclass Component");
+    const doc = parseDcDocument(note(MINIMAL));
+    assert.equal(doc.template!.text, parseDcDocument(MINIMAL).template!.text);
+    assert.match(doc.script!.body.text, /the markup ends at/);
+    const unclosed = parseDcDocument(note(UNCLOSED));
+    assert.equal(unclosed.template!.text, doc.template!.text);
+    assert.equal(unclosed.template!.closed, false);
+  });
+
+  it('does not read it where a browser would put the elements elsewhere', () => {
+    const cases: Record<string, string> = {
+      'a table': UNCLOSED.replace('<h1>', '<table><tr><td>x</td></tr></table><h1>'),
+      'a second <x-dc>': UNCLOSED.replace('<h1>', '<x-dc><h1>'),
+      'an unclosed <style>': UNCLOSED.replace('<h1>', '<style>h1 { color: red }<h1>'),
+      'a <body> in the markup': UNCLOSED.replace('<h1>', '<body><h1>'),
+      'markup after the logic script': UNCLOSED.replace('</body>', '<p>after</p>\n</body>'),
+      'another script after it': UNCLOSED.replace('</body>', '<script>console.log(1)</script>\n</body>'),
+      'a > in its data-props': UNCLOSED.replace('It&#39;s &amp; more', 'a > b'),
+      '<x-dc> in a comment': UNCLOSED.replace('<x-dc>', '<!-- <x-dc> -->'),
+    };
+    for (const [name, source] of Object.entries(cases)) assert.equal(parseDcDocument(source).template, null, name);
   });
 });
 
@@ -166,6 +216,14 @@ describe('html round trip', () => {
 });
 
 describe('holes', () => {
+  it('retains the exact offsets of adjacent holes with whitespace and astral characters', () => {
+    const source = '\u{1f303} {{ name \n}}{{place}}!';
+    const ranges = [...holeRanges(source)];
+    assert.deepEqual(ranges.map(({ start, end, hole }) => [start, end, hole.raw, source.slice(start, end)]), [
+      [3, 14, 'name', '{{ name \n}}'], [14, 23, 'place', '{{place}}'],
+    ]);
+  });
+
   it('parses paths and literals, rejects expressions', () => {
     const parts = splitHoles('a {{ user.name }} b {{ a + b }} {{ 3 }}');
     assert.deepEqual(
@@ -213,6 +271,14 @@ describe('check', () => {
   it('passes the minimal file', () => {
     const errors = checkDcFile('Main.dc.html', MINIMAL).filter((d) => d.level === 'error');
     assert.deepEqual(errors, []);
+  });
+
+  it('errors on markup that leaves out </x-dc>, and still checks the markup', () => {
+    const errors = checkDcFile('Main.dc.html', UNCLOSED.replace('<h1>{{title}}</h1>', '<h1>{{ a + b }}</h1>')).filter((d) => d.level === 'error');
+    const unclosed = errors.find((d) => d.message.includes('never closed'));
+    assert.ok(unclosed, errors.map((d) => d.message).join('\n'));
+    assert.equal(unclosed.line, UNCLOSED.slice(0, UNCLOSED.indexOf('<script type="text/x-dc"')).split('\n').length);
+    assert.ok(errors.some((d) => d.message.includes('{{ a + b }}')), 'the markup is still checked');
   });
 
   it('reports the rules that bite', () => {
@@ -315,5 +381,126 @@ describe('render', () => {
       }) as never,
     );
     assert.match(html, /<button data-variant="primary" data-icon="card">Pay \$5<\/button>/);
+  });
+
+  it('draws an element or a list held in a hole, and hands a list to a component as its items', async () => {
+    const { createElement } = await import('react');
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { renderTemplate } = await import('../src/render.ts');
+    const List = (props: { children?: unknown }) => createElement('ol', { 'data-items': Array.isArray(props.children) ? props.children.length : 'one' }, props.children as never);
+    const draw = (source: string, values: Record<string, unknown>) =>
+      renderToStaticMarkup(
+        renderTemplate(parseTemplate(source), values, {
+          importComponent: () => null,
+          globalComponent: (path) => (path === 'Ui.List' ? (List as never) : null),
+          head: null,
+          stamp: false,
+          streaming: false,
+        }) as never,
+      );
+    const items = [createElement('li', { key: 'a' }, 'A'), createElement('li', { key: 'b' }, 'B')];
+    assert.equal(draw('<ul>{{ items }}</ul>', { items }), '<ul><li>A</li><li>B</li></ul>');
+    assert.equal(draw('<p>Hi {{ who }}, {{ n }}</p>', { who: createElement('b', null, 'you'), n: 3 }), '<p>Hi <b>you</b>, 3</p>');
+    assert.equal(draw('<p>{{ words }}</p>', { words: ['a', 'b'] }), '<p>ab</p>');
+    assert.match(draw('<x-import component-from-global-scope="Ui.List">{{ items }}</x-import>', { items: items.slice(0, 1) }), /<ol data-items="1"><li>A<\/li><\/ol>/);
+    assert.match(draw('<x-import component-from-global-scope="Ui.List"> {{ items }} </x-import>', { items }), /<ol data-items="2"><li>A<\/li><li>B<\/li><\/ol>/);
+    assert.match(draw('<x-import component-from-global-scope="Ui.List">{{ one }}</x-import>', { one: items[0] }), /<ol data-items="one"><li>A<\/li><\/ol>/);
+    const loop = '<x-import component-from-global-scope="Ui.List"><sc-for list="{{ rows }}" as="row"><li>{{ row }}</li></sc-for></x-import>';
+    assert.match(draw(loop, { rows: ['A'] }), /<ol data-items="1"><li>A<\/li><\/ol>/, 'a loop of one item is still a list');
+    assert.match(draw(loop, { rows: ['A', 'B', 'C'] }), /<ol data-items="3"><li>A<\/li><li>B<\/li><li>C<\/li><\/ol>/);
+  });
+
+  const render = async (source: string, components: Record<string, unknown> = {}) => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { renderTemplate } = await import('../src/render.ts');
+    return renderToStaticMarkup(
+      renderTemplate(parseTemplate(source), { label: 'Logo' }, {
+        importComponent: () => null,
+        globalComponent: (path) => (components[path] as never) ?? null,
+        head: null,
+        stamp: false,
+        streaming: false,
+      }) as never,
+    );
+  };
+
+  it("keeps only an import's placing and sizing styles, on the box around it", async () => {
+    const { createElement } = await import('react');
+    const Card = (props: Record<string, unknown>) => createElement('div', { 'data-style': typeof props.style }, 'x');
+    const html = await render('<x-import component-from-global-scope="Ui.Card" style="position: absolute; top: 4px; width: 200px; flex: 1; margin: 8px; z-index: 2"></x-import>', { 'Ui.Card': Card });
+    assert.match(html, /style="position:absolute;top:4px;width:200px;z-index:2"/);
+    assert.match(html, /data-style="undefined"/);
+    assert.doesNotMatch(html, /margin|flex/);
+    const plain = await render('<x-import component-from-global-scope="Ui.Card" style="margin: 8px"></x-import>', { 'Ui.Card': Card });
+    assert.match(plain, /style="display:contents"/);
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { renderTemplate } = await import('../src/render.ts');
+    const fromHole = renderToStaticMarkup(
+      renderTemplate(parseTemplate('<x-import component-from-global-scope="Ui.Card" style="{{ box }}"></x-import>'), { box: { width: 120, zIndex: 3, marginTop: 4 } }, {
+        importComponent: () => null,
+        globalComponent: () => Card as never,
+        head: null,
+        stamp: false,
+        streaming: false,
+      }) as never,
+    );
+    assert.match(fromHole, /style="width:120px;z-index:3"/);
+  });
+
+  it('draws a placeholder for a global component that is not there, with why once it counts as missing', async () => {
+    const { renderToStaticMarkup } = await import('react-dom/server');
+    const { renderTemplate } = await import('../src/render.ts');
+    const draw = (error: string | null) =>
+      renderToStaticMarkup(
+        renderTemplate(parseTemplate('<x-import component-from-global-scope="Lib.Badge" hint-size="120px,24px"></x-import>'), {}, {
+          importComponent: () => null,
+          globalComponent: () => null,
+          globalError: () => error,
+          head: null,
+          stamp: false,
+          streaming: false,
+        }) as never,
+      );
+    const waiting = draw(null);
+    assert.match(waiting, /data-dc-placeholder="Lib.Badge"/);
+    assert.match(waiting, /width:120px;height:24px/);
+    assert.doesNotMatch(waiting, /data-dc-placeholder-error/);
+    assert.match(draw('Lib has no component with this name. Check the spelling.'), />Lib.Badge: Lib has no component with this name. Check the spelling.</);
+  });
+
+  it('names an image that nothing names, and marks the name as added', async () => {
+    const html = await render('<div><img src="a.png"></div>');
+    assert.match(html, /<img src="a.png" aria-label="Image" data-dc-no-alt=""\/>/);
+    for (const named of [
+      '<img src="a.png" alt="">',
+      '<img src="a.png" alt="{{ label }}">',
+      '<img src="a.png" title="Logo">',
+      '<img src="a.png" aria-hidden="true">',
+      '<img src="a.png" role="presentation">',
+      '<a href="/"><span><img src="a.png"></span></a>',
+      '<h2><img src="a.png"> Plans</h2>',
+      '<div role="button"><img src="a.png"></div>',
+    ]) {
+      assert.doesNotMatch(await render(named), /data-dc-no-alt/, named);
+    }
+    // A mark written in the file is not kept: the renderer decides.
+    assert.doesNotMatch(await render('<img src="a.png" alt="Cat" data-dc-no-alt="">'), /data-dc-no-alt/);
+  });
+
+  it('leaves images alone inside a component that something names', async () => {
+    const { renderTemplate } = await import('../src/render.ts');
+    const inner = parseTemplate('<img src="i.png">');
+    const host = {
+      importComponent: () => null,
+      globalComponent: () => null,
+      head: null,
+      stamp: false,
+      streaming: false,
+    };
+    const Icon = () => renderTemplate(inner, {}, host);
+    const named = await render('<button><x-import component-from-global-scope="Ui.Icon"></x-import></button>', { 'Ui.Icon': Icon });
+    assert.doesNotMatch(named, /data-dc-no-alt/);
+    const bare = await render('<div><p>Hi</p><x-import component-from-global-scope="Ui.Icon"></x-import></div>', { 'Ui.Icon': Icon });
+    assert.match(bare, /aria-label="Image" data-dc-no-alt=""/);
   });
 });

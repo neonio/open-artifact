@@ -13,9 +13,11 @@ import { hostedCandidates } from '../lib/type-edit.ts';
 interface HostedFontsState {
   /** Family → stylesheet URL. */
   urls: Record<string, string>;
+  /** Families looked up and not found among the hosted fonts. */
+  unhosted: string[];
 }
 
-export const useHostedFonts = create<HostedFontsState>()(() => ({ urls: {} }));
+export const useHostedFonts = create<HostedFontsState>()(() => ({ urls: {}, unhosted: [] }));
 
 /** Families already looked up (found or not). */
 const looked = new Set<string>();
@@ -38,7 +40,7 @@ export function syncHostedFonts(tokens: NormalizedTokens): void {
     looked.add(family);
     lookupGoogleFont(family).then(
       (font) => {
-        if (!font) return;
+        if (!font) return useHostedFonts.setState((state) => ({ unhosted: [...state.unhosted, family] }));
         const url = googleFontStylesheetUrl(font.family, { variable: true, italic: true, weights: [300, 400, 500, 600, 700, 800] }, font);
         useHostedFonts.setState((state) => ({ urls: { ...state.urls, [family]: url } }));
         linkStylesheet(url);

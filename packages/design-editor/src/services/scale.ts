@@ -5,8 +5,10 @@
  * from the originals (one undo step), Done keeps the result, Cancel undoes it.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import { attributeValue, elementChildren, elementPath, hasDynamicStyle, styleMap, type HtmlElement } from '@openartifactsai/dc';
+import { announce } from '@openartifactsai/editor-kit';
 import { toast } from '@openartifactsai/ui';
 import type { Address } from '../lib/ops.ts';
 import { pinnedStyle, scaleLengths, scaleStyle } from '../lib/scale.ts';
@@ -53,7 +55,7 @@ export function armScale(): void {
   if (doc.readOnly) return;
   const selected = selectedElements();
   if (!selected) {
-    toast.add({ title: 'Select elements to scale them' });
+    toast.add({ title: uiText('Select elements to scale them') });
     return;
   }
   if (selected.elements.some(isElementLocked)) {
@@ -95,7 +97,7 @@ export function armScale(): void {
   };
   for (const el of selected.elements) visit(el, true);
   if (!targets.length) {
-    toast.add({ title: 'Nothing here can be scaled', description: 'Its styles come from the page’s script or from components.' });
+    toast.add({ title: uiText('Nothing here can be scaled'), description: uiText('Its styles come from the page\u2019s script or from components.') });
     return;
   }
   const first = selected.elements[0]!;
@@ -124,9 +126,10 @@ export function commitScale(): void {
   if (!session) return;
   useScale.setState({ session: null, factor: 1 });
   if (!session.applied) return;
+  announce(uiFormat`Scaled to ${Math.round(factor * 10000) / 100}%`);
   toast.add({
-    title: `Scaled to ${Math.round(factor * 100)}%`,
-    description: session.kept ? 'Components and styles from the page’s script kept their size.' : undefined,
+    title: uiFormat`Scaled to ${Math.round(factor * 10000) / 100}%`,
+    description: session.kept ? uiText('Components and styles from the page\u2019s script kept their size.') : undefined,
   });
 }
 
@@ -134,7 +137,9 @@ export function cancelScale(): void {
   const { session } = useScale.getState();
   if (!session) return;
   useScale.setState({ session: null, factor: 1 });
-  if (session.applied) undo();
+  const latest = useDocument.getState().undo.at(-1);
+  if (session.applied && latest?.scope === 'board' && latest.key === session.key) undo();
+  announce(uiText('Scale cancelled'));
 }
 
 // Changing the selection keeps the result.

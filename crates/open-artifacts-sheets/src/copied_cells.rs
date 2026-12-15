@@ -19,6 +19,7 @@ use serde_json::Value as Json;
 
 use crate::typing::{are_kept_people, is_kept_person, is_kept_rich_text};
 use crate::workbook::formats::read_format;
+use crate::workbook::objects::{are_picked_options, PickedOption};
 use crate::workbook::rich::{Paragraph, Person};
 
 /// The version of the text this writes and reads.
@@ -71,6 +72,8 @@ pub enum CopiedInput {
     Formula { text: String },
     #[serde(rename_all = "camelCase")]
     DropdownOption { option_id: String, label: String },
+    /// Several options of a dropdown, with their labels as they were.
+    DropdownOptions { options: Vec<PickedOption> },
     /// A person, people and text with looks, as a cell holds them.
     #[serde(rename_all = "camelCase")]
     User { user_id: String, label: String },
@@ -134,6 +137,7 @@ impl CopiedCells {
                 CopiedInput::Text { value } => !value.is_empty() && value.len() <= LONGEST_TEXT,
                 CopiedInput::Formula { text } => text.starts_with('=') && text.len() > 1,
                 CopiedInput::DropdownOption { label, .. } => !label.is_empty(),
+                CopiedInput::DropdownOptions { options } => are_picked_options(options),
                 CopiedInput::User { user_id, label } => {
                     is_kept_person(&Person { user_id: user_id.clone(), label: label.clone() })
                 }

@@ -329,8 +329,9 @@ test('a formula column of a connected table is written in format 56 and names th
   }
 });
 
-test('the newest format version is the one default named views are written in', () => {
+test('the newest format version is the one sheets removed for good are written in', () => {
   // 48 connected tables, 50 hidden sheets, 51 named ranges, 52 protections, 54 defaults and limits,
-  // 56 formula columns of connected tables, 57 default named views.
-  assert.equal(NEWEST_FORMAT_VERSION, 57);
+  // 56 formula columns of connected tables, 57 default named views, 58 dropdowns that allow several options,
+  // 59 sheets removed for good.
+  assert.equal(NEWEST_FORMAT_VERSION, 59);
 });

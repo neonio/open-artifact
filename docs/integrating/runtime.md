@@ -41,6 +41,15 @@ When no daemon runs, the kit starts the **newest** runtime among your own, the r
 Harness API versions meet yours, within the person's pin (`open-artifacts runtime pin ^0.14`) when one is set. A tie goes
 to your own. A running daemon older than your own runtime is replaced.
 
+A runtime you declare `update: 'bundled'` is one your app's package manager replaces in place (a plugin under
+`node_modules`), so it never runs where it is: the kit starts its copy in `<home>/runtime/<version>/`, and makes that
+copy first when there is none (the folder without the `node_modules` inside it, written aside and renamed into place).
+A daemon running from your folder, or a type server it started there, would keep that folder from being replaced: on
+Windows a folder a running process works in cannot be renamed, so the package manager's next update would fail
+halfway. When the copy cannot be made, the kit starts your runtime where it is and writes why to
+`<home>/logs/daemon.out`. With `daemon.own` instead of `runtime`, set `own.copy: true` for the same; a `daemon.bin`
+override is always started as it is.
+
 The kit starts it as `<your Node or Electron> <runtime>/scripts/open-artifacts.mjs daemon run`, detached, with
 `ELECTRON_RUN_AS_NODE=1`, so an Electron app needs no separate Node. Its output goes to `<home>/logs/daemon.out`; a
 start that fails throws `daemon_failed` naming that file. An Electron app with its `RunAsNode` fuse off starts it itself

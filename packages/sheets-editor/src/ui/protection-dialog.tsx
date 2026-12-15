@@ -1,13 +1,13 @@
 /** Protect a sheet or range, and pick who can edit it. */
 import * as React from 'react';
+import { isAddressComposing } from './address-field.tsx';
 import { Dialog } from '../kit/dialog.tsx';
 import { Form } from '../kit/form.tsx';
 import { Button } from '../kit/button.tsx';
 import { FieldCombobox, FieldTextInput } from '../kit/field.tsx';
 import { Separator } from '../kit/separator.tsx';
-import { isComposingKey } from '@openartifactsai/ui/keys';
 import { useLingeringValue } from '../agent/done-by-agent.tsx';
-import { swallowRestOfPress } from './press-swallow.ts';
+import { Layers } from './repeated-key-guards.tsx';
 import { showTitleIfTextOverflows } from './card-rows.tsx';
 import {
   openProtectionForLabel,
@@ -19,7 +19,6 @@ import {
 import { peoplePickerMessages } from '../i18n/chip-labels.ts';
 import { customSortMessages } from '../tables/sort-filter-labels.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import type { DialogPopupProps } from '../kit/dialog.tsx';
 import type { ComboboxOption } from '../kit/combobox.tsx';
 import type { ProtectionPlace } from '../messages/protection.ts';
 import type { BrowserSide } from '../state/controller.ts';
@@ -119,7 +118,7 @@ export function ProtectionForm({ shown, picked, changed, onChanged, names, peopl
   let addFirstFoundOnEnter = (event: React.KeyboardEvent<HTMLDivElement>) => {
     let [firstFound] = found;
     let { target } = event;
-    if (event.key !== 'Enter' || isComposingKey(event.nativeEvent)) return;
+    if (event.key !== 'Enter' || isAddressComposing(event.nativeEvent)) return;
     if (firstFound === undefined || isSearching || isFull) return;
     if (!(target instanceof HTMLInputElement) || target.value.trim() === '') return;
     if (target.hasAttribute('aria-activedescendant') || editors.includes(firstFound)) return;
@@ -163,8 +162,8 @@ export function ProtectionForm({ shown, picked, changed, onChanged, names, peopl
                 onChanged({
                   ...changed,
                   open: event.target.value,
-                })} onKeyDown={({ key, nativeEvent, keyCode }) => {
-                        if (key === 'Enter' && !nativeEvent.isComposing && keyCode !== 229) setTimesEntered(timesEntered + 1);
+                })} onKeyDown={({ key, nativeEvent }) => {
+                        if (key === 'Enter' && !isAddressComposing(nativeEvent)) setTimesEntered(timesEntered + 1);
                       }} error={areOpenRanges ? undefined : customSortMessages.cellsNotFound()} />}<SearchMatchesAnnouncer typed={open} words={!areOpenRanges && customSortMessages.cellsNotFound()} timesEntered={timesEntered} /></>)
         : <p className="text-body text-secondary">{protectionRefusalText('protectionNotTheirs')}</p>}{listUnder}</div><Dialog.Footer align="end">{remove !== null && listUnder === null &&
         <Button variant="ghost" flush className="me-auto" onClick={remove}>{protectionMessages.remove()}</Button>}<Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} />{mayBeChanged &&
@@ -220,14 +219,13 @@ export function ProtectionDialogContent({ shown, people, onChosen }: ProtectionD
   };
   let openedOther = others.find((protection) => protection.protectionId === opened?.protectionId);
   if (opened?.isShown === true && openedOther !== undefined)
-    return <ProtectionForm {...formProps} key="opened" picked={openedOther} changed={opened.changed} onChanged={(nextChanged) =>
+    return <ProtectionForm key="opened" {...formProps} picked={openedOther} changed={opened.changed} onChanged={(nextChanged) =>
         setOpened({
           ...opened,
           changed: nextChanged,
         })} back={{
         backRef,
         onBack(event) {
-          swallowRestOfPress(event);
           setOpened({
             ...opened,
             isShown: false,
@@ -240,7 +238,6 @@ export function ProtectionDialogContent({ shown, people, onChosen }: ProtectionD
       : (<><Separator /><div className="flex flex-col gap-xs"><h3 id={listHeadingId} className="text-footnote font-medium text-secondary">{protectionMessages.alreadyProtected()}</h3><ul aria-labelledby={listHeadingId} className="scroll-fade-y scroll-fade-size-4 -m-1 flex max-h-56 flex-col gap-sm overflow-y-auto p-1">{others.map((protection) => <li key={protection.protectionId} className="flex items-center gap-md"><div className="min-w-0 flex-1"><p className="truncate text-body" onPointerEnter={showTitleIfTextOverflows}>{protectionPlaceLabel(protection.place)}</p><p className="truncate text-footnote text-secondary" onPointerEnter={showTitleIfTextOverflows}>{editorsOfProtectionText(protection, shown, names)}</p></div><Button {...(protection === openedOther && {
                   ref: openButtonRef,
                 })} variant="secondary" aria-label={openProtectionForLabel(protection.place)} onClick={(event: React.MouseEvent<HTMLButtonElement>) => {
-                  swallowRestOfPress(event);
                   setOpened({
                     protectionId: protection.protectionId,
                     isShown: true,
@@ -253,14 +250,13 @@ export function ProtectionDialogContent({ shown, people, onChosen }: ProtectionD
 export interface ProtectionDialogProps {
   shown: ProtectionShown | null;
   people: PeopleOfDialog;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   /** What was chosen, or null when the dialog is put away. */
   onChosen: (chosen: ProtectionChosen | null) => void;
 }
-export function ProtectionDialog({ shown, people, whatHasCaretAfter, onChosen }: ProtectionDialogProps) {
-  let lingeringShown = useLingeringValue(shown)?.shown ?? null;
-  let popupRef = React.useRef<HTMLDivElement>(null);
+export function ProtectionDialog({ shown, people, onChosen }: ProtectionDialogProps) {
+  let lingeringShown = useLingeringValue(shown)?.shown ?? null,
+    popupRef = React.useRef<HTMLDivElement>(null);
   return <Dialog.Root open={shown !== null} onOpenChange={(isOpen: boolean) => {
       if (!isOpen) onChosen(null);
-    }}><Dialog.Popup size="sm" ref={popupRef} initialFocus={() => popupRef.current?.querySelector<HTMLElement>('[role="combobox"]') ?? true} finalFocus={whatHasCaretAfter}>{lingeringShown !== null && <ProtectionDialogContent key={lingeringShown.opensOn} shown={lingeringShown} people={people} onChosen={onChosen} />}</Dialog.Popup></Dialog.Root>;
+    }}><Layers.Dialog size="sm" ref={popupRef} initialFocus={() => popupRef.current?.querySelector<HTMLElement>('[role="combobox"]') ?? !0}>{lingeringShown !== null && <ProtectionDialogContent key={lingeringShown.opensOn} shown={lingeringShown} people={people} onChosen={onChosen} />}</Layers.Dialog></Dialog.Root>;
 }

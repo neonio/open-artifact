@@ -3,11 +3,14 @@ import type {
   CellCondition,
   ColumnId,
   Filter,
+  FilteredRowsAnswer,
   KindOfAColumn,
+  Refused,
   RowId,
   SortDirection,
   ValueAskedFor,
   ValueContents,
+  ValuesOfFilteredColumnAnswer,
 } from '@openartifactsai/sheets-core';
 import { clampBetween, rowRunSpanOnScreen, isInSpan } from '../grid/geometry.ts';
 import {
@@ -41,6 +44,7 @@ import { sortMovesWholeRows, sortTableWithKeys, sortOfSidePane, withSortPaneAske
 import { openMenuWith } from '../ui/menu.ts';
 import { readsAsStored } from '../model/workbook.ts';
 import { withDecimalSign } from '../format/number-signs.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
 import { isShownCheckboxCell } from '../chips/checkboxes.ts';
 import { cachedOptionChipColors } from '../format/cell-colors.ts';
 import {
@@ -69,6 +73,7 @@ import { undoOwnFilterTry, tryOwnFilter } from './own-filter-tries.ts';
 import { readWordsAsFilter } from '../words/read-filter.ts';
 import { isColumnOfFewValues } from '../words/column-names.ts';
 import { numberTypedFor } from '../format/conditional/editor-edits.ts';
+import { textWordsOf, foldWordForMatch } from '../formulas/word-tokens.ts';
 import type {
   ColumnHolds,
   FilterValueDrawn,
@@ -149,7 +154,6 @@ export interface OwnFilterListDrawn {
   ready: Pick<ReadyFilter, 'what' | 'label' | 'records'>[];
   otherLines: OtherFilterLineDrawn[];
   records: RecordCountsOfFilter | null;
-  isOnTrial: boolean;
   column: RuleColumn;
   values: FilterValueDrawn[] | null;
   areMoreLeftOut: boolean;
@@ -436,7 +440,7 @@ export function withDrawnFilterValues(
         columnId,
       };
       let cellOnShow = reads.cellOnShowIn(cell);
-      let dropdownOption = cellOnShow !== null && 'dropdownOption' in cellOnShow ? cellOnShow.dropdownOption : undefined;
+      let dropdownOption = dropdownOptionsOfCell(cellOnShow)[listed.indexAmongPicks ?? 0];
       return [
         {
           index,
@@ -457,23 +461,25 @@ export function readFilterListValues(
 ): OwnFilterValues | 'tableIsGone' | null {
   let { table, filter } = ownFilter;
   let filterOfOtherColumns = filter === null ? null : filterOnKnownColumns(reads, table.sheetId, filter);
-  let answer = reads.valuesOfFilteredColumn(table, filterForColumnValues(filterOfOtherColumns, columnId), columnId);
+  let answer: ValuesOfFilteredColumnAnswer | Refused | null = reads.ask({
+    kind: 'readValuesOfFilteredColumn',
+    table,
+    filter: filterForColumnValues(filterOfOtherColumns, columnId),
+    c: columnId,
+  });
   if (answer === null) return null;
   if (answer.kind === 'refused')
     return answer.refusal === 'filteredTableIsGone' || answer.refusal === 'headerOfFilteredTableIsGone' ? 'tableIsGone' : null;
-  let texts = answer.values.map(
-    ({ value, firstInRow }) =>
-      value === null
-        ? null
-        : cellShownText(
-            reads.cellOnShowIn({
-              sheetId: table.sheetId,
-              rowId: firstInRow,
-              columnId,
-            }),
-            reads.decimalSign,
-          ),
-  );
+  let texts = answer.values.map(({ value, firstInRow, indexAmongPicks }) => {
+    if (value === null) return null;
+    if (indexAmongPicks !== undefined) return String(value.value);
+    let cell = {
+      sheetId: table.sheetId,
+      rowId: firstInRow,
+      columnId,
+    };
+    return cellShownText(reads.cellOnShowIn(cell), reads.decimalSign);
+  });
   return withDrawnFilterValues(reads, ownFilter, columnId, {
     listed: answer.values,
     areMoreLeftOut: answer.areMoreLeftOut,
@@ -570,7 +576,7 @@ export function readyFiltersOfColumn(
   );
   let doneTexts = column.values.filter(({ value }) => value?.kind === 'text' && isDoneStatus(value.value));
   let isOfTexts = column.kind === 'text' || column.kind === 'fewWords';
-  let singleRecordValues = column.values.filter((value) => value.records === 1 && value.userIds.length === 0);
+  let singleRecordValues = column.values.filter((value) => value.records === 1 && value.userId === null);
   let duplicatesChoice: QuickFilterOfColumn[] =
     isOfTexts && column.optionsOfDropdown === null && singleRecordValues.length * 2 > column.values.length
       ? [
@@ -608,7 +614,11 @@ export function readyFiltersOfColumn(
   ];
   let filterOfOtherColumns = filter === null ? null : filterOnKnownColumns(reads, table.sheetId, filter);
   return readyFilters.flatMap((readyFilter) => {
-    let answer = reads.filteredRows(table, filterReplacingColumn(filterOfOtherColumns, columnId, readyFilter.asked));
+    let answer: FilteredRowsAnswer | Refused | null = reads.ask({
+      kind: 'readFilteredRows',
+      table,
+      filter: filterReplacingColumn(filterOfOtherColumns, columnId, readyFilter.asked),
+    });
     if (answer?.kind !== 'filteredRows') return [];
     let { recordsInView } = answer;
     let isOfCounts = readyFilter.what === 'largest' || readyFilter.what === 'smallest';
@@ -999,7 +1009,10 @@ export function reduceOwnFilterList(state: PageState, reads: ReadsWithTextMeasur
   if (act.kind === 'giveUp') return endOwnFilterTrial(state, reads);
   let [ownFilterList, ownFilter] = [state.ownFilterList, ownFilterOfList(state)];
   if (ownFilterList === null || ownFilter === null) return state;
-  if (!(act.kind === 'type' || act.kind === 'pointAt' || act.kind === 'take') && (state.ownFilterTried !== null || ownFilterList.answer !== null))
+  if (
+    !(act.kind === 'type' || act.kind === 'pointAt' || act.kind === 'take') &&
+    (state.ownFilterTried !== null || ownFilterList.answer !== null)
+  )
     return reduceOwnFilterList(
       {
         ...endOwnFilterTrial(state, reads),
@@ -1021,7 +1034,7 @@ export function reduceOwnFilterList(state: PageState, reads: ReadsWithTextMeasur
     case 'tickAll':
     case 'tickNone': {
       let isTickedNow = act.kind === 'tickAll';
-      let { ticks = [], found = [] }: Partial<OwnFilterValues> = ownFilterList.values ?? {};
+      let { ticks: ticks = [], found: found = [] } = ownFilterList.values ?? {};
       let foundIndexes = new Set(found);
       return setFilterListTicks(
         state,
@@ -1031,31 +1044,42 @@ export function reduceOwnFilterList(state: PageState, reads: ReadsWithTextMeasur
       );
     }
     case 'type': {
-      let found = ownFilterList.values === null ? [] : indexesOfMatchingTexts(ownFilterList.values.texts, act.blank, act.words);
+      let value =
+        ownFilterList.values === null ? [] : indexesOfMatchingTexts(ownFilterList.values.texts, act.blank, act.words);
       let values =
         ownFilterList.values === null
           ? null
           : withDrawnFilterValues(reads, ownFilter, ownFilterList.c, {
               ...ownFilterList.values,
-              found,
+              found: value,
             });
       let {
         asked: askedInWords,
         isOnItsWay: areWordsOnTheirWay,
         isRead: areWordsRead,
-      } = readFilterListWords(reads, ownFilterList, act.words, found, state.viewerId);
+      } = readFilterListWords(
+        reads,
+        ownFilterList,
+        blankWhenFoldedSame(
+          act.words,
+          act.blank,
+          value.every((index) => ownFilterList.values?.texts[index] === null),
+        ),
+        value,
+        state.viewerId,
+      );
       let isTypedOn = act.words.startsWith(ownFilterList.words);
       let keepsAnswer = askedInWords === null && areWordsOnTheirWay && ownFilterList.isAnswerRead && isTypedOn;
       let answer = keepsAnswer ? ownFilterList.answer : askedInWords;
-      let typedState: PageState = {
+      let typedState = {
         ...state,
         ownFilterList: {
           ...ownFilterList,
-          values,
+          values: values,
           words: act.words,
-          answer,
+          answer: answer,
           isAnswerRead: keepsAnswer || areWordsRead,
-          areWordsOnTheirWay,
+          areWordsOnTheirWay: areWordsOnTheirWay,
         },
       };
       return answer === null ? endOwnFilterTrial(typedState, reads) : tryOwnFilterAsked(typedState, reads, answer);
@@ -1098,9 +1122,10 @@ export function reduceOwnFilterList(state: PageState, reads: ReadsWithTextMeasur
       return setOwnFilterConditions(
         state,
         reads,
-        ownFilterList.conditions.map(
-          (condition) =>
-            condition.key === act.key ? ownFilterConditionRow(reads, columnKind, condition.key, act.held, asks) : condition,
+        ownFilterList.conditions.map((condition) =>
+          condition.key === act.key
+            ? ownFilterConditionRow(reads, columnKind, condition.key, act.held, asks)
+            : condition,
         ),
         ownFilterList.join,
       );
@@ -1191,7 +1216,7 @@ export function ownFilterListView(state: PageState, reads: WorkbookReads): OwnFi
     join: ownFilterList.join,
     choices: ownFilterList.choices,
     isOfDays: columnKind === 'date',
-    mostCounted: reads.limitsOfConditionalFormats().largestCountInACondition,
+    mostCounted: reads.limits.largestCountInACondition,
     sort: ownFilterList.sort,
     canSortNow: recordCounts?.inView !== 0,
     areWordsOnTheirWay: ownFilterList.areWordsOnTheirWay,
@@ -1230,7 +1255,6 @@ export function ownFilterListView(state: PageState, reads: WorkbookReads): OwnFi
           ];
     }),
     records: state.ownFilterTried === null ? recordCounts : null,
-    isOnTrial: state.ownFilterTried !== null,
     column: columnLabelOfFilterTable(reads, ownFilter, columnId),
     values: ownFilterList.values?.drawn ?? null,
     areMoreLeftOut: ownFilterList.values?.areMoreLeftOut === true,
@@ -1273,13 +1297,20 @@ export const ownFilterOfList = (state: PageState): OwnFilter | null =>
   state.ownFilterList === null ? null : ownFilterByKey(state, state.ownFilterList.tableKey);
 export const conditionInputLimits = (reads: WorkbookReads, columnKind: KindOfAColumn): FilterInputLimits => ({
   numberTyped: (text: string) => numberTypedFor(reads, text, columnKind),
-  mostCounted: reads.limitsOfConditionalFormats().largestCountInACondition,
-  longestText: reads.limitsOfConditionalFormats().longestTextOfAConditionInCharacters,
+  mostCounted: reads.limits.largestCountInACondition,
+  longestText: reads.limits.longestTextOfAConditionInCharacters,
 });
 export const indexesOfMatchingTexts = (texts: readonly (string | null)[], blank: string, words: string): number[] => {
   let wordsLower = words.trim().toLowerCase();
   return texts.flatMap((text, index) => ((text ?? blank).toLowerCase().includes(wordsLower) ? [index] : []));
 };
+
+/** A value's words as matched when typed: folded and joined by single spaces. */
+export let foldedValueKey = (text: string): string => textWordsOf(foldWordForMatch(text)).join(' ');
+
+/** The words typed, or `'blank'` when they only name the blank and every value they find is blank. */
+export let blankWhenFoldedSame = (words: string, blank: string, areAllFoundBlank: boolean): string =>
+  areAllFoundBlank && foldedValueKey(words) !== '' && foldedValueKey(words) === foldedValueKey(blank) ? 'blank' : words;
 export const MAX_ROWS_TO_READ_SORT = 5000;
 export const DATE_QUICK_FILTERS: DueDatePreset[] = ['thisWeek', 'nextWeek', 'thisMonth', 'overdue'];
 export const asksOfOwnFilters = (conditions: readonly Pick<OwnFilterCondition, 'asks'>[]): CellCondition[] =>

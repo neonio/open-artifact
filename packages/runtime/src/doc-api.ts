@@ -40,7 +40,7 @@ export const DOC_API = {
 export const DOC_EVENT = 'doc';
 
 /** The doc's export formats. */
-export type DocExportFormat = 'markdown' | 'docx' | 'pdf' | 'html';
+export type DocExportFormat = 'markdown' | 'docx' | 'pdf' | 'html' | 'text';
 
 /** Paper sizes of a printed export. */
 export type DocPaper = 'a4' | 'letter';
@@ -183,6 +183,10 @@ export interface DocTabFrame {
   opId?: string;
   /** The blocks the write changed, added or removed (the agent's writes). */
   blocks?: string[];
+  /** The rev an agent's write named as the one it read (its `ifRev`): what the page wrote after it went unseen. */
+  base?: number;
+  /** The suggestions an agent's write withdrew. */
+  withdrawn?: string[];
 }
 
 /** The doc's name, tabs or display record changed. */

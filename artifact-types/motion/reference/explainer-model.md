@@ -27,7 +27,7 @@ A scene's picture is already a pure function of `t`. Make the mechanism one too,
   by `render`.
 - A large amount is a bar, a pattern or a level, not ten thousand shapes (paint.md, "Cost").
 
-`shared.js` holds the plan and its runner as paint.md shows; the facts, the model and the drawing every scene of the
+`shared.js` holds the plan as paint.md shows; the facts, the model and the drawing every scene of the
 tray shares go in `modules/shared-2-facts.js`, which runs after it:
 
 ```js

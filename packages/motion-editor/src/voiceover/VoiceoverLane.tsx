@@ -1,12 +1,14 @@
 import { memo, useEffect, useMemo, useRef, useState, type ReactElement } from 'react';
 import type { VoiceoverLine } from '@openartifactsai/motion-audio';
 import { cn } from '@openartifactsai/ui';
+import { takeHushSpans } from '@openartifactsai/motion-core';
+import { useLaidParts, useLaidRecord } from '../laid/state.ts';
 import { useComments } from '../comments/comments.ts';
 import { pause, seekTo } from '../engine/actions.ts';
 import { useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useUi } from '../stores/ui.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import type { LaneContext } from '../timeline/lanes.ts';
 import {
   DRAG_START_PX,
@@ -75,7 +77,7 @@ export function VoiceoverLane({ context }: { context: LaneContext }): ReactEleme
   const film = useFilm((s) => s.film);
   const live = useFilm((s) => s.stage === 'ready');
   const t = usePlayback((s) => s.time);
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   const atWork = useWorking((s) => s.activity === 'working');
   const commenting = useComments((s) => s.on);
   const locked = readOnly || atWork || commenting || !fresh;
@@ -88,7 +90,11 @@ export function VoiceoverLane({ context }: { context: LaneContext }): ReactEleme
   const [move, setMove] = useState<LineMove | null>(null);
   const waiting = move !== null && !move.moving;
   const keys = useMemo(() => (lines === null ? [] : lineKeys(lines)), [lines]);
-  const movable = useMemo(() => (film === null || lines === null ? new Set<string>() : movableTakes(film, lines)), [film, lines]);
+  const laidRecord = useLaidRecord();
+  const laidParts = useLaidParts();
+  // Under a heard take the agent's lines go unheard while its voice is off: they leave the lane with it.
+  const hushed = useMemo(() => takeHushSpans(laidRecord, laidParts), [laidRecord, laidParts]);
+  const movable = useMemo(() => (film === null || lines === null ? new Set<string>() : movableTakes(film, lines, laidRecord.items)), [film, lines, laidRecord]);
   const now = useRef({ lines, off: !live || locked, waiting });
   now.current = { lines, off: !live || locked, waiting };
 
@@ -169,6 +175,7 @@ export function VoiceoverLane({ context }: { context: LaneContext }): ReactEleme
         <div aria-hidden="true" className="absolute inset-y-0 rounded-md border border-dashed border-chrome-line" style={laneSpan(moved.at, moved.dur, across)} />
       ) : null}
       {lines.map((line, index) => {
+        if (hushed.some((span) => span.at < line.at + line.dur && span.at + span.dur > line.at)) return null;
         const held = move?.audio === line.audio;
         const at = held && move !== null ? move.to : line.at;
         const playing = t >= at && t < at + line.dur;

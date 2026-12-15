@@ -1,13 +1,17 @@
 /** Pieces shared by the section views. */
 
-import { MoreHorizontal, Pencil, Plus, Trash2 } from 'lucide-react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { TOKEN_NAME, addEntry, cleanName, familyEntries, freeTokenName, removeEntry, renameEntry, type RawEntry } from '@openartifactsai/design-system-core';
-import { Button, Dialog, Menu, MenuItem, IconButton, TextInput, cn, toast, isComposingKey } from '@openartifactsai/ui';
+import { addEntry, freeTokenName, storedTokenList, type RawEntry } from '@openartifactsai/design-system-core';
+import { Button, Menu, blurredWithWindow, cn, isComposingKey, shortcutLetter } from '@openartifactsai/ui';
 import { useFiles } from '../state/files.ts';
 import { useModel } from '../state/model.ts';
 import { anchorId, useView, type Focus } from '../state/view.ts';
+import { storedStyleCount } from '../lib/type-edit.ts';
 import { editTokens } from '../services/edit.ts';
+import { announceAdded } from '../services/announce.ts';
+import { findPassage } from '../lib/search.ts';
 import { serializeAnchor } from '../lib/comment-anchors.ts';
 
 /** True when the viewer may edit. */
@@ -17,15 +21,39 @@ export function useEditable(): boolean {
   return !readOnly && !tokensError;
 }
 
+/** Counts in the section headings, including a single token, file or group. */
+export function counted(count: number, noun: 'component' | 'token' | 'file' | 'group' | 'text style'): string {
+  switch (noun) {
+    case 'component': return count === 1 ? uiText('1 component') : uiFormat`${count} components`;
+    case 'token': return count === 1 ? uiText('1 token') : uiFormat`${count} tokens`;
+    case 'file': return count === 1 ? uiText('1 file') : uiFormat`${count} files`;
+    case 'group': return count === 1 ? uiText('1 group') : uiFormat`${count} groups`;
+    case 'text style': return count === 1 ? uiText('1 text style') : uiFormat`${count} text styles`;
+  }
+}
+
+/** Keep the normal heading (including the author's note) and flag partially read families beside it. */
+function ReadCount({ family, shown }: { family: string; shown: number }) {
+  const { raw } = useModel();
+  const total = family === 'type' ? storedStyleCount(raw) : storedTokenList(family, raw[family])?.length ?? 0;
+  return total > shown ? <p className="mt-1 text-xs text-warning">{uiFormat`Showing ${shown} of ${total}`}</p> : null;
+}
+
 /** A section's title, description and actions. */
-export function PageHeader({ title, description, actions }: { title: string; description?: ReactNode; actions?: ReactNode }) {
+export function PageHeader({ title, description, actions, coverage }: {
+  title: string;
+  description?: ReactNode;
+  actions?: ReactNode;
+  coverage?: { family: string; shown: number };
+}) {
   return (
-    <div className="mb-6 flex items-end gap-4">
+    <div className="ds-heading mb-6 flex flex-wrap items-end justify-between gap-x-4 gap-y-3">
       <div className="min-w-0 flex-1">
         <h1 className="text-[22px] font-semibold tracking-tight text-fg">{title}</h1>
         {description ? <div className="mt-1 text-[13px] text-fg-muted">{description}</div> : null}
+        {coverage && <ReadCount {...coverage} />}
       </div>
-      {actions ? <div className="flex shrink-0 items-center gap-2">{actions}</div> : null}
+      {actions ? <div className="flex max-w-full flex-wrap items-center gap-2">{actions}</div> : null}
     </div>
   );
 }
@@ -41,7 +69,7 @@ export function TokenNotes({ filter }: { filter?: (message: string) => boolean }
       {notes.slice(0, 8).map((note, index) => (
         <p key={index}>{note.message}</p>
       ))}
-      {notes.length > 8 ? <p className="text-fg-muted">…and {notes.length - 8} more.</p> : null}
+      {notes.length > 8 ? <p className="text-fg-muted">{uiFormat`\u2026and ${notes.length - 8} more.`}</p> : null}
     </div>
   );
 }
@@ -67,6 +95,7 @@ export function InlineText({
 }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(value);
+  const opened = useRef(value);
   const ref = useRef<HTMLTextAreaElement>(null);
   useEffect(() => {
     if (!editing) setDraft(value);
@@ -84,8 +113,14 @@ export function InlineText({
         type="button"
         disabled={readOnly}
         onClick={() => {
+          opened.current = value;
+          setDraft(value);
           setEditing(true);
-          requestAnimationFrame(() => ref.current?.focus());
+          requestAnimationFrame(() => {
+            const field = ref.current;
+            field?.focus();
+            if (field) field.setSelectionRange(field.value.length, field.value.length);
+          });
         }}
         className={cn(
           'block w-full rounded px-1 -mx-1 text-left text-[12px] leading-snug disabled:cursor-default',
@@ -98,20 +133,25 @@ export function InlineText({
       </button>
     );
   }
-  const commit = (): void => {
-    setEditing(false);
+  const commit = (close = true): void => {
+    if (close) setEditing(false);
+    if (draft === opened.current) return;
+    opened.current = draft;
     if (draft.trim() !== value) onCommit(draft.trim());
   };
   return (
     <textarea
+      dir="auto"
       ref={ref}
       rows={1}
       value={draft}
       onChange={(event) => setDraft(multiline ? event.target.value : event.target.value.replace(/\n/g, ' '))}
-      onBlur={commit}
+      onBlur={(event) => { if (!blurredWithWindow(event.currentTarget)) commit(); }}
       onKeyDown={(event) => {
         if (isComposingKey(event.nativeEvent)) return;
-        if (event.key === 'Escape') {
+        if ((event.metaKey || event.ctrlKey) && !event.altKey && shortcutLetter(event) === 's') {
+          commit(false);
+        } else if (event.key === 'Escape') {
           setDraft(value);
           setEditing(false);
         } else if (event.key === 'Enter' && !(multiline && event.shiftKey)) {
@@ -127,18 +167,23 @@ export function InlineText({
 /** Scrolls to and highlights the anchor the view asks for, once rendered. */
 export function useAnchor(): void {
   const anchor = useView((s) => s.anchor);
+  const passage = useView((s) => s.passage);
   useEffect(() => {
     if (!anchor) return;
     const frame = requestAnimationFrame(() => {
-      const element = document.getElementById(anchor);
+      const root = document.getElementById(anchor);
+      const element = root && passage ? findPassage(root, passage) : root;
       if (element) {
         element.scrollIntoView({ block: anchor.startsWith('ds-page-') ? 'start' : 'center' });
-        if (!anchor.startsWith('ds-page-')) element.animate([{ boxShadow: '0 0 0 3px var(--color-accent, #3b82f6)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1400, easing: 'ease-out' });
+        if (!anchor.startsWith('ds-page-') && matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          element.dataset.located = '';
+          setTimeout(() => delete element.dataset.located, 1400);
+        } else if (!anchor.startsWith('ds-page-')) element.animate([{ boxShadow: '0 0 0 3px var(--color-accent, #3b82f6)' }, { boxShadow: '0 0 0 0 transparent' }], { duration: 1400, easing: 'ease-out' });
       }
       useView.getState().clearAnchor();
     });
     return () => cancelAnimationFrame(frame);
-  }, [anchor]);
+  }, [anchor, passage]);
 }
 
 /**
@@ -152,83 +197,34 @@ export function useFocusProps(focus: Focus) {
   return {
     'data-focused': active || undefined,
     'data-comment-item': serializeAnchor(focus),
+    onFocus: () => { if (!active) useView.getState().setFocus(focus); },
     onClick: () => useView.getState().setFocus(focus),
   };
-}
-
-/** Rename and delete for a token of a list family. */
-export function TokenMenu({ family, name }: { family: string; name: string }) {
-  const editable = useEditable();
-  const [renaming, setRenaming] = useState(false);
-  const [draft, setDraft] = useState(name);
-  if (!editable) return null;
-  const rename = (): void => {
-    const clean = cleanName(draft);
-    if (!clean || !TOKEN_NAME.test(clean)) {
-      toast.add({ title: 'Token names use letters, digits, - _ and .' });
-      return;
-    }
-    editTokens((raw) => {
-      if (clean !== name && Object.keys(raw).some((key) => familyEntries(raw, key).some((entry) => cleanName(entry.name) === clean))) {
-        toast.add({ title: `${clean} already exists` });
-        return raw;
-      }
-      return renameEntry(raw, family, name, clean);
-    });
-    setRenaming(false);
-  };
-  return (
-    <>
-      <Menu trigger={<IconButton size="sm" label={`${name} options`} icon={<MoreHorizontal className="size-3.5" />} />} align="end">
-        <MenuItem
-          icon={<Pencil className="size-3.5" />}
-          onSelect={() => {
-            setDraft(name);
-            setRenaming(true);
-          }}
-        >
-          Rename
-        </MenuItem>
-        <MenuItem danger icon={<Trash2 className="size-3.5" />} onSelect={() => editTokens((raw) => removeEntry(raw, family, name))}>
-          Delete
-        </MenuItem>
-      </Menu>
-      <Dialog
-        open={renaming}
-        onOpenChange={setRenaming}
-        title={`Rename ${name}`}
-        description={family === 'color' || family === 'shadow' ? 'Aliases that point at it follow the new name. Designs that use the old variable need updating.' : 'Designs that use the old variable need updating.'}
-        footer={
-          <>
-            <Button onClick={() => setRenaming(false)}>Cancel</Button>
-            <Button variant="primary" onClick={rename}>
-              Rename
-            </Button>
-          </>
-        }
-      >
-        <TextInput autoFocus value={draft} onChange={(event) => setDraft(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && !isComposingKey(event.nativeEvent) && rename()} />
-      </Dialog>
-    </>
-  );
 }
 
 /** "Add token" for a list family. */
 export function AddTokenButton({ family, stem, entry }: { family: string; stem: string; entry: Omit<RawEntry, 'name'> }) {
   const editable = useEditable();
-  const { raw } = useModel();
   if (!editable) return null;
   return (
     <Button
       icon={<Plus className="size-3.5" />}
+      // A held Enter adds one token, not one per key repeat.
+      onKeyDown={(event) => {
+        if (event.key === 'Enter' && event.repeat) event.preventDefault();
+      }}
       onClick={() => {
-        const name = freeTokenName(raw, family, stem);
-        editTokens((current) => addEntry(current, family, { name, ...entry }));
+        let name = '';
+        if (!editTokens((current) => {
+          name = freeTokenName(current, family, stem);
+          return addEntry(current, family, { name, ...entry });
+        })) return;
+        announceAdded(name);
         useView.getState().setFocus({ kind: 'token', family, name });
         useView.getState().go(useView.getState().section, anchorId('token', name));
       }}
     >
-      Add token
+      {uiText('Add token')}
     </Button>
   );
 }

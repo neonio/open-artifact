@@ -47,6 +47,7 @@ export class AssetCache {
   private readonly blobs = new Map<string, Promise<Blob | null>>();
   private readonly urls = new Map<string, Promise<string | null>>();
   private readonly pictures = new Map<string, Promise<OfficePicture | null>>();
+  private readonly paints = new Map<string, Promise<'ok' | 'missing' | 'format'>>();
 
   private readonly resolveSrc: (src: string) => string;
 
@@ -75,6 +76,24 @@ export class AssetCache {
       this.blobs.set(url, pending);
     }
     return pending;
+  }
+
+  /** Check decoding as well as the media type. An HTML error page can have status 200. */
+  textPicture(src: string): Promise<'ok' | 'missing' | 'format'> {
+    const url = this.url(src);
+    let check = this.paints.get(url);
+    if (!check) {
+      check = this.blob(url).then(async (blob): Promise<'ok' | 'missing' | 'format'> => {
+        if (!blob) return 'missing';
+        if (!/^image\/(png|jpeg|gif|webp|avif|svg\+xml)(?:;|$)/i.test(blob.type)) return 'format';
+        const decoded = await decodePicture(blob);
+        if (!decoded) return 'missing';
+        if ('close' in decoded) decoded.close();
+        return 'ok';
+      }).catch(() => 'missing' as const);
+      this.paints.set(url, check);
+    }
+    return check;
   }
 
   /** The file as a `data:` URL, or null. */

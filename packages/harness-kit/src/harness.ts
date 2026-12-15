@@ -51,6 +51,7 @@ import {
 } from '@openartifactsai/protocol';
 import { HarnessClient, NO_REPLY, type HarnessConnectionState } from './client.ts';
 import { api, ensureDaemon, readDaemon, restartDaemon, stopDaemon, type EnsureDaemonOptions } from './daemon.ts';
+import { realOrResolved } from './runtimes.ts';
 import { envValue } from './legacy.ts';
 import { commands, keepSkillInstalled, type InstallSkillOptions, type InstallSkillResult } from './skill.ts';
 import { contextBlock, readContext, type ArtifactContext } from './context.ts';
@@ -171,7 +172,11 @@ export interface HarnessOptions {
   rules?: string;
   /** More of the harness's profile, reported in `hello` (`nudge` is never sent). */
   profile?: Omit<Partial<HarnessProfile>, 'nudge' | 'name' | 'source'>;
-  /** The runtime the harness carries (`@openartifactsai/cli`): it starts the daemon when none runs. */
+  /**
+   * The runtime the harness carries (`@openartifactsai/cli`): it starts the daemon when none runs. One declared
+   * `update: "bundled"` is in a folder the app's package manager replaces in place, so it starts from its copy in
+   * `<home>/runtime/<version>/` (`OwnRuntime.copy`).
+   */
   runtime?: HarnessRuntime;
   /**
    * How the harness embeds pages, when it shows them itself (`open`). `remote` is what it does with a remote type's
@@ -521,6 +526,10 @@ export async function createHarness(options: HarnessOptions): Promise<Harness> {
   // The harness's runtime is one candidate: the newest compatible runtime on this computer starts (`runtimes.ts`);
   // `daemon.bin` and $OPEN_ARTIFACTS_DAEMON_BIN override the choice.
   if (!daemon.bin && !daemon.own && options.runtime?.dir) daemon.own = { dir: options.runtime.dir.replace(/[\\/]+$/, ''), version: options.runtime.version };
+  // The app's package manager updates a `bundled` runtime by replacing its folder: the daemon runs from a copy of it.
+  if (daemon.own?.dir && daemon.own.copy === undefined && options.runtime?.update === 'bundled' && options.runtime.dir && realOrResolved(daemon.own.dir) === realOrResolved(options.runtime.dir.replace(/[\\/]+$/, ''))) {
+    daemon.own = { ...daemon.own, copy: true };
+  }
   if (!daemon.version && options.runtime?.version) daemon.version = options.runtime.version;
 
   const listeners = {

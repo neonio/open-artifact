@@ -51,6 +51,8 @@ export interface ArtifactRecord {
   owner: SessionRef | null;
   createdBy: Pick<SessionRef, 'harness' | 'session'> | null;
   title: string;
+  /** File title seen when the person named a page or custom type. Absent until then, null for a file without a title. */
+  manualTitleSource?: string | null;
   createdAt: string;
   updatedAt: string;
   pinnedAt: string | null;
@@ -183,9 +185,25 @@ export interface ArtifactView {
    * session's current turn works on this artifact (it named, made, opened or wrote it, or took a wake for it), so its
    * pages show the agent at work; a turn about something else leaves it `false`. `wakes`: the daemon can wake this
    * session when it is idle (its app's nudge is ready, or its Orca pane is known), so the Shell does not call it offline.
-   * Left out by older daemons.
+   * `agentName`: what its app calls its agent (`Antigravity`, `Claude`). `sessionTitle`, `model` and `effort`: the
+   * session's title in its app, the model it works with and its reasoning effort, as its profile's `sessionInfo` reads
+   * them from the app's own records on this computer (`SessionInfo`); each left out when not known. Left out by
+   * older daemons.
    */
-  owner: (SessionRef & { live: boolean; status: OwnerStatus; wakeMode?: 'draft'; harnessTitle?: string; working?: boolean; wakes?: boolean }) | null;
+  owner:
+    | (SessionRef & {
+        live: boolean;
+        status: OwnerStatus;
+        wakeMode?: 'draft';
+        harnessTitle?: string;
+        agentName?: string;
+        sessionTitle?: string;
+        model?: string;
+        effort?: string;
+        working?: boolean;
+        wakes?: boolean;
+      })
+    | null;
   pinned: boolean;
   createdAt: string;
   updatedAt: string;
@@ -204,7 +222,14 @@ export interface ArtifactView {
    * picture of the page when its files change. A cloud host leaves it out.
    */
   thumbnailPicked?: boolean;
-  /** Shared on the LAN. */
+  /**
+   * Set by the daemon: a page names a second picture for the dark scheme (`<link rel="artifact-thumbnail"
+   * media="(prefers-color-scheme: dark)">`); the thumbnail address with `scheme=dark` answers with it.
+   */
+  thumbnailDark?: boolean;
+  /** Set by the daemon: what a page says it is (its `<meta name="description">`), which search matches besides the title. */
+  description?: string;
+  /** On a site: others can reach it directly or through a folder. On this computer: shared on the LAN. */
   shared: boolean;
   /** A type server has the page open. */
   open: boolean;
@@ -277,6 +302,8 @@ export interface CloudAskAnswer {
 /** `GET /api/open-artifacts.artifact?id=`: one artifact with its folder size. */
 export interface ArtifactDetail extends ArtifactView {
   bytes: number;
+  /** A site's current decisions for this visitor, refreshed with the artifact even when Share is closed. */
+  permissions?: { ask: boolean; export: boolean };
 }
 
 /** State of a type's local server. */
@@ -435,6 +462,8 @@ export type LibraryEvent =
       state: RequestState;
       at?: string;
       text?: string;
+      /** The names of the images attached to it in the Ask pane. */
+      images?: string[];
       reply?: string;
       repliedAt?: string;
     }
@@ -558,6 +587,8 @@ export interface StartSessionRequest {
   effort?: string;
   /** `true`: the artifact may have an owner session, which it leaves for the new one. As `artifacts.assign`'s. */
   move?: boolean;
+  /** Images the first message names, as `artifacts.ask`'s `attachments`. */
+  attachments?: string[];
 }
 
 /** {@link StartSessionRequest}'s answer. `session`: the new session, now the artifact's owner, when the app said its id. */
@@ -682,7 +713,11 @@ export interface ThumbnailViewRequest {
 export interface AskRequest {
   id: string;
   text: string;
+  /** For a local hand-over, the person's words before the Shell's take-over prompt (empty for the prompt alone). */
+  userText?: string;
   label?: string;
+  /** Images to send with it: the ids `artifacts.attach` answered for this artifact (at most `ASK_ATTACHMENT_MAX`). */
+  attachments?: string[];
 }
 
 /**
@@ -817,6 +852,12 @@ export const LIBRARY_ROUTES = {
   folderShare: 'folder.share',
   delete: 'artifacts.delete',
   ask: 'artifacts.ask',
+  /**
+   * `POST ?id=&name=`, the bytes of an image (`Content-Type: application/octet-stream`): kept for a message of the Ask
+   * pane, answered as {@link AskAttachmentResult}. From this daemon's own Shell only (or the CLI's token), never from
+   * inside an agent's session. See `ask-attachments.ts`.
+   */
+  attach: 'artifacts.attach',
   adopt: 'artifacts.adopt',
   tools: 'tools',
   /**

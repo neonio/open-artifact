@@ -166,7 +166,7 @@ pub fn as_new_sheet(
             }
             ops.push(Op::SetDropdowns {
                 sheet_id: sheet_id.clone(),
-                dropdowns: vec![DropdownToSet { dropdown_id: id.clone(), options: Some(made.clone()) }],
+                dropdowns: vec![DropdownToSet { dropdown_id: id.clone(), options: Some(made.clone()), allows_several: false }],
             });
             ops.push(Op::SetCellFormats {
                 sheet_id: sheet_id.clone(),

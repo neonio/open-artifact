@@ -8,7 +8,7 @@
  */
 import type { Mark, Node as PMNode } from 'prosemirror-model';
 import type { Transaction } from 'prosemirror-state';
-import { schema } from '../editor/schema.ts';
+import { isSuggestionMark, schema } from '../editor/schema.ts';
 
 export interface FindMatch {
   from: number;
@@ -133,14 +133,23 @@ export function matchAtOrAfter(matches: readonly FindMatch[], pos: number): numb
 
 /** A match that is part of an open suggestion or an unwritten section: it is left as it is until that is decided. */
 export function isFrozen(doc: PMNode, match: FindMatch): boolean {
-  const { suggestIns, suggestDel } = schema.marks;
-  if (doc.rangeHasMark(match.from, match.to, suggestIns!) || doc.rangeHasMark(match.from, match.to, suggestDel!)) return true;
+  if (heldBySuggestion(doc, match)) return true;
   const $from = doc.resolve(match.from);
   for (let depth = $from.depth; depth > 0; depth--) {
     const node = $from.node(depth);
     if (node.attrs.suggestId != null || node.type === schema.nodes.pending) return true;
   }
   return false;
+}
+
+/** Words of an open suggestion in the match: any suggestion mark on them. */
+function heldBySuggestion(doc: PMNode, { from, to }: FindMatch): boolean {
+  let held = false;
+  doc.nodesBetween(from, to, node => {
+    held ||= node.marks.some(isSuggestionMark);
+    return !held;
+  });
+  return held;
 }
 
 /** The marks the replacement takes: the match's first character's, less a mark that ends there and would not grow. */

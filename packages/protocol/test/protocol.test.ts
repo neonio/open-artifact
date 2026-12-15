@@ -208,6 +208,38 @@ test('titleInHtml: the first <title>, entities decoded and white space folded; t
   assert.equal(titleInFile('doc.json', '{"title":"Doc"}', '/title'), 'Doc');
 });
 
+test('descriptionInHtml: the head\'s <meta name="description">, decoded and folded; none in the body', async () => {
+  const { descriptionInHtml } = await import('../src/title-from.ts');
+  assert.equal(descriptionInHtml('<head><meta charset=utf-8><META Name="Description" content="Where &quot;we&quot; eat,\n  weekly."></head>'), 'Where "we" eat, weekly.');
+  assert.equal(descriptionInHtml("<meta content='single quoted' name=description>"), 'single quoted');
+  assert.equal(descriptionInHtml('<head><meta name="description" content="  "></head>'), undefined);
+  assert.equal(descriptionInHtml('<head></head><body><meta name="description" content="late"></body>'), undefined);
+  assert.equal(descriptionInHtml(`<meta name="description" content="${'x'.repeat(900)}">`)?.length, 600);
+});
+
+test('thumbnailLinksInHtml: artifact-thumbnail links, light and dark, only relative paths inside the folder', async () => {
+  const { thumbnailLinksInHtml } = await import('../src/title-from.ts');
+  assert.deepEqual(
+    thumbnailLinksInHtml('<link rel="artifact-thumbnail" href="./thumb.png"><link rel="icon artifact-thumbnail" media="(prefers-color-scheme: dark)" href="img/dark.jpg">'),
+    { light: 'thumb.png', dark: 'img/dark.jpg' },
+  );
+  assert.deepEqual(thumbnailLinksInHtml('<link rel="icon" href="a.png"><link rel="artifact-thumbnail" href="https://cdn.example/a.png">'), {});
+  for (const href of ['/abs.png', '../out.png', 'a/../../b.png', '#x', 'thumb.png?v=2', 'data:image/png;base64,AA']) {
+    assert.deepEqual(thumbnailLinksInHtml(`<link rel="artifact-thumbnail" href="${href}">`), {}, href);
+  }
+  assert.deepEqual(thumbnailLinksInHtml(`${' '.repeat(9000)}<link rel="artifact-thumbnail" href="late.png">`), {});
+  assert.deepEqual(thumbnailLinksInHtml('<link rel="artifact-thumbnail" media="print" href="p.png">'), {});
+});
+
+test('PAGE_FRAGMENT: a page\'s own view names, not comments nor the names the Shell keeps', async () => {
+  const { PAGE_FRAGMENT } = await import('../src/shell.ts');
+  for (const ok of ['#pricing', '#step-2', '#a.b_c~d']) assert.ok(PAGE_FRAGMENT.test(ok), ok);
+  for (const no of ['#', 'pricing', '#comment-c1', '#sidebar', '#settings', '#customize', '#upgrade', '#downloads', '#a b', '#a/b', '#' + 'a'.repeat(129)]) {
+    assert.ok(!PAGE_FRAGMENT.test(no), no);
+  }
+  assert.ok(PAGE_FRAGMENT.test('#settings-panel'));
+});
+
 test('page capabilities: the shape a page may declare, and what it declares', async () => {
   const { capabilitiesProblem, declaredCapabilities, FRAME_BACKED_CAPABILITIES, FRAME_STUBBED_CAPABILITIES } = await import('../src/page-capabilities.ts');
   assert.equal(capabilitiesProblem({}), null);

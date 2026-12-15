@@ -7,45 +7,49 @@
  * `run-as-actions.ts`.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
+import { plural } from './words.ts';
 import type { ConnectorShareMark } from '@openartifactsai/data-core';
 import { useDocument } from '../state/document.ts';
 
 /* ---- words ------------------------------------------------------------------------------------------------------- */
 
-export const LOAD_DATA_USING_LABEL = 'Load data using';
-export const EACH_VIEWER_LABEL = 'Each viewer';
-export const EACH_VIEWER_DESCRIPTION = 'This artifact uses each viewer’s own connectors.';
-export const YOUR_ACCESS_LABEL = 'Your access';
-export const YOUR_ACCESS_DESCRIPTION = 'This artifact lets everyone use your connector access.';
-export const YOU_SHORT_LABEL = 'You';
-export const SOMEONE_ELSE_LABEL = 'Someone else';
-export const BETA_LABEL = 'Beta';
-export const YOUR_ACCESS_NOTE = 'With Your access, permission is granted only to the exact queries needed.';
-export const CANT_PICK_OTHERS_MESSAGE = 'You can’t pick someone else’s access.';
-export const NOTHING_SHAREABLE_MESSAGE = 'None of these queries can be shared as written.';
-export const LOCKED_IN_VIEW_MESSAGE = 'Whose access it uses can’t be changed in this view.';
-export const EDITORS_ONLY_MESSAGE = 'Only editors can change this, and not while viewing a draft.';
-export const SHARE_LABEL = 'Share';
+export const LOAD_DATA_USING_LABEL = uiText('Load data using');
+export const THEIR_ACCESS_LABEL = uiText('Their access');
+export const EACH_VIEWER_LABEL = uiText('Each viewer');
+export const EACH_VIEWER_DESCRIPTION = uiText('Viewers use their own connections. Local network guests have no connectors.');
+export const YOUR_ACCESS_LABEL = uiText('Your access');
+export const YOUR_ACCESS_DESCRIPTION = uiText('This artifact lets everyone use your connector access.');
+export const FULL_RESULTS_NOTE = uiText('Anyone who opens this dashboard can see the full results, including data outside the charts.');
+export const YOU_SHORT_LABEL = uiText('You');
+export const SOMEONE_ELSE_LABEL = uiText('Someone else');
+export const BETA_LABEL = uiText('Beta');
+export const YOUR_ACCESS_NOTE = uiText('With Your access, permission is granted only to the exact queries needed.');
+export const CANT_PICK_OTHERS_MESSAGE = uiText('You can\u2019t pick someone else\u2019s access.');
+export const NOTHING_SHAREABLE_MESSAGE = uiText('None of these queries can be shared as written.');
+export const LOCKED_IN_VIEW_MESSAGE = uiText('Whose access it uses can\u2019t be changed in this view.');
+export const EDITORS_ONLY_MESSAGE = uiText('Only editors can change this, and not while viewing a draft.');
+export const SHARE_LABEL = uiText('Share');
 
-export const othersAccessLabel = (name: string): string => (name === '' ? 'Someone else’s access' : `${name}’s access`);
-export const replacesAccessDescription = (name: string): string => `Replaces ${name === '' ? 'someone else' : name}’s access with yours.`;
+export const othersAccessLabel = (name: string): string => (name === '' ? uiText('Someone else\u2019s access') : uiFormat`${name}\u2019s access`);
+export const replacesAccessDescription = (name: string): string => uiFormat`Replaces ${name === '' ? uiText('someone else') : name}\u2019s access with yours.`;
 export const usesSharedAccessDescription = (name: string): string =>
-  `Uses ${name === '' ? 'someone else' : name}’s connector access for the exact queries they shared.`;
+  uiFormat`Uses ${name === '' ? uiText('someone else') : name}\u2019s connector access for the exact queries they shared.`;
 export const runAsTriggerLabel = (connector: string, access: string): string => `${connector}: ${LOAD_DATA_USING_LABEL} ${access}`;
 
-const queries = (count: number): string => `${count} ${count === 1 ? 'query' : 'queries'}`;
+const queries = (count: number): string => plural(count, 'query', 'queries');
 
 /** "You’re sharing access to 3 queries." and the like. */
 export function describeSharingLine(mark: ConnectorShareMark, mine: boolean, count: number): string {
-  if (mine) return `You’re sharing access to ${queries(count)}.`;
-  return `${mark.name === '' ? SOMEONE_ELSE_LABEL : mark.name} is sharing access to ${queries(count)}.`;
+  if (mine) return uiFormat`You\u2019re sharing access to ${queries(count)}.`;
+  return uiFormat`${mark.name === '' ? SOMEONE_ELSE_LABEL : mark.name} is sharing access to ${queries(count)}.`;
 }
 
-export const shareFailedMessage = (connector: string): string => `Couldn’t share ${connector} access. Try again, or reload the whole page.`;
-export const unshareFailedMessage = (connector: string): string => `Couldn’t stop sharing ${connector} access. Try again, or reload the whole page.`;
+export const shareFailedMessage = (connector: string): string => uiFormat`Couldn\u2019t share ${connector} access. Try again, or reload the whole page.`;
+export const unshareFailedMessage = (connector: string): string => uiFormat`Couldn\u2019t stop sharing ${connector} access. Try again, or reload the whole page.`;
 export const sharedAsWrittenMessage = (connector: string): string =>
-  `${connector} access can’t be shared with its queries as written. Ask the agent to check them.`;
+  uiFormat`${connector} access can\u2019t be shared with its queries as written. Ask the agent to check them.`;
 
 /* ---- who --------------------------------------------------------------------------------------------------------- */
 

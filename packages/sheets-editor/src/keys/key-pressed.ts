@@ -10,16 +10,7 @@ import {
   isTurnUndoOfferFrontmost,
   escapeInCellsDoes,
 } from '../state/escape.ts';
-import {
-  takeOfferLitAlone,
-  waitForFormula,
-  moveOfferLight,
-  chooseOfferRow,
-  entryWithOfferRowFormula,
-  waveFormulaOfferOff,
-  stopAskingForFormula,
-  goBackToWords,
-} from '../formulas/from-words/actions.ts';
+import { moveOfferLight, chooseOfferRow, waveFormulaOfferOff, stopAskingForFormula, goBackToWords } from '../formulas/from-words/actions.ts';
 import {
   doesTabAcceptWordsOffered,
   wordsOfferedNow,
@@ -27,55 +18,22 @@ import {
   refreshWordsOffered,
   matchingWordsOffered,
 } from '../editor/words-offered.ts';
-import { withNoEffects, withFormulasLeftToWorkOut, clearPassingNotice, NAVIGATING_MODE, isMenuHoldingField } from '../state/transitions.ts';
-import {
-  isPeopleCellEditedWithoutList,
-  peopleChipsOfListCell,
-  refreshPeopleList,
-  moveInPeopleList,
-  peopleListRows,
-  indexOfPeopleListRowGoneTo,
-  shouldWaitForPeopleOnEnter,
-  stepOffUnderAgent,
-  isEnterHeldInPeopleList,
-  isAskAgentRowBusy,
-  peopleListRowKey,
-  takePeopleListRow,
-  chipGoneToInPeopleCell,
-  removePersonFromCell,
-  stepAmongPeopleChips,
-  withPeopleChipGoneTo,
-  caretInEntryOutsideChips,
-  isEntryAmongPeople,
-} from '../chips/people-list.ts';
-import { withDropWhatIsHeld, ARROW_KEY_MOVES, entryAtCaretOf, caretInEntryOf, LINE_EDITS_OF_COMMAND, keyActOf } from './key-acts.ts';
+import { withNoEffects, withFormulasLeftToWorkOut, isMenuHoldingField } from '../state/transitions.ts';
+import { peopleChipsOfListCell, refreshPeopleList, moveInPeopleList, peopleListRows, indexOfPeopleListRowGoneTo, shouldWaitForPeopleOnEnter, isAskAgentRowBusy, peopleListRowKey, takePeopleListRow, caretInEntryOutsideChips, isEntryAmongPeople } from '../chips/people-list.ts';
+import { ARROW_KEY_MOVES, entryAtCaretOf, caretInEntryOf, LINE_EDITS_OF_COMMAND, keyActOf, isFontSizeStepAct } from './key-acts.ts';
 import { walkWithinSelection, withRangeWalked } from '../selection/walk-range.ts';
 import { scrollThroughTallCell, scrollToTallCellStart } from '../grid/tall-cells.ts';
 import { nextTabRun, cellBelowTabRunStart } from '../selection/tab-run.ts';
 import { withLineAddedAfterEntry } from '../editor/add-line-at-end.ts';
 import { cellAfterKeyMove, extendSelectionByKey, selectAllCells, selectWholeLines } from '../selection/keyboard.ts';
 import { isCheckboxFormat } from '../chips/checkboxes.ts';
-import { activeAnchorCell, moveActiveCellTo, isSameCell, scrollToShowActiveCell, selectedArea, selectionKindOf } from '../selection/model.ts';
+import { activeAnchorCell, moveActiveCellTo, isSameCell, scrollToShowActiveCell, selectedArea, selectionKindOf, isSearchingSeveralOptions, selectionAreaAndKind } from '../selection/model.ts';
 import { isColumnPick, moveFunctionListHighlight, pickFunctionListRow, shutFunctionList } from '../formulas/autocomplete.ts';
 import { isEntryWorkPending } from '../editor/unanswered-entries.ts';
-import {
-  withoutOtherRanges,
-  refuseWhenSeveralRanges,
-  oneRangeActOfCommand,
-  actOnEveryRange,
-} from '../selection/several-ranges.ts';
+import { withoutOtherRanges, refuseWhenSeveralRanges, oneRangeActOfCommand, actOnEveryRange, allRangesOf } from '../selection/several-ranges.ts';
 import { jumpOrExtendSelection } from '../selection/jumps.ts';
 import { selectTableOrAll } from '../selection/table-select.ts';
-import {
-  dropdownAtActiveCell,
-  openDropdownList,
-  dropdownListRows,
-  highlightDropdownRow,
-  pickDropdownRow,
-  closeDropdownList,
-  openCardOfHighlighted,
-  closeSidePane,
-} from '../chips/dropdowns.ts';
+import { dropdownAtActiveCell, openDropdownList, dropdownListRows, highlightDropdownRow, pickDropdownRow, closeDropdownList, openCardOfHighlighted, closeSidePane, doesDropdownAllowSeveral } from '../chips/dropdowns.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
 import {
   letArrowsActOnCells,
@@ -87,15 +45,7 @@ import {
 } from '../editor/start-entry.ts';
 import { stepListIndex } from '../ui/list-cards.ts';
 import { menuItemKey } from '../chips/dropdown-options.ts';
-import {
-  commitEntryAndMove,
-  leaveEntryEditing,
-  stopAskingForFix,
-  commitProposedFix,
-  toggleEntryCheckboxAndSave,
-  typedTextNotice,
-  commitEntryToSelection,
-} from '../editor/commit-entry.ts';
+import { commitEntryAndMove, leaveEntryEditing, stopAskingForFix, commitProposedFix, toggleEntryCheckboxAndSave, typedTextNotice, commitEntryToSelection, undoOrRedoOpenEntrySaves } from '../editor/commit-entry.ts';
 import { moveInListCard, takeListCardRow, shutListCard, goIntoListCard, popupOverEntry } from '../state/list-cards.ts';
 import { moveInTimeList } from '../editor/time-list.ts';
 import { clearCellsOrDropdown } from '../selection/cells-seen.ts';
@@ -110,7 +60,7 @@ import { movePointedReference, toggleArrowsTarget } from '../formulas/reference-
 import { withEntryText } from '../editor/text-looks.ts';
 import { openContextMenu } from '../ui/menu.ts';
 import { layoutOfView } from '../grid/layout.ts';
-import { deleteSelectedRows, deleteSelectedLines } from '../edits/rows-out-of-view.ts';
+import { deleteSelectedRows, deleteSelectedLines, confirmDeleteOfHiddenLines } from '../edits/rows-out-of-view.ts';
 import { insertRowsOrColumns } from '../edits/insert-lines.ts';
 import { actOnOutlineGroups, outlineAxisForAct } from '../grid/outline-groups.ts';
 import { addSheetAfter } from '../state/sheet-tabs.ts';
@@ -124,7 +74,7 @@ import { closeFind } from '../ui/find.ts';
 import { letGoOfCopiedCells } from '../state/copied-cells.ts';
 import { isAgentOfferPendingOrAsked } from '../format/conditional/pane-state.ts';
 import { actInConditionalFormats } from '../format/conditional/pane-reducer.ts';
-import { hideExplainedCard } from '../state/explained-under-cell.ts';
+import { hideExplainedCard, chipIdsOfCell, chipGoneToInCell, removeChipGoneTo, closeChipLists, chipStepByKey, withChipGoneTo } from '../state/explained-under-cell.ts';
 import { canEditLinkAtActiveCell } from '../links/link-form.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -143,14 +93,12 @@ export function pressSpaceInCell(state: PageState, reads: ReadsWithTextMeasurer)
 }
 export function stepKeyPressed(state: PageState, keyEvent: KeyPressed, context: PageContext, isFromWordsOffer = false): PageTransition {
   let { reads } = context;
-  let stateBackInCells = state.isSteppedOutOfCells && doesKeyStepBackIntoCells(keyEvent.key) ? stepBackIntoCells(state) : state;
-  let stateInCells = keyEvent.key === 'Enter' && !keyEvent.isAltHeld ? takeOfferLitAlone(stateBackInCells, reads) : stateBackInCells;
+  let stateInCells = state.isSteppedOutOfCells && doesKeyStepBackIntoCells(keyEvent.key) ? stepBackIntoCells(state) : state;
   let wordsAccepted: string | null =
     isFromWordsOffer || doesTabAcceptWordsOffered(stateInCells, keyEvent) ? (wordsOfferedNow(stateInCells)?.offered ?? null) : null;
   let stateAfterWords = wordsAccepted === null ? stateInCells : acceptWordsOffered(stateInCells);
   const act = keyActInState(stateAfterWords, keyEvent, context);
   if (act === null) return withNoEffects(stateAfterWords);
-  if (keyEvent.hasWaitedForPeople === true && isPeopleCellEditedWithoutList(stateAfterWords, reads)) return withDropWhatIsHeld(stateAfterWords);
   let isRepeatableAct =
     (act.kind === 'move' && keyEvent.key !== 'Enter') ||
     act.kind === 'extendSelection' ||
@@ -163,7 +111,7 @@ export function stepKeyPressed(state: PageState, keyEvent: KeyPressed, context: 
     act.kind === 'moveInTimeList' ||
     act.kind === 'moveInFunctionList' ||
     (act.kind === 'actOnLists' && act.key === 'backspace');
-  if (keyEvent.isRepeat && !isRepeatableAct) return withNoEffects(act.kind === 'waitForFormula' ? waitForFormula(stateAfterWords) : stateAfterWords);
+  if (keyEvent.isRepeat && !isRepeatableAct) return withNoEffects( stateAfterWords);
   const isTabOrEnterMove =
     (keyEvent.key === 'Tab' || keyEvent.key === 'Enter') && 'columnDelta' in act && (act.rowDelta !== 0 || act.columnDelta !== 0);
   let walkWithin = isTabOrEnterMove ? walkWithinSelection(stateAfterWords, reads, act) : null;
@@ -212,7 +160,9 @@ export function stepKeyAct(
 ): PageTransition {
   let { reads } = context;
   let targetOfMove = (move: KeyMove): CellId =>
-    walkedTo ?? (keyEvent.key === 'Enter' && move.rowDelta === 1 ? cellBelowTabRunStart(state, reads) : null) ?? cellAfterKeyMove(state, reads, move);
+    walkedTo ??
+    (keyEvent.key === 'Enter' && move.rowDelta === 1 ? cellBelowTabRunStart(state, reads) : null) ??
+    cellAfterKeyMove(state, reads, move);
   if (
     (act.kind === 'sumUp' ||
       ((act.kind === 'enterToday' || act.kind === 'enterCurrentTime') &&
@@ -225,11 +175,19 @@ export function stepKeyAct(
     return withFormulasLeftToWorkOut(state, keyEvent);
   switch (act.kind) {
     case 'move':
-      return withNoEffects(moveActiveCellTo(walkedTo === null ? withoutOtherRanges(state) : state, reads, targetOfMove(act)));
+      return withNoEffects(
+        moveActiveCellTo(walkedTo === null ? withoutOtherRanges(state) : state, reads, targetOfMove(act)),
+      );
     case 'extendSelection':
       return withNoEffects(extendSelectionByKey(state, reads, act));
     case 'jump': {
-      let jumped = jumpOrExtendSelection(act.isExtending ? state : withoutOtherRanges(state), reads, act.to, act.isExtending);
+      let jumped = jumpOrExtendSelection(
+        act.isExtending ? state : withoutOtherRanges(state),
+        reads,
+        act.to,
+        act.isExtending,
+        context.isPolishOn,
+      );
       let atTallCellStart = act.to.kind === 'page' && !act.isExtending ? scrollToTallCellStart(state, reads) : state;
       if (atTallCellStart === state) return withNoEffects(jumped);
       if (isSameCell(jumped.activeCell, state.activeCell))
@@ -252,31 +210,41 @@ export function stepKeyAct(
     case 'openCell': {
       let checkboxesToggled = toggleCheckboxesByKey(state, 'enter', reads);
       if (checkboxesToggled !== null) return checkboxesToggled;
-      if (dropdownAtActiveCell(state, reads) !== null) return withNoEffects(openDropdownList(scrollToShowActiveCell(state, reads), reads));
+      if (dropdownAtActiveCell(state, reads) !== null)
+        return withNoEffects(openDropdownList(scrollToShowActiveCell(state, reads), reads));
       return startEntryAtActiveCell(state, reads);
     }
     case 'startEditing': {
       let spacePressed = act.text === ' ' ? pressSpaceInCell(state, reads) : null;
       if (spacePressed !== null) return spacePressed;
-      if (act.text === null) return startEntryAtActiveCell(state, reads);
-      if (isFormulaText(act.text) && peopleChipsOfListCell(state, reads) !== null) return withNoEffects(state);
+      if (act.text === null)
+        return doesDropdownAllowSeveral(state, reads)
+          ? withNoEffects(openDropdownList(scrollToShowActiveCell(state, reads), reads))
+          : startEntryAtActiveCell(state, reads);
+      if (isFormulaText(act.text) && chipIdsOfCell(state, reads) !== null) return withNoEffects(state);
       return withNoEffects(
-        refreshWordsOffered(refreshPeopleList(letArrowsActOnCells(startEntryEditing(state, reads, act.text, 'cell'), reads), reads), reads, {
-          text: act.text,
-          isOpenToOffer: true,
-        }),
+        refreshWordsOffered(
+          refreshPeopleList(letArrowsActOnCells(startEntryEditing(state, reads, act.text, 'cell'), reads), reads),
+          reads,
+          {
+            text: act.text,
+            isOpenToOffer: true,
+          },
+        ),
       );
     }
     case 'moveInPeopleList':
       return withNoEffects(
-        moveInPeopleList(state, reads, (index: number | null, count: number) => stepListIndex(index, act.by, count), act.by === 1),
+        moveInPeopleList(state, reads, (index, count) => stepListIndex(index, act.by, count), act.by === 1),
       );
     case 'moveInDropdownList': {
       if (state.dropdown === null) return withNoEffects(state);
       let rowKeys = (dropdownListRows(state, reads) ?? []).map(menuItemKey);
       let highlightedIndex = state.dropdown.highlighted === null ? -1 : rowKeys.indexOf(state.dropdown.highlighted);
       let nextIndex = stepListIndex(highlightedIndex === -1 ? null : highlightedIndex, act.by, rowKeys.length);
-      return withNoEffects(highlightDropdownRow(state, nextIndex === null ? null : (rowKeys[nextIndex] ?? null)));
+      return withNoEffects(
+        highlightDropdownRow(state, nextIndex === null ? null : (rowKeys[nextIndex] ?? null)),
+      );
     }
     case 'takeDropdownListRow': {
       let highlighted = state.dropdown?.highlighted ?? null;
@@ -285,10 +253,16 @@ export function stepKeyAct(
         .find((option) => option === highlighted);
       let cellToGoTo = targetOfMove(act);
       let isAddOptionSideways = rowTaken === 'addOption' && act.columnDelta !== 0;
-      if (rowTaken !== undefined && !isAddOptionSideways) return pickDropdownRow(state, reads, rowTaken, cellToGoTo, 'key');
-      let listClosed = closeDropdownList(state);
-      if (state.mode.kind === 'editing') return commitEntryAndMove(listClosed, reads, cellToGoTo);
-      return withNoEffects(act.columnDelta === 0 ? listClosed : moveActiveCellTo(listClosed, reads, cellToGoTo, 'key'));
+      if (rowTaken !== undefined && !isAddOptionSideways)
+        return pickDropdownRow(state, reads, rowTaken, cellToGoTo, 'key', act.columnDelta !== 0);
+      let listClosed = isSearchingSeveralOptions(state, reads);
+      if (listClosed && state.mode.kind === 'editing' && state.mode.text.trim() !== '' && act.columnDelta === 0)
+        return withNoEffects(state);
+      let listShut = closeDropdownList(listClosed ? leaveEntryEditing(state) : state);
+      if (listShut.mode.kind === 'editing') return commitEntryAndMove(listShut, reads, cellToGoTo);
+      return withNoEffects(
+        act.columnDelta === 0 ? listShut : moveActiveCellTo(listShut, reads, cellToGoTo, 'key'),
+      );
     }
     case 'shutList':
       return withNoEffects({
@@ -317,58 +291,46 @@ export function stepKeyAct(
       }
       if (rowGoneTo === undefined) return commitEntryAndMove(state, reads, cellToGoTo);
       if (keyEvent.hasWaitedForPeople !== true && shouldWaitForPeopleOnEnter(state, reads)) {
-        let { searchedFor } = state.peopleList;
+        let { searchedFor: extraInCase } = state.peopleList;
         return {
           state,
           effects: [
             {
               kind: 'waitForPeople',
-              searchedFor,
+              searchedFor: extraInCase,
               key: keyEvent,
             },
           ],
         };
       }
-      let steppedOff = keyEvent.hasWaitedForPeople === true ? stepOffUnderAgent(state, reads) : null;
-      if (steppedOff !== null) return withDropWhatIsHeld(steppedOff);
-      if (
-        isEnterHeldInPeopleList(state, reads, keyEvent.hasWaitedForPeople === true) ||
-        isAskAgentRowBusy(peopleListRowKey(rowGoneTo), state, context)
-      )
-        return keyEvent.hasWaitedForPeople === true ? withDropWhatIsHeld(state) : withNoEffects(state);
-      return takePeopleListRow(state, reads, peopleListRowKey(rowGoneTo), cellToGoTo, 'key', isSideways, keyEvent.hasWaitedForPeople === true);
+      if (isAskAgentRowBusy(peopleListRowKey(rowGoneTo), state, context)) return withNoEffects(state);
+      return takePeopleListRow(
+        state,
+        reads,
+        peopleListRowKey(rowGoneTo),
+        cellToGoTo,
+        'key',
+        isSideways,
+        keyEvent.hasWaitedForPeople === true,
+      );
     }
     case 'removeFromField': {
-      if (act.atCaret !== 'everyone' || chipGoneToInPeopleCell(state, reads) !== null) return removePersonFromCell(state, reads, null, 'key');
+      if (act.atCaret !== 'everyone' || chipGoneToInCell(state, reads) !== null)
+        return removeChipGoneTo(state, reads, null, 'key');
       return peopleChipsOfListCell(state, reads)?.length === 0 && reads.cellOf(activeAnchorCell(state, reads)) !== null
         ? withNoEffects(state)
-        : clearSelectedCells(
-            {
-              ...state,
-              peopleList: null,
-            },
-            reads,
-          );
+        : clearSelectedCells(closeChipLists(state), reads);
     }
     case 'stepInField': {
-      let stepped = stepAmongPeopleChips(state, reads, act.step);
-      if ('chip' in stepped) return withNoEffects(withPeopleChipGoneTo(state, stepped.chip));
+      let stepped = chipStepByKey(state, reads, act.step);
+      if ('chip' in stepped) return withNoEffects(withChipGoneTo(state, stepped.chip));
       if (keyEvent.isRepeat) return withNoEffects(state);
       let cellToGoTo = targetOfMove({
         rowDelta: 0,
         ...stepped,
       });
       if (isSameCell(cellToGoTo, state.activeCell)) return withNoEffects(state);
-      return withNoEffects(
-        moveActiveCellTo(
-          {
-            ...state,
-            peopleList: null,
-          },
-          reads,
-          cellToGoTo,
-        ),
-      );
+      return withNoEffects(moveActiveCellTo(closeChipLists(state), reads, cellToGoTo));
     }
     case 'stayInField':
       return withNoEffects(state);
@@ -385,7 +347,7 @@ export function stepKeyAct(
     case 'openCardOfOption':
       return withNoEffects(openCardOfHighlighted(state, reads));
     case 'moveInTimeList':
-      return withNoEffects(moveInTimeList(state, 'chosen', (index: number | null, count: number) => stepListIndex(index, act.by, count)));
+      return withNoEffects(moveInTimeList(state, 'chosen', (index, count) => stepListIndex(index, act.by, count)));
     case 'moveInFunctionList':
       return withNoEffects(moveFunctionListHighlight(state, act.by));
     case 'takeFunctionListRow':
@@ -396,14 +358,10 @@ export function stepKeyAct(
       return withNoEffects(moveOfferLight(state, reads, act.by));
     case 'takeFormulaOfferRow':
       return chooseOfferRow(state, reads, null);
-    case 'enterFormulaRead': {
-      let entryWithFormula = entryWithOfferRowFormula(state, reads);
-      return entryWithFormula === null ? withNoEffects(state) : commitEntryAndMove(entryWithFormula, reads, targetOfMove(act), 'key');
-    }
     case 'waveFormulaOfferOff':
       return withNoEffects(waveFormulaOfferOff(state));
     case 'waitForFormula':
-      return withNoEffects(waitForFormula(state));
+      return withNoEffects(state);
     case 'stopAskingForFormula':
       return stopAskingForFix(state, reads) ?? stopAskingForFormula(state);
     case 'goBackToWords':
@@ -427,7 +385,12 @@ export function stepKeyAct(
     case 'undoOrRedo':
       return undoOrRedo(state, act.direction, context);
     case 'formatCells':
-      return applyFormatCommand(state, reads, act.choice, caretInEntryOutsideChips(state, reads, keyEvent.caretInEntry));
+      return applyFormatCommand(
+        state,
+        reads,
+        act.choice,
+        caretInEntryOutsideChips(state, reads, keyEvent.caretInEntry),
+      );
     case 'actOnLists':
       return withNoEffects(pressListKeyInEntry(state, reads, act.key, entryAtCaretOf(state.mode, keyEvent)));
     case 'pressBoxOfLine':
@@ -456,35 +419,23 @@ export function stepKeyAct(
     }
     case 'commitEditToSelection':
       return commitEntryToSelection(state, reads);
-    case 'cancelEdit': {
-      let navigating = {
-        ...clearPassingNotice(state),
-        mode: NAVIGATING_MODE,
-        dropdown: null,
-        peopleList: null,
-      };
-      let wasFormula = state.mode.kind === 'editing' && isFormulaText(state.mode.text);
-      return withNoEffects(wasFormula ? scrollToShowActiveCell(navigating, reads) : navigating);
-    }
+    case 'cancelEdit':
+      return undoOrRedoOpenEntrySaves(state, context);
     case 'pointAtCells':
       return withNoEffects(
-        actOnSheetPointedIn(
-          state,
-          reads,
-          (stateToPoint: PageState) => movePointedReference(stateToPoint, reads, caretInEntryOf(state.mode, keyEvent), act),
+        actOnSheetPointedIn(state, reads, (stateToPoint) =>
+          movePointedReference(stateToPoint, reads, caretInEntryOf(state.mode, keyEvent), act),
         ),
       );
     case 'switchArrows':
       return withNoEffects(
-        actOnSheetPointedIn(
-          state,
-          reads,
-          (stateToSwitch: PageState) => toggleArrowsTarget(stateToSwitch, reads, caretInEntryOf(state.mode, keyEvent)),
+        actOnSheetPointedIn(state, reads, (stateToSwitch) =>
+          toggleArrowsTarget(stateToSwitch, reads, caretInEntryOf(state.mode, keyEvent)),
         ),
       );
     case 'writeInEntry': {
       if (state.mode.kind !== 'editing') return withNoEffects(state);
-      let { isBegunToListFunctions, ...entryMode } = state.mode;
+      let { isBegunToListFunctions: resultOfCase, ...entryMode } = state.mode;
       return withNoEffects({
         ...state,
         mode: withEntryText(entryMode, act.text, act.caretAt),
@@ -503,6 +454,10 @@ export function stepKeyAct(
       let selectionKind = area === null ? 'cells' : selectionKindOf(area, layoutOfView(state, reads));
       if (selectionKind === 'cells') return openContextMenu(state, null, reads);
       let lineEdit = LINE_EDITS_OF_COMMAND[act.what][selectionKind];
+      let hiddenLinesAsk = allRangesOf(state).every((range) => selectionAreaAndKind(range, reads)?.kind === selectionKind)
+        ? confirmDeleteOfHiddenLines(withCalendarShut(state), context, lineEdit, null)
+        : null;
+      if (hiddenLinesAsk !== null) return hiddenLinesAsk;
       let oneRangeAct = oneRangeActOfCommand(lineEdit);
       let refused = oneRangeAct === null ? null : refuseWhenSeveralRanges(state, oneRangeAct);
       if (refused !== null) return refused;
@@ -510,7 +465,7 @@ export function stepKeyAct(
       if (lineEdit === 'deleteRows') return deleteSelectedRows(calendarShut, reads);
       return lineEdit === 'deleteColumns'
         ? deleteSelectedLines(calendarShut, reads, lineEdit)
-        : insertRowsOrColumns(calendarShut, reads, lineEdit);
+        : insertRowsOrColumns(calendarShut, reads, lineEdit, context.isPolishOn);
     }
     case 'actOnGroups':
       return actOnOutlineGroups(
@@ -520,9 +475,12 @@ export function stepKeyAct(
         act.of ?? outlineAxisForAct(state, reads, act.act),
       );
     case 'addSheet':
-      return keyEvent.newSheetNameStem === undefined ? withNoEffects(state) : addSheetAfter(withCalendarShut(state), keyEvent.newSheetNameStem);
+      return keyEvent.newSheetNameStem === undefined
+        ? withNoEffects(state)
+        : addSheetAfter(withCalendarShut(state), keyEvent.newSheetNameStem);
     case 'showSheetBeside': {
-      if (state.mode.kind === 'editing') return withNoEffects(switchToNextSheetWhileEditing(state, reads, act.by, keyEvent.caretInEntry));
+      if (state.mode.kind === 'editing')
+        return withNoEffects(switchToNextSheetWhileEditing(state, reads, act.by, keyEvent.caretInEntry));
       let popupOfCell = keyEvent.key === 'ArrowDown' ? popupForActiveCell(state, context) : null;
       if (popupOfCell === 'dropdownList')
         return withNoEffects(
@@ -546,10 +504,14 @@ export function stepKeyAct(
           );
         let rowsAskOpened = openRowsAskFrom(state);
         return withNoEffects(
-          outlineOfFilterNotDrawnYet(rowsAskOpened, reads) === null ? openRowsAskFrom(scrollToShowActiveCell(state, reads)) : rowsAskOpened,
+          outlineOfFilterNotDrawnYet(rowsAskOpened, reads) === null
+            ? openRowsAskFrom(scrollToShowActiveCell(state, reads))
+            : rowsAskOpened,
         );
       }
-      return withNoEffects(openOwnFilterList(state, reads, filterButton.tableKey, filterButton.c, keyEvent.today ?? null));
+      return withNoEffects(
+        openOwnFilterList(state, reads, filterButton.tableKey, filterButton.c, keyEvent.today ?? null),
+      );
     }
     case 'showOrHideFormulas':
       return withNoEffects(toggleFormulasShown(state));
@@ -580,14 +542,12 @@ export function stepKeyAct(
         return {
           state: {
             ...state,
-            comments: (state.comments ?? []).map(
-              ({ handle, cells, isResolved }) => ({
-                handle,
-                cells,
-                isResolved,
-                isOpen: false,
-              }),
-            ),
+            comments: (state.comments ?? []).map(({ handle, cells, isResolved }) => ({
+              handle,
+              cells,
+              isResolved,
+              isOpen: false,
+            })),
             lastDone: null,
             copiedCells: null,
           },
@@ -610,7 +570,7 @@ export function stepKeyAct(
           copiedCells: null,
         };
         let conditionalRules = conditionalRulesOfPane(withNothingHeld);
-        let { state: stateAfter, effects } =
+        let { state: stateAfter, effects: effects } =
           state.find !== null
             ? withNoEffects(closeFind(withNothingHeld))
             : !isSidePaneShuttable(state)
@@ -622,7 +582,7 @@ export function stepKeyAct(
                 : withNoEffects(closeSidePane(withNothingHeld));
         return {
           state: hideExplainedCard(stateAfter, reads),
-          effects,
+          effects: effects,
         };
       }
       return withNoEffects({
@@ -668,7 +628,7 @@ export function popupForActiveCell(
 export const keyActInState = function keyActInState(
   state: PageState,
   keyEvent: KeyPressed,
-  { reads, refusalOfEveryEdit }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>,
+  { reads, refusalOfEveryEdit, isPolishOn }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'isPolishOn'>,
 ): KeyAct | null {
   let act = keyActOf(state.mode, keyEvent, popupOverEntry(state, reads), escapeInCellsDoes(state), {
     sheetsToPointIn: sheetsToPointInFor(state, reads, refusalOfEveryEdit === null),
@@ -678,7 +638,9 @@ export const keyActInState = function keyActInState(
     hasCellsToFill: isSelectionMoreThanActiveCell(state, reads),
     isSteppedOutOfCells: state.isSteppedOutOfCells,
     doesKeyOpenLinkForm: refusalOfEveryEdit === null && canEditLinkAtActiveCell(state, reads),
+    isInFieldOfOptions: isSearchingSeveralOptions(state, reads),
   });
+  if (act !== null && !isPolishOn && isFontSizeStepAct(act)) return null;
   if (keyEvent.key !== 'Enter' || act?.kind !== 'move' || refusalOfEveryEdit !== null) return act;
   let walk = walkWithinSelection(state, reads, act);
   return walk !== null && !isSameCell(walk.at, state.activeCell)
@@ -694,7 +656,7 @@ export const startEntryAtActiveCell = (state: PageState, reads: ReadsWithTextMea
       : startEntryEditing(state, reads, textToEditAt(state, reads, activeAnchorCell(state, reads)), 'cell'),
   );
 export const takeWordsOfferedByTab = (state: PageState, offer: WordsOfferedPressed, context: PageContext): PageTransition =>
-  matchingWordsOffered(state, offer)?.isShown === true
+  matchingWordsOffered(state, offer) !== null
     ? stepKeyPressed(
         state,
         {

@@ -66,6 +66,7 @@ function claiming(claimed: number, fail?: { add?: Error; finish?: Error }): { ma
         added++;
         return claimed;
       },
+      kept: () => real.kept(),
       get byteLength() {
         return added * claimed;
       },
@@ -146,6 +147,7 @@ test('a MOV’s frames are drawn while its sound is rendered, and the sound is w
     const real = createMovWriter(options);
     return {
       add: (pixels) => real.add(pixels),
+      kept: () => real.kept(),
       get byteLength() {
         return real.byteLength;
       },

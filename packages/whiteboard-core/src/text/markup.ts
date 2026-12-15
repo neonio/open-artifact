@@ -14,6 +14,7 @@ import { MAX_LABEL_CHARS, MAX_TEXT_CHARS } from '../schema.ts';
 import { breakMarkdownLinkSyntax } from '../text-limits.ts';
 import { escapeInlineMarkdown, markdownLinkUrls, tokenizeInlineMarkdown, type InlineLinkToken, type InlineToken } from './inline-markdown.ts';
 import { parseNoteBlocks, tokenizeNoteInline, type NoteBlock } from './note-markdown.ts';
+import { dropLineMarkJoiners, keepLineMarksAsTyped } from './line-marks.ts';
 import { dropArrowJoiners } from './text-arrows.ts';
 
 // ---------------------------------------------------------------------------
@@ -41,6 +42,17 @@ export interface TextProfile {
   keys?: Readonly<Record<string, TextKeyAction>>;
   /** Placeholder shown while the field is empty. */
   hint?: string;
+}
+
+/** A line of plain text as stored text: Markdown markers escaped, and a typed `~~` or `</u>` kept as typed. */
+export function plainLineAsMarkup(line: string): string {
+  const escaped = escapeInlineMarkdown(line);
+  return line.includes('~~') || line.includes('</u>') ? keepLineMarksAsTyped(escaped) : escaped;
+}
+
+/** Whether a field reads struck and underlined stretches: wherever it reads marks at all. */
+export function readsLineMarks(profile: Pick<TextProfile, 'marks'>): boolean {
+  return profile.marks !== 'off';
 }
 
 /** Shared by every multi-line field. */
@@ -346,14 +358,15 @@ export function markdownLinkSource(link: Pick<InlineLinkToken, 'text' | 'href'>)
 
 /**
  * The text as a person typed it (for copying out): escapes removed,
- * typed-arrow joiners dropped, and Markdown link syntax broken everywhere
- * except in real links. Emphasis markers stay.
+ * typed-arrow joiners and the joiners keeping typed `~~` / `<u>` dropped,
+ * and Markdown link syntax broken everywhere except in real links.
+ * Emphasis and line markers stay.
  */
 export function plainTextOfMarkup(text: string, profile: TextProfile = DEFAULT_TEXT_PROFILE): string {
   return dropArrowJoiners(
     restoreLinkSources(
-      profile.marks === 'off' ? text : unescapeMarkdownChars(profile.lists ? unescapeListMarkers(text) : text),
-      textMarkSpans(text, profile).flatMap((span) => (span.kind === 'link' ? [markdownLinkSource(span)] : [])),
+      profile.marks === 'off' ? text : dropLineMarkJoiners(unescapeMarkdownChars(profile.lists ? unescapeListMarkers(text) : text)),
+      textMarkSpans(text, profile).flatMap((span) => (span.kind === 'link' ? [dropLineMarkJoiners(markdownLinkSource(span))] : [])),
     ),
   );
 }
@@ -367,7 +380,7 @@ export interface TextLine {
 /** Every line of a text with its mark and spans (typed arrows drawn). */
 export function textLinesWithSpans(text: string, profile: TextProfile = DEFAULT_TEXT_PROFILE): TextLine[] {
   const links = linkTargetsInText(text);
-  return textRowsWithMarks(text, profile).map((row) => ({ mark: row.mark, spans: tokenizeNoteInline(row.text, links, true) }));
+  return textRowsWithMarks(text, profile).map((row) => ({ mark: row.mark, spans: tokenizeNoteInline(row.text, links, true, readsLineMarks(profile)) }));
 }
 
 // ---------------------------------------------------------------------------
@@ -468,7 +481,7 @@ export type RichTextTree =
  */
 export function parseRichText(text: string, profile: TextProfile = DEFAULT_TEXT_PROFILE, measureMark?: (sample: string) => number): RichTextTree {
   const linksTo = linkTargetsInText(text);
-  const spansOf = (line: string): InlineToken[] => tokenizeInlineMarkdown(line, { escapes: true, literalUnsafeLinks: true, linksTo, pretty: true });
+  const spansOf = (line: string): InlineToken[] => tokenizeInlineMarkdown(line, { escapes: true, literalUnsafeLinks: true, linksTo, pretty: true, lineMarks: readsLineMarks(profile) });
   const { rows } = parseTextRows(text, profile);
   if (rows.some((row) => row.kind !== 'p')) {
     const blankOr = (line: string): InlineToken[] => (line === '' ? [] : spansOf(line));

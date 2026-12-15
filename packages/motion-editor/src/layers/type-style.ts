@@ -69,11 +69,11 @@ export interface BoldToggle {
  * above the lightest weight, for a font whose weights are all heavy); pressing it goes to the film's own weight when
  * that is on the other side, else to the weight nearest 700 (or, letting go, 400).
  */
-export function boldToggle(shown: number | null, filmWeight: number | null, weights: readonly number[]): BoldToggle | null {
+export function boldToggle(shown: number | null, filmWeight: number | null, weights: readonly number[], inlineWeights: readonly number[] = []): BoldToggle | null {
   if (shown === null || weights.length === 0) return null;
   const all = [...new Set(weights)];
   const threshold = Math.max(600, Math.min(...all) + 1);
-  const pressed = shown >= threshold;
+  const pressed = shown >= threshold && inlineWeights.every(value => value >= threshold);
   const other = all.filter((weight) => (pressed ? weight < threshold : weight >= threshold));
   if (other.length === 0) return null;
   if (filmWeight !== null && other.includes(filmWeight)) return { pressed, to: filmWeight };

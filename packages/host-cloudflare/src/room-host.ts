@@ -38,6 +38,10 @@ import {
   AccessCache,
   checkPageToken,
   contentOriginOf,
+  frameColorOf,
+  frameLevelOf,
+  framePeople,
+  recoverPageReader,
   pageHostFits,
   pageHostMatches,
   pageHostOf,
@@ -52,6 +56,8 @@ import {
   offerWake,
   queueDataRefresh,
   requestsPresence,
+  mayAsk,
+  mayExport,
   wakePayloadOf,
   wakeRequestIds,
   refKey,
@@ -66,11 +72,11 @@ import {
   type HostEventName,
   type PrincipalRef,
 } from '@openartifactsai/host';
-import { isTypeName, readArtifactTitle, type TypeApiLike } from '@openartifactsai/type-server';
+import { isTypeName, readArtifactTitle, TITLE_FROM, type TypeApiLike } from '@openartifactsai/type-server';
 import { shellPath } from '@openartifactsai/protocol';
 import type { RoomHost } from './room.ts';
-import { colorOf, frameLevelOf, PAGE_TYPE, pageNetworkPolicy, pageTitleOf, type PageNetwork, type PlacedPage, type RoomFrameTypes, type RoomPages } from './frames.ts';
-import type { FramePerson, FrameViewer } from '@openartifactsai/server-sdk/frame/env';
+import { PAGE_TYPE, pageNetworkPolicy, pageTitleOf, type PageNetwork, type PlacedPage, type RoomFrameTypes, type RoomPages } from './frames.ts';
+import type { FrameViewer } from '@openartifactsai/server-sdk/frame/env';
 
 /** Longest a role answer is kept in an object, ms. */
 export const ACCESS_MAX_AGE_MS = 2_000;
@@ -215,12 +221,14 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
     recent.sort((a, b) => (b.usedAt ?? '').localeCompare(a.usedAt ?? ''));
     return recent[0];
   };
-  const contentTitle = async (artifact: ArtifactRow): Promise<string | undefined> => {
+  const contentTitle = async (artifact: ArtifactRow, paths: string[]): Promise<string | undefined> => {
+    const field = isTypeName(artifact.type) ? TITLE_FROM[artifact.type].split('#')[0] : artifact.type === PAGE_TYPE ? 'index.html' : undefined;
+    if (field && paths.length && !paths.includes(field)) return undefined;
     let title: string | undefined;
     if (isTypeName(artifact.type)) title = (await readArtifactTitle(options.rootOf(artifact.id), artifact.type).catch(() => undefined))?.slice(0, 200);
     else if (options.pages && artifact.type === PAGE_TYPE) title = pageTitleOf(options.rootOf(artifact.id));
     else if (options.pages?.types.catalog) title = await options.pages.types.catalog.contentTitle(artifact.type, options.rootOf(artifact.id));
-    return title && title !== artifact.title ? title : undefined;
+    return title;
   };
   const tellAwake = (id: string): void => {
     if (plugins?.hasRoleHook && !told.has(id) && hub.awake) {
@@ -268,11 +276,12 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
     async touch(id, { author, paths, title: reported }) {
       const artifact = await catalog.getArtifact(id);
       if (!artifact) return {};
-      const title = reported?.trim().slice(0, 200) || (await contentTitle(artifact));
-      const touched = await catalog.touchArtifact(id, title ? { title } : {});
-      if (touched) await hub.emit('artifact-touched', { id, author, paths, ...(title ? { title } : {}) }).catch(() => undefined);
+      const read = () => contentTitle(artifact, artifact.titlePending ? [] : paths);
+      const proposed = !!author && !paths.length && !isTypeName(artifact.type);
+      const title = await catalog.touchContent(artifact, read, { title: reported, proposed });
+      await hub.emit('artifact-touched', { id, author, paths, ...(title ? { title } : {}) }).catch(() => undefined);
       // Who wrote is known here only by the name the page gave (or `agent`).
-      if (touched && plugins?.listens('artifact.changed')) {
+      if (plugins?.listens('artifact.changed')) {
         emitEvent({ plugins }, 'artifact.changed', { artifact: artifactRef(title ? { ...artifact, title } : artifact), by: { kind: 'system', id: null, name: author }, changes: { files: paths, ...(title ? { title } : {}) } });
       }
       return {};
@@ -289,10 +298,12 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
       name: person.kind === 'anonymous' ? 'Anonymous' : person.name,
       email: person.kind === 'user' ? (person.email ?? null) : null,
       avatarUrl: person.kind === 'user' ? (person.avatar ?? null) : null,
-      color: colorOf(ref.id),
+      color: frameColorOf(ref.id),
       level,
       guest: person.kind === 'guest' || person.kind === 'anonymous',
       canComment,
+      canAskAgent: mayAsk(role, found.artifact),
+      canExport: mayExport(role, found.artifact),
     };
   };
 
@@ -300,8 +311,9 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
   function pageHost(types: RoomFrameTypes, network: PageNetwork): RoomPages {
     const policy = pageNetworkPolicy(network, config.pageCdnOrigins);
     /** A principal's current access to a page artifact, or null (no access, trashed, not a frame type here). */
-    const accessOf = async (id: string, ref: PrincipalRef): Promise<CachedAccess | null> => {
-      const found = await lookUp(id, ref);
+    const accessOf = async (id: string, ref: PrincipalRef, fresh = false): Promise<CachedAccess | null> => {
+      // A permission check needs the current artifact row, including a change not yet announced to this object.
+      const found = fresh ? await access.role(id, ref) : await lookUp(id, ref);
       if (!found || found.artifact.trashedAt !== null || !(await types.typeOf(found.artifact.type))) return null;
       tellAwake(id);
       return found;
@@ -311,7 +323,8 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
       ref,
       role: found.role,
       opaque,
-      artifact: { title: found.artifact.title, type: found.artifact.type },
+      artifact: found.artifact,
+      principal: found.principal,
     });
     return {
       types,
@@ -327,6 +340,7 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
         const artifact = await catalog.getArtifact(id);
         return artifact && artifact.trashedAt === null ? { title: artifact.title, type: artifact.type } : null;
       },
+      threadReceipts: (id, ids) => catalog.pageThreadReceipts(id, ids),
       async placeShell(id, token, use, index, placing) {
         const claims = await verifyPageToken(token, config.signingKeys);
         // A snapshot token: no snapshot of a page here (as on Node).
@@ -334,7 +348,7 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
         if (!checkPageToken(claims, { artifact: id, grantsVersion: claims.gv, epoch: claims.ep, now: placing?.at !== undefined ? new Date(placing.at) : now(), use }).ok) return null;
         if (!pageHostFits(id, config)) throw Object.assign(new Error(`The artifact id ${id} is too long for a page host name.`), { code: 'unsupported', status: 400 });
         const ref: PrincipalRef = { kind: claims.k, id: claims.p };
-        const found = await accessOf(id, ref);
+        const found = await accessOf(id, ref, use === 'api');
         if (!found || found.epoch !== claims.ep) return null;
         const opaque = await pageHostOpaque(config.signingKeys, id, ref, found.epoch);
         index.set(opaque, ref);
@@ -343,39 +357,16 @@ export function createProductRoomHost(options: ProductRoomHostOptions): ProductR
       async placeReader(id, host, index) {
         const named = pageHostOf(config, host);
         if (!named || named.id !== id) return null;
-        let ref = index.get(named.opaque);
-        if (!ref) {
-          // Not made in this object (a lost index): the owner's and the user grants' are worked out.
-          const artifact = await catalog.getArtifact(id);
-          if (!artifact) return null;
-          const epoch = await catalog.siteEpoch();
-          const candidates: PrincipalRef[] = [{ kind: 'user', id: artifact.ownerUser }];
-          for (const g of await catalog.listGrants(id)) if (g.subjectKind === 'user') candidates.push({ kind: 'user', id: g.subject });
-          for (const c of candidates) if (await pageHostMatches(config.signingKeys, named.opaque, id, c, epoch)) ref = c;
-          if (!ref) return null;
-        }
+        const ref = index.get(named.opaque) ?? (await recoverPageReader(catalog, config, id, named.opaque));
+        if (!ref) return null;
         const found = await accessOf(id, ref);
         if (!found) return null;
         // The epoch moved (every session signed out): the old host names nobody.
         if (!(await pageHostMatches(config.signingKeys, named.opaque, id, ref, found.epoch))) return null;
+        index.set(named.opaque, ref);
         return placed(found, ref, named.opaque);
       },
-      async people(id) {
-        const artifact = await catalog.getArtifact(id);
-        if (!artifact) return [];
-        const at = now().getTime();
-        const grants = (await catalog.listGrants(id)).filter((g) => g.subjectKind === 'user' && (g.expiresAt === null || Date.parse(g.expiresAt) > at));
-        const users = await catalog.getUsers([artifact.ownerUser, ...grants.map((g) => g.subject)]);
-        const out: FramePerson[] = [];
-        const add = (userId: string, role: ArtifactRole): void => {
-          const user = users.get(userId);
-          if (!user || out.some((p) => p.id === userId)) return;
-          out.push({ id: userId, name: user.name, email: user.email ?? null, avatarUrl: user.avatar ?? null, color: colorOf(userId), level: frameLevelOf(role).level });
-        };
-        add(artifact.ownerUser, 'owner');
-        for (const g of grants) add(g.subject, g.role as ArtifactRole);
-        return out;
-      },
+      people: (access) => framePeople(catalog, config, access, now()),
     };
   }
 

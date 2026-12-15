@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import type { ReactNode } from 'react';
 import { Eye, History } from 'lucide-react';
 import { useComments } from '../services/comments.ts';
@@ -16,9 +17,9 @@ function RoleBadge() {
   const comments = useComments((s) => s.available);
   const role = session().viewer.role;
   if (role === 'owner' || role === 'editor') return null;
-  const label = role === 'commenter' && comments ? 'Can comment' : 'View only';
+  const label = role === 'commenter' && comments ? uiText('Can comment') : uiText('View only');
   return (
-    <Tip label={role === 'commenter' && comments ? 'You can comment on this design but not change it.' : 'You can look at this design but not change it.'}>
+    <Tip label={role === 'commenter' && comments ? uiText('You can comment on this design but not change it.') : uiText('You can look at this design but not change it.')}>
       <span className="flex h-7 items-center gap-1 rounded-[8px] px-2 text-[12px] text-chrome-muted">
         <Eye className="size-3.5" strokeWidth={1.5} />
         {label}
@@ -44,8 +45,8 @@ export function CollabCard(): ReactNode {
       {showHistory ? (
         <>
           {someoneHere || badge ? <ChromeDivider /> : null}
-          <Tip label={historyOpen ? 'Hide version history' : 'Version history'}>
-            <ChromeButton square pressed={historyOpen} aria-label="Version history" onClick={() => toggleHistoryPanel()}>
+          <Tip label={historyOpen ? uiText('Hide version history') : uiText('Version history')}>
+            <ChromeButton square pressed={historyOpen} aria-label={uiText("Version history")} onClick={() => toggleHistoryPanel()}>
               <History {...ICON} />
             </ChromeButton>
           </Tip>

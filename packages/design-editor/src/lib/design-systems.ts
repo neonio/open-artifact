@@ -13,10 +13,13 @@
  * - its type styles, as text styles: plain declarations (size, line height,
  *   weight, letter spacing, family), never a token reference
  *   (`styleDeclarations`, `@openartifactsai/design-system-core`);
- * - its font families, spacing and radius scales, for the Theme tab.
+ * - its font families, spacing and radius scales, for the Theme tab;
+ * - its themes, read as a look for the Theme tab (`lib/theme/system.ts`, from
+ *   the file's own text).
  */
 
-import type { ThemeLook } from './theme-look.ts';
+import { readSystemLooks } from './theme/system.ts';
+import type { Look } from './theme/look.ts';
 import { styleDeclarations, styleTag, type NormalizedStyle, type NormalizedTokens } from '@openartifactsai/design-system-core';
 import { DS_FOLDER_PATTERN, type DesignSystemRecord } from '@openartifactsai/design-core';
 
@@ -64,12 +67,22 @@ export interface InstalledSystem {
   version: string | null;
   copiedAt: string;
   colors: SystemColor[];
-  looks: ThemeLook[];
+  /** The system as a look; null when no theme of it has a color. */
+  look: Look | null;
   styles: SystemTextStyle[];
   /** Font stacks by family key. */
   families: { key: string; stack: string }[];
   spacing: SystemScaleEntry[];
   radius: SystemScaleEntry[];
+}
+
+/** A system's name without a trailing "– design system". */
+export function systemName(title: string): string {
+  const words = title.trim().split(/\s+/);
+  const n = words.length;
+  if (n < 4 || words[n - 2]!.toLowerCase() !== 'design' || words[n - 1]!.toLowerCase() !== 'system') return title;
+  if (!['-', '\u2013', '\u2014'].includes(words[n - 3]!)) return title;
+  return words.slice(0, n - 3).join(' ');
 }
 
 /** Prefix of design-system text style ids. */
@@ -92,8 +105,8 @@ function convertStyle(tokens: NormalizedTokens, style: NormalizedStyle, id: stri
   return { id, name: style.name, group: style.group, system, tag: styleTag(style), declarations, ...(style.sample ? { sample: style.sample } : {}) };
 }
 
-/** Reads a normalized tokens file into what the editor offers. */
-export function systemFromTokens(record: Pick<DesignSystemRecord, 'namespace' | 'title'> & Partial<DesignSystemRecord>, tokens: NormalizedTokens): InstalledSystem {
+/** Reads a tokens file (normalized, and its text) into what the editor offers. */
+export function systemFromTokens(record: Pick<DesignSystemRecord, 'namespace' | 'title'> & Partial<DesignSystemRecord>, tokens: NormalizedTokens, text = ''): InstalledSystem {
   const theme = tokens.themes[0]?.id;
   const colors: SystemColor[] = [];
   const seen = new Set<string>();
@@ -119,15 +132,7 @@ export function systemFromTokens(record: Pick<DesignSystemRecord, 'namespace' | 
     version: typeof record.version === 'string' ? record.version : null,
     copiedAt: typeof record.copiedAt === 'string' ? record.copiedAt : '',
     colors,
-    looks: tokens.themes.map(theme => ({
-      id: theme.id, name: theme.name,
-      colors: tokens.colors.flatMap(token => {
-        const value = literalColor(token.resolved[theme.id]);
-        return value ? [{ name: token.name, value, variants: Object.values(token.resolved).map(v => v.toLowerCase()) }] : [];
-      }),
-      body: styles.find(s => s.tag === 'p')?.declarations['font-family'] ?? Object.values(tokens.families)[0],
-      heading: styles.find(s => s.tag === 'h1')?.declarations['font-family'],
-    })),
+    look: readSystemLooks([{ namespace: record.namespace, title, text }])[0] ?? null,
     styles,
     families: Object.entries(tokens.families)
       .filter(([, stack]) => !stack.includes('var('))

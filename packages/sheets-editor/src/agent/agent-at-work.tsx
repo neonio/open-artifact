@@ -1,10 +1,7 @@
 import * as React from 'react';
 import { WORKING_CARD_SIZE, workingLineAt } from './turn-of-agent.ts';
-import { agentBubbleTips, agentIsWorkingText } from '../i18n/agent-turn-labels.ts';
-import { useCoarsePointer } from '../app/media-queries.ts';
-import { frameSchedulerOf } from '../grid/frame-scheduler.ts';
+import type { WaitOnPerson } from './activity.ts';
 import type { FrameScheduler } from '../grid/frame-scheduler.ts';
-import { useReducedMotion } from '../kit/platform.ts';
 import type { StyleWithVariables } from '../grid/cell-drawing.tsx';
 import type { PaneRect } from '../grid/geometry.ts';
 import type { TableOutline } from '../tables/table-outlines.ts';
@@ -286,19 +283,34 @@ export function runAgentCursorMotion(
     resizeObserver.disconnect();
   };
 }
-export function useWorkingLineIndex(lineCount: number): number {
-  let [lineIndex, setLineIndex] = React.useState(0);
+/** Which line the agent's bubble shows: one of its tips by index, or what it says of how long the work takes. */
+export type WorkLineShown = number | 'usual' | 'late';
+/**
+ * The line the agent's bubble shows, moving on as the agent works. With the wait on the person, the lines follow how
+ * long the agent has worked, and stop while it waits on them.
+ */
+export function useWorkingLineIndex(
+  lineCount: number,
+  waitOnPerson: Pick<WaitOnPerson, 'msWorked'> | null,
+  isHeld?: boolean,
+): WorkLineShown {
+  let [lineIndex, setLineIndex] = React.useState<WorkLineShown>(0);
   React.useEffect(() => {
+    if (isHeld) return;
     let startMs = performance.now();
     let timer: ReturnType<typeof setTimeout> | undefined;
     let tick = () => {
-      let line = workingLineAt(performance.now() - startMs, lineCount);
+      let sinceStartMs = performance.now() - startMs;
+      let line =
+        waitOnPerson === null
+          ? workingLineAt(sinceStartMs, lineCount)
+          : workLineOfAgentAt(waitOnPerson.msWorked() ?? sinceStartMs, lineCount);
       setLineIndex(line.line);
       timer = setTimeout(tick, Math.max(50, line.forMs));
     };
     tick();
     return () => clearTimeout(timer);
-  }, [lineCount]);
+  }, [lineCount, waitOnPerson, isHeld]);
   return lineIndex;
 }
 /** The rounded corners a box takes where its corners lie on those of a found or filtered table. */
@@ -328,27 +340,44 @@ export function cornerStyleOnTables(
   }
   return style;
 }
-export function AgentAtWork({ style }: AgentAtWorkProps) {
-  let areaRef = React.useRef<HTMLDivElement | null>(null);
-  let cursorRef = React.useRef<SVGSVGElement | null>(null);
-  let bubbleRef = React.useRef<HTMLSpanElement | null>(null);
-  let widthBubbleRef = React.useRef<HTMLSpanElement | null>(null);
-  let lines = agentBubbleTips(useCoarsePointer());
-  let isMotionReduced = useReducedMotion();
-  let lineIndex = useWorkingLineIndex(isMotionReduced ? 1 : lines.length);
-  React.useLayoutEffect(() => {
-    let [area, cursor, bubble] = [areaRef.current, cursorRef.current, bubbleRef.current];
-    let widthBubble = widthBubbleRef.current;
-    let view = area?.ownerDocument.defaultView ?? null;
-    let frames = frameSchedulerOf(area);
-    if (area === null || cursor === null || bubble === null || widthBubble === null) return;
-    if (view === null || frames === null) return;
-    return runAgentCursorMotion(view, frames, area, cursor, bubble, widthBubble, isMotionReduced);
-  }, [isMotionReduced]);
-  return <div aria-hidden className="sheet-agent-at-work" style={style}><div ref={areaRef}><span ref={widthBubbleRef} className="sheet-bubble-of-agent" data-is-for-width>{lines.map(
-            (line) =>
-              <span key={line}>{line}</span>,
-          )}</span><span ref={bubbleRef} className="sheet-bubble-of-agent"><AgentWordsCrossfade words={lines[lineIndex] ?? agentIsWorkingText()} /></span><svg ref={cursorRef} width="16" height="16" viewBox="0 0 16 16"><path d="M1.64838 2.00811C1.39707 1.20393 2.19198 0.468453 2.97425 0.781363L13.5673 5.01857C14.4224 5.36064 14.3996 6.57901 13.5322 6.88879L9.87018 8.19667C9.33014 8.38954 8.89887 8.80494 8.6859 9.33737L7.06512 13.3893C6.71565 14.263 5.46282 14.2143 5.18216 13.3162L1.64838 2.00811Z" fill="currentColor" strokeWidth="1.2" strokeLinejoin="round" /></svg></div></div>;
+
+/** A line of the agent's work as it goes on: the first label, a tip by index, or how long the work usually takes. */
+type WorkLine = number | 'label' | 'usual' | 'late';
+/**
+ * The line shown `elapsedMs` into the work, and for how long: the label for 3 seconds, then each tip up to `lastTip` for 5
+ * seconds with `usualAt` taking its turn to say how long work usually takes, then that, and past `lastMs` that it is late.
+ */
+export function workLineAt(elapsedMs: number, lastTip: number, usualAt = 0, lastMs = 480000): { line: WorkLine; forMs: number } {
+  if (elapsedMs >= lastMs)
+    return {
+      line: 'late',
+      forMs: lastMs,
+    };
+  if (elapsedMs < 3000)
+    return {
+      line: 'label',
+      forMs: 3000 - elapsedMs,
+    };
+  let sinceLabel = elapsedMs - 3000,
+    turn = Math.floor(sinceLabel / 5000);
+  if (turn > lastTip || (turn === usualAt && lastTip === usualAt))
+    return {
+      line: 'usual',
+      forMs: lastMs - elapsedMs,
+    };
+  return {
+    line: turn === usualAt ? 'usual' : turn < usualAt ? turn : turn - 1,
+    forMs: 5000 - (sinceLabel % 5000),
+  };
+}
+
+/** The line of the agent's bubble `msWorked` into its work, the first tip standing for the label. */
+export function workLineOfAgentAt(msWorked: number, lineCount: number): { line: WorkLineShown; forMs: number } {
+  let { line, forMs } = workLineAt(msWorked, lineCount - 1, 0, WORK_LINES_LAST_MS);
+  return {
+    line: typeof line === 'number' ? line + 1 : line === 'label' ? 0 : line,
+    forMs,
+  };
 }
 export const clampCursorProgress = (progress: number): number => (progress < 0 ? 0 : progress > 1 ? 1 : progress);
 export const cursorMotionEase = (progress: number): number => {
@@ -361,6 +390,9 @@ export const cursorBendEnvelope = (progress: number): number => {
 };
 export const cursorMotionEndTime = (strokes: readonly CursorStroke[]): number =>
   strokes.reduce((endTime, stroke) => Math.max(endTime, stroke.t0 + stroke.T), 0);
+
+/** How long the agent works before its bubble says it takes longer than usual. */
+export const WORK_LINES_LAST_MS = 240000;
 export const AGENT_CURSOR_MARGIN = 8;
 export const AGENT_CURSOR_BUBBLE_GAP = 12;
 export const AGENT_CURSOR_SPRING = {

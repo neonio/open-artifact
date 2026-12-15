@@ -3,11 +3,12 @@
  * store, so it runs under `node --test`.
  */
 
-import { ELEMENT_FRAGMENT, INLINE_VIEW_FRAGMENT, LEGACY_SHELL_PARAMS, SLIDE_FRAGMENT, TAKE_OVER_OTHER_HOME, adoptLegacyEnvelope, hostToShellOf, type ArtifactRequest, type RequestState, type SessionModelChoice, type SessionModelsResult } from '@openartifactsai/protocol';
+import { ASK_ATTACHMENT_MAX, BOARD_PAGE_FRAGMENT, DASHBOARD_PIECES, isDashboardAnchor, DESIGN_PLACE_FRAGMENT, ELEMENT_FRAGMENT, FILM_PLACE_FRAGMENT, GROUP_FRAGMENT, INLINE_VIEW_FRAGMENT, LEGACY_SHELL_PARAMS, PAGE_FRAGMENT, SLIDE_FRAGMENT, TAKE_OVER_OTHER_HOME, VIEW_TICKET_PARAM, adoptLegacyEnvelope, hostToShellOf, type ArtifactRequest, type RequestState, type SessionModelChoice, type SessionModelsResult } from '@openartifactsai/protocol';
 import {
   CHROME_PEER_KEY,
   FRAME_DENIED_REASONS,
   MAX_CHROME_PEERS,
+  MAX_TOAST_PLACE,
   SHELL_PARAMS,
   type ArtifactView,
   type ChromeAction,
@@ -17,6 +18,7 @@ import {
   type ChromeRenameState,
   type ChromeReport,
   type ChromeSaved,
+  type ChromeToastPlace,
   type ChromeWhy,
   type FrameDeniedReason,
   type HarnessesResponse,
@@ -153,8 +155,8 @@ export function handOverChoices(info: Pick<HarnessesResponse, 'harnesses' | 'ada
 export const handOverValue = (choice: { session: string } | { adapter: string }): string => ('session' in choice ? `session:${choice.session}` : `app:${choice.adapter}`);
 
 /**
- * The choice the picker holds: `chosen` while it is still offered, else the first session online, else the first app
- * (a new session), else the session seen last.
+ * Default to the first session online, then the first app, then the session seen last. Never substitute another
+ * recipient for an explicit choice that is no longer offered.
  */
 export function handOverPick(choices: HandOverChoices, chosen: string): string {
   const values = [
@@ -162,7 +164,8 @@ export function handOverPick(choices: HandOverChoices, chosen: string): string {
     ...choices.apps.map((a) => handOverValue({ adapter: a.adapter })),
     ...choices.recent.map((s) => handOverValue({ session: s.key })),
   ];
-  return values.includes(chosen) ? chosen : (values[0] ?? '');
+  if (!chosen) return values[0] ?? '';
+  return values.includes(chosen) ? chosen : '';
 }
 
 /** The model a new session runs on and its reasoning effort, as the picker holds them (`''`: none to say). */
@@ -252,6 +255,8 @@ export interface HostInfo {
   theme: HostTheme | null;
   /** Where the host can send an export (a declared host's only, at most `MAX_HOST_DESTINATIONS`). */
   destinations: HostDestination[];
+  /** The host's sidebar beside the artifact: shown or hidden; `null` when it has none or did not say. */
+  sidebar: boolean | null;
 }
 
 /**
@@ -275,6 +280,7 @@ export function hostOf(message: unknown, origin: string, declared: boolean, via:
     via,
     theme: hello.theme ?? null,
     destinations: declared ? (hello.destinations ?? []) : [],
+    sidebar: hello.sidebar ?? null,
   };
 }
 
@@ -309,11 +315,32 @@ export function offersSwitch(host: Pick<HostInfo, 'caps'> | null): boolean {
 }
 
 /**
+ * Whether the title menu offers "Open in browser" (in place of "Open in new tab"): when the host opens pages in the
+ * computer's browser (`caps.browser`), as an app whose view opens no tabs of its own does.
+ */
+export function offersBrowser(host: Pick<HostInfo, 'caps'> | null): boolean {
+  return host?.caps.browser === true;
+}
+
+/**
+ * What "Open in browser" opens: the Shell's address without a view ticket, at `place` (the page's last reported place)
+ * when there is one, else at the address's own fragment.
+ */
+export function browserAddress(href: string, place: string | null): string {
+  const url = new URL(href);
+  url.searchParams.delete(VIEW_TICKET_PARAM);
+  if (place) url.hash = place;
+  return url.href;
+}
+
+/**
  * The `saved` message for the host: the page's save state (`null` before it reported one, or while a page loads) and
  * whether leaving now loses work. Every host gets it, declared or not: it carries nothing the person typed.
  */
 export function savedMessage(report: Pick<ChromeReport, 'saved' | 'leaveLosesWork'>): Extract<ShellToHost, { openArtifacts: 'saved' }> {
-  return { openArtifacts: 'saved', state: report.saved ?? null, leaveLosesWork: report.leaveLosesWork === true };
+  // Hosts know edits that wait to be saved as reconnecting.
+  const state = report.saved === 'waiting' ? 'reconnecting' : (report.saved ?? null);
+  return { openArtifacts: 'saved', state, leaveLosesWork: report.leaveLosesWork === true };
 }
 
 /** The page request a destination's pick sends the agent (data: the host's label and id, quoted). */
@@ -327,9 +354,30 @@ export type HostMessage = HostToShell;
 /** Share roles, most rights first. */
 export const ROLES: readonly ShareRole[] = ['editor', 'commenter', 'viewer'];
 
-/** The agent's display name: the host's, else the boot's, else a generic one. */
-export function agentNameOf(host: HostInfo | null, boot: Pick<ShellBoot, 'agentName'> | null, fallback: string): string {
-  return host?.agentName || boot?.agentName || fallback;
+/**
+ * The agent's display name: the owner session's (its app's word for its agent, which follows a hand-over after the page
+ * opened), else the host's, else the boot's, else a generic one.
+ */
+export function agentNameOf(host: HostInfo | null, boot: Pick<ShellBoot, 'agentName'> | null, fallback: string, owner?: Pick<Owner, 'agentName'> | null): string {
+  return owner?.agentName || host?.agentName || boot?.agentName || fallback;
+}
+
+/** What the Shell says of the owner session as its app shows it; each part `null` when it is not known. */
+export interface OwnerSessionView {
+  /** The app it runs in (`Antigravity`). */
+  app: string;
+  /** Its title in that app. */
+  title: string | null;
+  /** Its model (`Gemini 4 Carbon`). */
+  model: string | null;
+  /** Its reasoning effort (`High`). */
+  effort: string | null;
+}
+
+/** The owner session as the Shell shows it, or `null` with no owner. */
+export function ownerSessionOf(owner: Owner | null | undefined): OwnerSessionView | null {
+  if (!owner) return null;
+  return { app: owner.harnessTitle ?? owner.harness, title: owner.sessionTitle || null, model: owner.model || null, effort: owner.effort || null };
 }
 
 /**
@@ -374,6 +422,26 @@ export function commentsButtonOf(comments: NonNullable<ChromeReport['comments']>
   return { pressed: comments.on, press: { cmd: 'comments_mode', on: !comments.on }, menu: true };
 }
 
+/**
+ * The page says the viewer may only read its comments (view-only access): the comments button and its caret are off.
+ * A button that only shows and hides the list still works.
+ */
+export function commentsViewOnly(comments: NonNullable<ChromeReport['comments']>): boolean {
+  return comments.viewOnly === true && !comments.listOnly;
+}
+
+/**
+ * The Show / Hide comment pins row, for a page that reports whether its pins show. `show`: the row offers to show them
+ * (and its command does). In comment mode every pin shows: the row says Hide and is off; while the page holds the
+ * choice (a comment being written, a change on its way) it is off too. `off`: why it is off.
+ */
+export function commentPinsRow(comments: NonNullable<ChromeReport['comments']>): { show: boolean; off?: 'commenting' | 'writing' | 'saving' } | undefined {
+  if (comments.pins !== 'shown' && comments.pins !== 'hidden') return undefined;
+  const show = comments.pins === 'hidden' && !comments.on;
+  if (comments.pinsHeld === 'writing' || comments.pinsHeld === 'saving') return { show, off: comments.pinsHeld };
+  return comments.on ? { show, off: 'commenting' } : { show };
+}
+
 /** The count badge: empty for none, `99+` past 99. */
 export function countText(count: number | undefined): string {
   if (!count || count < 0) return '';
@@ -399,12 +467,15 @@ export function switchPool(library: ArtifactView[], owner: Owner | null | undefi
 }
 
 /** A readable Design link to a page, an artboard or a running artboard; the editor resolves the name. */
-const DESIGN_PLACE_FRAGMENT = /^#(?:page|artboard|play)-[^=&]+$/;
-
 /** The shareable page of a Design canvas. Keep only its page id from the fragment. */
 export function designPageFragment(fragment: string): string {
   const page = new URLSearchParams(fragment.replace(/^#/, '')).get('page');
   return page ? '#' + new URLSearchParams({ page }).toString() : '';
+}
+
+/** The shareable place of a Design canvas: a readable place link as it is, else the page in view. */
+export function designPlaceFragment(fragment: string): string {
+  return DESIGN_PLACE_FRAGMENT.test(fragment) ? fragment : designPageFragment(fragment);
 }
 
 /** The page parameter is shared with Design. Old Sheet links used #sheet- followed by the sheet ID. */
@@ -424,7 +495,12 @@ const INLINE_VIEW_TYPES: ReadonlySet<string> = new Set(['slides', 'data']);
  * read-only view.
  */
 export function inlineView(boot: Pick<ShellBoot, 'type'>, shellHref: string, embedded: boolean): boolean {
-  return embedded && INLINE_VIEW_TYPES.has(boot.type) && new URL(shellHref).hash === INLINE_VIEW_FRAGMENT;
+  if (!embedded || !INLINE_VIEW_TYPES.has(boot.type)) return false;
+  const url = new URL(shellHref);
+  if (boot.type === 'data' && (url.hash === DASHBOARD_PIECES || isDashboardAnchor(url.hash))) return true;
+  return url.hash === INLINE_VIEW_FRAGMENT || (boot.type === 'slides' && (
+    ['#view-pieces', '#view-thumbnail', '#watch'].includes(url.hash) || url.searchParams.get('open_artifacts_card') === 'read'
+  ));
 }
 
 /**
@@ -443,18 +519,46 @@ export function pageAddress(boot: Pick<ShellBoot, 'page' | 'id'> & Partial<Pick<
     // Under their names before the rename too: a type server's page on an older SDK or runtime finds its Shell by them.
     at.searchParams.set(LEGACY_SHELL_PARAMS.shell, shell.origin);
     at.searchParams.set(LEGACY_SHELL_PARAMS.id, boot.id);
-    if (boot.type === 'slides' && SLIDE_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
+    if (boot.type === 'slides') {
+      const language = shell.searchParams.get('lang');
+      if (language !== null) at.searchParams.set('lang', language);
+      const path = boot.typeServer ? shell.pathname : `/a/${encodeURIComponent(boot.id)}`;
+      at.searchParams.set('slide_link_base', shell.origin + path);
+      if (embedded && shell.searchParams.get('open_artifacts_card') === 'edit') at.searchParams.set('open_artifacts_card', 'edit');
+      if (SLIDE_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
+    }
     if (boot.type !== undefined && inlineView({ type: boot.type }, shell.href, embedded)) at.hash = shell.hash;
+    if (boot.type === 'data') {
+      const language = shell.searchParams.get('lang');
+      if (language !== null) at.searchParams.set('lang', language);
+      if (isDashboardAnchor(shell.hash)) {
+        at.hash = shell.hash;
+        if (embedded) at.searchParams.set('dashboard_view', 'part');
+      }
+    }
     if (boot.type === 'docs') {
-      at.searchParams.set('doc_link_base', boot.typeServer?.invite || shell.origin + shell.pathname);
+      at.searchParams.set('doc_link_base', shell.origin + shell.pathname);
       const tab = shell.searchParams.get('tab');
       if (tab) at.searchParams.set('tab', tab);
       at.hash = shell.hash;
     }
+    if (boot.type === 'design-system') {
+      const lang = shell.searchParams.get('lang');
+      if (lang !== null) at.searchParams.set('lang', lang);
+    }
     if (boot.type === 'sheets') at.hash = sheetPageFragment(shell.hash);
-    if (boot.type === 'whiteboard' && ELEMENT_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
+    if (boot.type === 'whiteboard') {
+      const language = shell.searchParams.get('lang');
+      if (language !== null) at.searchParams.set('lang', language);
+      if (ELEMENT_FRAGMENT.test(shell.hash) || GROUP_FRAGMENT.test(shell.hash) || BOARD_PAGE_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
+    }
+    if (embedded && shell.searchParams.get('open_artifacts_card') === 'read') at.searchParams.set('open_artifacts_card', 'read');
+    if (boot.type === 'page' && PAGE_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
+    if (boot.type === 'motion' && FILM_PLACE_FRAGMENT.test(shell.hash)) at.hash = shell.hash;
     if (boot.type === 'design') {
-      const hash = DESIGN_PLACE_FRAGMENT.test(shell.hash) ? shell.hash : designPageFragment(shell.hash);
+      const language = shell.searchParams.get('lang');
+      if (language !== null) at.searchParams.set('lang', language);
+      const hash = designPlaceFragment(shell.hash);
       if (hash) at.hash = hash;
     }
     if (boot.type === 'design' || boot.type === 'slides') {
@@ -502,7 +606,7 @@ export function pageOriginOf(page: string | null, shellHref: string): string {
  */
 export function isShared(view: ShareView | null, report: ChromeReport, artifact: Pick<ArtifactView, 'shared'> | null): boolean {
   if (view?.cloud) return isCloudShared(view.cloud);
-  return view ? view.lan : !!(report.shareOn || artifact?.shared);
+  return view ? view.lan && leastRole(view) !== null : !!(report.shareOn || artifact?.shared);
 }
 
 /** The people who joined, online first, then the most recently seen. */
@@ -521,18 +625,6 @@ export function shownAddresses(view: ShareView): string[] {
 /** The link that gives away the least among those that are on, or `null`. */
 export function leastRole(view: ShareView): ShareRole | null {
   return [...ROLES].reverse().find((role) => view.links[role]?.on) ?? null;
-}
-
-/**
- * The link to give someone else, as the Export tab's Copy link and the title menu's give it: a cloud host's own
- * address, or the invite link of the least role that is on (at the network address, not 127.0.0.1). `null` when every
- * link is off: then only the Shell's own address is left.
- */
-export function givenLink(view: ShareView): { which: string; url: string } | null {
-  if (view.cloud) return view.cloud.url ? { which: 'cloud', url: view.cloud.url } : null;
-  const role = leastRole(view);
-  const url = role ? view.links[role]?.url : undefined;
-  return role && url ? { which: role, url } : null;
 }
 
 /** How a message reached the owner session, from `artifacts.ask`'s `via`. */
@@ -565,6 +657,8 @@ export interface SentMessage {
   reply?: string;
   /** ISO time when the agent replied. */
   repliedAt?: string;
+  /** The names of the images sent with it (their paths are the agent's, not kept here). */
+  images?: string[];
 }
 
 /**
@@ -573,8 +667,11 @@ export interface SentMessage {
  * which comes after the wake merge window. The list keeps what the host said; the same list comes back.
  */
 export function appendSent(list: SentMessage[], message: SentMessage, limit = 50): SentMessage[] {
-  if (message.id !== undefined && list.some((m) => m.id === message.id)) return list;
-  return [...list, message].slice(-limit);
+  const had = message.id !== undefined ? list.findIndex((m) => m.id === message.id) : -1;
+  if (had < 0) return [...list, message].slice(-limit);
+  // What the host said came first; the images this tab sent with it are named all the same.
+  if (!message.images?.length || list[had]!.images?.length) return list;
+  return list.map((m, at) => (at === had ? { ...m, images: message.images } : m));
 }
 
 /**
@@ -595,6 +692,12 @@ export function deliveryOfState(state: RequestState): Delivery {
   return state === 'failed' ? 'failed' : 'delivered';
 }
 
+/** The image names a host said a request carried, as a sent message keeps them; `undefined` without any. */
+function imagesOf(value: unknown): string[] | undefined {
+  const names = Array.isArray(value) ? value.filter((name): name is string => typeof name === 'string' && name !== '').slice(0, ASK_ATTACHMENT_MAX) : [];
+  return names.length ? names : undefined;
+}
+
 const settledOfState = (state: RequestState): SentMessage['settled'] =>
   state === 'done' ? 'done' : state === 'stopped' ? 'stopped' : undefined;
 
@@ -606,7 +709,7 @@ const settledOfState = (state: RequestState): SentMessage['settled'] =>
  */
 export function sentAfterRequests(
   list: SentMessage[],
-  requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'> & Partial<Pick<ArtifactRequest, 'kind' | 'at' | 'text' | 'reply' | 'repliedAt'>>>,
+  requests: ReadonlyArray<Pick<ArtifactRequest, 'id' | 'state'> & Partial<Pick<ArtifactRequest, 'kind' | 'at' | 'text' | 'images' | 'reply' | 'repliedAt'>>>,
   limit = 50,
 ): SentMessage[] {
   if (!requests.length) return list;
@@ -621,7 +724,8 @@ export function sentAfterRequests(
     const settled = settledOfState(r.state);
     const reply = typeof r.reply === 'string' && r.reply ? r.reply : m.reply;
     const repliedAt = typeof r.repliedAt === 'string' && r.repliedAt ? r.repliedAt : m.repliedAt;
-    if (delivery === m.delivery && settled === m.settled && reply === m.reply && repliedAt === m.repliedAt) return m;
+    const images = m.images ?? imagesOf(r.images);
+    if (delivery === m.delivery && settled === m.settled && reply === m.reply && repliedAt === m.repliedAt && images === m.images) return m;
     changed = true;
     const next: SentMessage = {
       text: m.text,
@@ -631,6 +735,7 @@ export function sentAfterRequests(
       ...(settled ? { settled } : {}),
       ...(reply ? { reply } : {}),
       ...(repliedAt ? { repliedAt } : {}),
+      ...(images ? { images } : {}),
     };
     return next;
   });
@@ -641,6 +746,7 @@ export function sentAfterRequests(
     const settled = settledOfState(r.state);
     const reply = typeof r.reply === 'string' && r.reply ? r.reply : undefined;
     const repliedAt = typeof r.repliedAt === 'string' && r.repliedAt ? r.repliedAt : undefined;
+    const images = imagesOf(r.images);
     added.push({
       text: r.text,
       at: typeof r.at === 'string' && r.at ? r.at : new Date().toISOString(),
@@ -649,6 +755,7 @@ export function sentAfterRequests(
       ...(settled ? { settled } : {}),
       ...(reply ? { reply } : {}),
       ...(repliedAt ? { repliedAt } : {}),
+      ...(images ? { images } : {}),
     });
   }
   if (!changed && !added.length) return list;
@@ -673,6 +780,7 @@ export function parseSent(raw: string | null): SentMessage[] {
       ...(m.settled === 'done' || m.settled === 'stopped' ? { settled: m.settled } : {}),
       ...(typeof m.reply === 'string' && m.reply ? { reply: m.reply } : {}),
       ...(typeof m.repliedAt === 'string' && m.repliedAt ? { repliedAt: m.repliedAt } : {}),
+      ...(Array.isArray(m.images) && m.images.every((name) => typeof name === 'string') && m.images.length ? { images: m.images.slice(0, ASK_ATTACHMENT_MAX) } : {}),
     }));
   } catch {
     return [];
@@ -766,7 +874,7 @@ export function devBoot(
 
 // ---- the page's report (chrome protocol) --------------------------------------------------------------------------
 
-const SAVED: readonly ChromeSaved[] = ['saved', 'saving', 'unsaved', 'reconnecting', 'readonly'];
+const SAVED: readonly ChromeSaved[] = ['saved', 'saving', 'unsaved', 'reconnecting', 'readonly', 'waiting'];
 const WHY: readonly ChromeWhy[] = ['older_version', 'agent_working', 'draft_open', 'comments_on', 'needs_agent', 'unsaved', 'other'];
 const ACTION_ID = /^[a-z][a-z0-9_-]{0,31}$/;
 /** Formats a page may list, and variants per format (Design's PNG has nine). */
@@ -803,6 +911,8 @@ export function normalizeReport(raw: unknown): ChromeReport {
     if (typeof raw[key] === 'boolean') out[key] = raw[key];
   }
   if (SAVED.includes(raw.saved as ChromeSaved)) out.saved = raw.saved as ChromeSaved;
+  const savedWhy = out.saved === 'waiting' ? shortText(raw.savedWhy, 300) : undefined;
+  if (savedWhy) out.savedWhy = savedWhy;
   if (Array.isArray(raw.actions)) {
     const seen = new Set<string>();
     const actions: ChromeAction[] = [];
@@ -860,11 +970,27 @@ export function normalizeReport(raw: unknown): ChromeReport {
   }
   if (isRecord(raw.shareNotice) && raw.shareNotice.tone === 'warning' && typeof raw.shareNotice.text === 'string' && raw.shareNotice.text.trim()) {
     out.shareNotice = { text: raw.shareNotice.text.slice(0, 2000), tone: 'warning' };
+    const action = raw.shareNotice.action;
+    if (isRecord(action) && (action.id === 'publish' || action.id === 'sources')) {
+      const label = shortText(action.label, 80);
+      if (label) out.shareNotice.action = { id: action.id, label };
+    }
   }
   if (Array.isArray(raw.peers)) out.peers = peersOf(raw.peers);
   if (raw.following === null) out.following = null;
   else if (typeof raw.following === 'string' && CHROME_PEER_KEY.test(raw.following)) out.following = raw.following;
+  if (typeof raw.leading === 'boolean' && out.following !== undefined) out.leading = raw.leading;
+  const toastPlace = toastPlaceOf(raw.toastPlace);
+  if (toastPlace) out.toastPlace = toastPlace;
   return out;
+}
+
+/** Where the page has the Shell's toasts go: both sides finite and not negative, rounded, cut to {@link MAX_TOAST_PLACE}; else none. */
+export function toastPlaceOf(raw: unknown): ChromeToastPlace | null {
+  if (!isRecord(raw)) return null;
+  const { top, end } = raw;
+  if (typeof top !== 'number' || typeof end !== 'number' || ![top, end].every((side) => Number.isFinite(side) && side >= 0)) return null;
+  return { top: Math.min(MAX_TOAST_PLACE, Math.round(top)), end: Math.min(MAX_TOAST_PLACE, Math.round(end)) };
 }
 
 /** The peers of a report: valid keys, once each, at most {@link MAX_CHROME_PEERS}. */
@@ -971,17 +1097,20 @@ export function menuActions(report: ChromeReport): ChromeAction[] {
 export const SAVING_SHOWN_AFTER_MS = 500;
 
 /** What the save indicator shows. */
-export type SaveIndicator = 'none' | 'saving' | 'reconnecting' | 'unsaved' | 'retry' | 'readonly';
+export type SaveIndicator = 'none' | 'saving' | 'reconnecting' | 'unsaved' | 'retry' | 'readonly' | 'waiting';
 
 /**
  * The save indicator: Read-only always; Saving…
  * and Reconnecting… only for pages that declare `save_now` (others save
  * too often for it to be worth a flicker); a failed save always, as a
- * retry button when `save_now` can run.
+ * retry button when `save_now` can run; edits waiting to be saved always
+ * (Changes waiting, with the page's why).
  */
 export function saveIndicator(report: ChromeReport): SaveIndicator {
   const save = actionOf(report, 'save_now');
   switch (report.saved) {
+    case 'waiting':
+      return 'waiting';
     case 'readonly':
       return 'readonly';
     case 'unsaved':

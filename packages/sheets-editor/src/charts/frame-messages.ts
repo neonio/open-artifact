@@ -18,6 +18,30 @@ export function parseChartFrameReply(data: unknown): FrameToPage | null {
       return null;
   }
 }
+
+/** A frame's drawing as RGBA pixels, read from what it posted. */
+export interface PixelsFromFrame {
+  width: number;
+  height: number;
+  pixels: ArrayBuffer;
+}
+/** The pixels a frame posted, or null where they are not a whole RGBA picture of a size it may post. */
+export function pixelsFromFrame(data: unknown): PixelsFromFrame | null {
+  if (!isMessageObject(data)) return null;
+  let { width, height, pixels } = data;
+  return isFramePixelsSide(width) && isFramePixelsSide(height) && pixels instanceof ArrayBuffer && pixels.byteLength === width * height * 4
+    ? {
+        width,
+        height,
+        pixels,
+      }
+    : null;
+}
+
+export const MAX_FRAME_PIXELS_SIDE = 2560;
+
+export const isFramePixelsSide = (side: unknown): side is number =>
+  typeof side === 'number' && Number.isInteger(side) && side >= 1 && side <= MAX_FRAME_PIXELS_SIDE;
 export const pressedAtMessage = ({ x, y }: PointAt, { width, height }: { width: number; height: number }): PageToFrame | null =>
   x >= 0 && y >= 0 && x <= width && y <= height
     ? {

@@ -42,6 +42,7 @@ export function newVideoSceneId(taken: (id: string) => boolean, random: () => nu
 
 /** What an added scene's video says, as captions, and in what language (a BCP 47 tag). */
 export interface VideoSceneWords {
+  from?: number;
   said?: readonly SaidLine[];
   lang?: string;
 }
@@ -56,7 +57,7 @@ export function videoSceneModule(sceneId: string, words: VideoSceneWords = {}): 
   const asset = JSON.stringify(videoSceneAsset(sceneId));
   const said = words.said !== undefined && words.said.length > 0 ? words.said : null;
   const lang = said !== null && words.lang !== undefined && LANG_TAG.test(words.lang) ? `, lang: ${JSON.stringify(words.lang)}` : '';
-  const head = `const FROM = 0;\n${said === null ? '' : saidLineCode(said)}`;
+  const head = `const FROM = ${roundToMs(Math.max(0, words.from ?? 0))};\n${said === null ? '' : saidLineCode(said)}`;
   const options = said === null ? 'sound: true, from: FROM' : `sound: true, from: FROM, captions: SAID${lang}`;
   return `${head}kit.scene(${JSON.stringify(sceneId)}, {\n  init(kit) {\n    kit.stage.append(kit.video(${asset}, { ${options}, style: '${VIDEO_STYLE}' }));\n  },\n  render() {},\n});\n`;
 }
@@ -102,6 +103,7 @@ export function addVideoRoom(film: AddVideoFilm): AddVideoRoom {
 }
 
 export interface AddedVideoScene {
+  from?: number;
   id: string;
   /** Film seconds. */
   dur: number;
@@ -130,7 +132,11 @@ export function addVideoScene(film: AddVideoFilm, scene: AddedVideoScene): Added
   const room = addVideoRoom(film);
   if (!room.ok || !isSceneId(scene.id) || scene.dur > room.longest + 1e-9 || scene.dur < MIN_CLIP_SCENE_SECONDS) return null;
   const entry = { id: scene.id, name: VIDEO_SCENE_NAME, dur: roundToMs(scene.dur) };
-  const module = videoSceneModule(scene.id, { ...(scene.said ? { said: scene.said } : {}), ...(scene.lang ? { lang: scene.lang } : {}) });
+  const module = videoSceneModule(scene.id, {
+    ...(scene.from ? { from: scene.from } : {}),
+    ...(scene.said ? { said: scene.said } : {}),
+    ...(scene.lang ? { lang: scene.lang } : {}),
+  });
   const raw = film.scenes === null ? null : readRawScenes(film.scenes);
   if (raw === null) {
     const size = videoFilmSize(scene.width, scene.height);

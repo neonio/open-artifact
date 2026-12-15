@@ -57,6 +57,7 @@ import {
   contentDirOf,
   detectType,
   TYPES,
+  TITLE_FROM,
   isTypeName,
   writeZip,
   type ImportedArchive,
@@ -516,15 +517,30 @@ export class ArtifactRoom {
 
   /** Runs an action of the type server (`/__open-artifacts/actions/<name>`), or a page's frame action; its JSON answer. */
   async action(name: string, args: Record<string, unknown> = {}): Promise<unknown> {
-    const id = this.requireId();
     const server = await this.boot();
     const pages = this.host.pages;
     if (pages && (await this.runsFrames(pages))) return this.framesOf(pages).action(name, args);
+    return this.internal(server, `actions/${encodeURIComponent(name)}`, { args });
+  }
+
+  /** The title is saved by the object's own editor store, even for a room with no open page. */
+  async rename(type: string, title: string, viewer: Viewer): Promise<{ title: string; path: string }> {
+    if (!isTypeName(type)) throw roomError('unsupported', 'The type has no writable title.');
+    const server = await this.boot();
+    const expectedTitle = await readArtifactTitle(this.rootOf(this.requireId()), type);
+    const answer = (await this.internal(server, 'rename', { type, title, expectedTitle, viewer })) as { title?: string };
+    if (!answer.title) throw roomError('server_failed', 'The editor did not confirm the title.', 500);
+    this.title = answer.title;
+    return { title: answer.title, path: TITLE_FROM[type].split('#')[0]! };
+  }
+
+  private async internal(server: TypeServer, route: string, params: Record<string, unknown>): Promise<unknown> {
+    const id = this.requireId();
     this.ownerName = await this.host.ownerName(id);
-    const request = new Request(`http://127.0.0.1/__open-artifacts/actions/${encodeURIComponent(name)}`, {
+    const request = new Request(`http://127.0.0.1/__open-artifacts/${route}`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ id, root: this.rootOf(id), args }),
+      body: JSON.stringify({ id, root: this.rootOf(id), ...params }),
     });
     const { req, res, response } = bridgeRequest(request);
     server.internal(req, res);
@@ -532,7 +548,7 @@ export class ArtifactRoom {
     const body = (await answer.json().catch(() => null)) as { code?: unknown; message?: unknown } | null;
     if (!answer.ok) {
       const code = typeof body?.code === 'string' ? body.code : 'server_failed';
-      const message = typeof body?.message === 'string' ? body.message : `The action ${name} failed (HTTP ${answer.status}).`;
+      const message = typeof body?.message === 'string' ? body.message : `The request ${route} failed (HTTP ${answer.status}).`;
       throw roomError(code, message, answer.status);
     }
     return body;

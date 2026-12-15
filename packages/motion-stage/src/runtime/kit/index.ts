@@ -1,4 +1,7 @@
-import { assetStore, assetUrl } from '../assets.ts';
+import { drawingKey } from '@openartifactsai/motion-core';
+import { ground } from '../drawings/floor.ts';
+import { drawingTools, type DrawingTools } from '../drawings/index.ts';
+import { assetStore, assetUrl, mediaOffset, needsOriginal } from '../assets.ts';
 import type { AssetStore } from '../assets.ts';
 import { fontFamilies } from '../fonts.ts';
 import type { StackName } from '../fonts.ts';
@@ -9,10 +12,20 @@ import { builtStage } from '../stage.ts';
 import { stageSize } from '../stage-size.ts';
 import { videoSeeks, watchVideo } from '../video-sync.ts';
 import { clipAttributes, noteClip, noteSeek, prepareClip } from '../clips.ts';
+import { makeAnimation, seekAnimation } from '../anim/index.ts';
+import type { AnimationCanvas, AnimFileOptions } from '../anim/index.ts';
+import { animal } from '../figures/animal.ts';
+import { people } from '../figures/person.ts';
+import { activeScene, parameters, type SceneParameters } from './controls.ts';
+import { moves } from '../moves/index.ts';
 import { Camera } from './camera.ts';
 import { chip, show, spotlight } from './chip.ts';
 import type { ChipOptions, ShowOptions, SpotlightOptions } from './chip.ts';
 import { count } from './count.ts';
+import { film } from '../film.ts';
+import { filmTime } from '../determinism.ts';
+import { makeHitReader } from './hits.ts';
+import type { Landing } from './hits.ts';
 import type { CountOptions } from './count.ts';
 import { CURSORS, Cursor, cursorElement } from './cursor.ts';
 import { el, h } from './dom.ts';
@@ -55,9 +68,19 @@ const typingTimes: number[] = [];
  * The cut's whole world. A film made of scenes adds `scene`, `scenes`, `score` and `narration` (scenes/install.ts);
  * each scene sees a copy of it on its own clock and in its own box.
  */
-export interface Kit {
+export interface Kit extends SceneParameters {
   version: number;
   readonly W: number;
+  readonly start?: number;
+  readonly dur?: number;
+  move: ReturnType<typeof moves>;
+  person: ReturnType<typeof people>;
+  animal: typeof animal;
+  ground: typeof ground;
+  readonly thing: DrawingTools;
+  readonly paint: DrawingTools['paint'];
+  readonly weigh: DrawingTools['weigh'];
+  from(group: string, original: string): void;
   readonly H: number;
   readonly stage: HTMLElement;
   readonly fx: CanvasRenderingContext2D;
@@ -106,7 +129,10 @@ export interface Kit {
   polyLerp: typeof polyLerp;
   polyStr: typeof polyStr;
   video(source: string, options?: VideoOptions): HTMLVideoElement;
-  seek(video: HTMLVideoElement, second: number): void;
+  /** An animation file of theirs on a see-through canvas that keeps time as a clip does. */
+  animFile(name: string, options?: AnimFileOptions): AnimationCanvas;
+  /** Shows second `s` of a clip or an animation in this frame. */
+  seek(media: HTMLVideoElement | HTMLCanvasElement, second: number): void;
   count(el: Element, t: number, t0: number, t1: number, options?: CountOptions): string;
   cursor(glyph?: string): Cursor;
   svgLayer(): SVGSVGElement;
@@ -115,7 +141,29 @@ export interface Kit {
   spotlight(rect: StageRect | null, amount: number, options?: SpotlightOptions): void;
   raster(html: string | Node, options?: PlateOptions): Promise<HTMLCanvasElement>;
   plateStats(): { count: number; bytes: number };
+  /** The score's drum hits in this kit's seconds: `'kick'`, `'snare'`, `'crash'`, `'all'`, or `{ on, min, from, to }`. */
+  hits(options?: unknown): number[];
+  /** 1 on a hit, falling to 0 over `decay` (0.2 s). */
+  bounce(t: number, options?: unknown): number;
+  /** A landing on the hit at `at`: scale `s` and opacity `o`. */
+  slam(t: number, at: unknown, options?: unknown): Landing;
 }
+
+/**
+ * Film seconds per played second in the scene on show: a person's length for it, or in a scene a person split, the
+ * fastest of its pieces, so a bounce keeps the same hits on both sides of a piece's edge.
+ */
+function sceneRate(): number {
+  const parts = film.clock?.parts ?? [];
+  const now = filmTime();
+  let current: (typeof parts)[number] | undefined;
+  for (const part of parts) if (part.a0 <= now) current = part;
+  const split = current?.split;
+  if (!split) return film.rate;
+  return parts.reduce((most, part) => (part.split?.of === split.of && part.dur > 0 ? Math.max(most, part.nat / part.dur) : most), film.rate);
+}
+
+const hitReader = makeHitReader({ score: () => film.score, scored: () => film.scored, rate: sceneRate });
 
 export const typingClock = (): number[] => typingTimes;
 
@@ -126,8 +174,30 @@ function beneathFx(node: Node): void {
 }
 
 export function makeKit(): Kit {
+  let drawings: DrawingTools | undefined;
   const kit: Kit = {
     version: KIT_VERSION,
+    move: moves(),
+    person: people(() => activeScene(kit)),
+    animal,
+    ground,
+    get thing() {
+      if (!drawings) {
+        const scenes = moduleNames()
+          .filter((n) => n.startsWith('scene'))
+          .map((name) => ({ name, text: findModule(name)?.text ?? '' }));
+        drawings = drawingTools(drawingKey(scenes), stageSize.width, stageSize.height);
+      }
+      return drawings;
+    },
+    get paint() {
+      return this.thing.paint;
+    },
+    get weigh() {
+      return this.thing.weigh;
+    },
+    // Read with the scene header, before shared code runs.
+    from() {},
     get W() {
       return stageSize.width;
     },
@@ -176,6 +246,7 @@ export function makeKit(): Kit {
     fonts: fontFamilies,
     typing: { times: typingTimes },
     ...math,
+    ...parameters(() => kit),
     rng,
     vnoise,
     typist: (text, start, cps, seed) => typist(text, start, cps, seed, typingTimes),
@@ -207,16 +278,26 @@ export function makeKit(): Kit {
       if (!(video instanceof HTMLVideoElement)) throw new Error('kit.video: no video element');
       prepareClip(video);
       let src = String(source || '');
+      if (needsOriginal(src)) {
+        video.dataset.unlinked = src;
+        video.style.backgroundColor = '#242424';
+        return video;
+      }
       const asset = assetUrl(src);
       noteClip(video, asset !== null ? src : null, options.sound, options.captions, options.lang);
-      if (asset !== null) src = asset;
-      else if (!/[:/]/.test(src)) console.error('kit.video: no asset ' + src);
+      if (asset !== null) {
+        const offset = mediaOffset(src);
+        if (offset) video.dataset.previewStart = String(offset);
+        src = asset;
+      } else if (!/[:/]/.test(src)) console.error('kit.video: no asset ' + src);
       watchVideo(video);
       video.src = src;
       return video;
     },
+    animFile: makeAnimation,
     seek(video, second) {
-      if (!(video instanceof HTMLVideoElement) || !isFinite(second)) return;
+      if (!isFinite(second) || seekAnimation(video, Number(second))) return;
+      if (!(video instanceof HTMLVideoElement)) return;
       videoSeeks.set(video, Number(second));
       noteSeek(video);
     },
@@ -244,6 +325,15 @@ export function makeKit(): Kit {
     spotlight: (rect, amount, options) => spotlight(builtStage().fx, rect, amount, options),
     raster,
     plateStats,
+    hits(options) {
+      return hitReader.hits(this, options);
+    },
+    bounce(t, options) {
+      return hitReader.bounce(this, t, options);
+    },
+    slam(t, at, options) {
+      return hitReader.slam(this, t, at, options);
+    },
   };
   return kit;
 }

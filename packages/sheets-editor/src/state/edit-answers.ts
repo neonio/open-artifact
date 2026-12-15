@@ -35,7 +35,7 @@ import { areaToA1AsStored, areasToA1AsStored } from '../formulas/from-words/wher
 import { rowLabelEnds, columnLabelEnds, isAreaSplitWhenStored } from '../model/a1-references.ts';
 import { selectPastedChart } from './copy-paste.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
-import { scrollToShowSelectedLines, mergeBrokenByMove } from '../selection/move-lines.ts';
+import { scrollToShowSelectedLines, moveLinesInSheet } from '../selection/move-lines.ts';
 import { settleActiveCellOnMerges } from '../selection/merged-cells.ts';
 import { withoutOtherRanges, areasOfAllRanges } from '../selection/several-ranges.ts';
 import { bringEndIntoView } from '../grid/lines-at-end.ts';
@@ -240,7 +240,7 @@ export function lastDoneForArea(done: DoneToArea | DoneWithDetail, area: CellAre
     case 'sheetUnhidden':
     case 'gridlinesHidden':
     case 'gridlinesShown':
-    case 'interactiveReset':
+    case 'changeInInteractiveReset':
     case 'interactiveDefaultsSaved':
     case 'interactiveChangesUndone':
     case 'pivotTableAdded':
@@ -252,6 +252,7 @@ export function lastDoneForArea(done: DoneToArea | DoneWithDetail, area: CellAre
     case 'grouped':
     case 'ungrouped':
     case 'hidden':
+    case 'hiddenApart':
     case 'collapsed':
     case 'expanded':
     case 'groupsCollapsed':
@@ -266,6 +267,8 @@ export function lastDoneForArea(done: DoneToArea | DoneWithDetail, area: CellAre
     case 'headerRowSet':
     case 'offeredWordsEntered':
     case 'optionPicked':
+    case 'optionAddedToCell':
+    case 'optionRemovedFromCell':
     case 'typedTextEntered':
     case 'entryEmptiedCell':
     case 'formulaOfAgentEntered':
@@ -326,58 +329,13 @@ export function narrowToLineOfCell(area: CellArea | null, narrowTo: LineOfCell |
         columnCount: 1,
       };
 }
+/** Selects what an edit answered calls for: a chart pasted, else the selection the edit asked for. */
 export function selectAfterEdit(state: PageState, workbook: ReadsWithTextMeasurer, ifQueued: IfQueued, answer: PlaceAreaChanged | null): PageState {
-  if (ifQueued.select === 'placeChanged' && ifQueued.done === 'pasted' && answer?.placementId !== undefined) {
+  if (ifQueued.select === 'placeChanged' && ifQueued.done === 'pasted' && answer?.placementId !== void 0) {
     let stateOnSheet = showSheet(state, workbook, answer.sheetId);
     return selectPastedChart(stateOnSheet, workbook, answer.placementId) ?? state;
   }
-  let selected = applySelectionAfterEdit(state, workbook, ifQueued, answer);
-  let area = answer?.area ?? null;
-  if (ifQueued.isPlaceOnlyShown !== true || ifQueued.select !== 'placeChanged' || area === null) return selected;
-  let { topRowIndex, rowCount, leftColumnIndex } = area;
-  let { frozenRowCount } = layoutOfView(selected, workbook);
-  let topRowToShow = Math.max(frozenRowCount, topRowIndex - ROWS_SHOWN_ABOVE_PLACE);
-  let bottomShown = scrollToShowPosition(
-    selected,
-    workbook,
-    {
-      rowIndex: topRowIndex + rowCount - 1,
-      columnIndex: leftColumnIndex,
-    },
-    {
-      rows: true,
-      columns: false,
-    },
-    'key',
-  );
-  let shown =
-    ifQueued.isViewLeftAsItIs === true
-      ? selected
-      : scrollToShowPosition(
-          bottomShown,
-          workbook,
-          {
-            rowIndex: topRowToShow,
-            columnIndex: leftColumnIndex,
-          },
-          BOTH_AXES,
-          'key',
-        );
-  let {
-    activeCell,
-    selectionCorner,
-    otherRanges,
-    rangeWalked,
-    cameToMergedCellsAt,
-  } = showSheet(state, workbook, selected.sheetId);
-  return {
-    ...shown,
-    activeCell,
-    selectionCorner,
-    otherRanges,
-    rangeWalked,
-    cameToMergedCellsAt,
-  };
+  return applySelectionAfterEdit(state, workbook, ifQueued, answer);
 }
 export function applySelectionAfterEdit(
   state: PageState,
@@ -517,12 +475,6 @@ export function selectionToQueue(ifQueued: IfQueued, edit: Edit, state: PageStat
     },
   };
 }
-export function isSelectionLostByAnswer(event: PageEvent, workbook: WorkbookReads): boolean {
-  if (event.kind !== 'editAnswered' || event.outcome.kind === 'refused') return false;
-  let { select, isSelectionGivenUp } = event.ifQueued;
-  if (isSelectionGivenUp === true) return true;
-  return select !== null && select !== 'placeChanged' && 'activeCell' in select && selectedArea(select, workbook) === null;
-}
 export function askedKindOfEdit(
   edit: Edit,
   state: PageState,
@@ -546,7 +498,7 @@ export function askedKindOfEdit(
   if (edit.kind === 'sortRows') return 'sort';
   if (edit.kind === 'sortCells') return 'sortOfRange';
   if (edit.kind === 'fillCells') return 'fill';
-  if (edit.kind === 'importTableAsNewSheet' || edit.kind === 'importTableIntoSheet') return 'import';
+  if (edit.kind === 'importTableAsNewSheet') return 'import';
   if (edit.kind === 'groupRows') return 'groupOfRows';
   if (edit.kind === 'groupColumns') return 'groupOfColumns';
   if (edit.kind === 'duplicateSheet') return 'duplicateOfSheet';
@@ -579,16 +531,32 @@ export function noticeOfRefusedEdit(state: PageState, workbook: WorkbookReads, e
       },
     };
   }
+  if (reason === 'otherEditIsToBeShownFirst' && ifQueued.isPastedInEveryRange === true)
+    return {
+      ...state,
+      notice: {
+        kind: 'oneRangeNeeded',
+        act: 'paste',
+      },
+    };
+  if (reason === 'tooManyOptionsInCell')
+    return {
+      ...state,
+      notice: {
+        kind: 'cellHoldsNoMoreOptions',
+        most: workbook.limits.mostOptionsInACell,
+      },
+    };
   if (reason === 'groupsTooDeep')
     return {
       ...state,
       notice: {
         kind: 'groupsTooDeep',
-        most: workbook.deepestGroup(),
+        most: workbook.limits.deepestGroup,
       },
     };
   if (reason === 'tooManyNamedViews') {
-    let most = workbook.limitsOfNamedViews().mostNamedViewsInASheet;
+    let most = workbook.limits.mostNamedViewsInASheet;
     return {
       ...state,
       notice: {
@@ -598,7 +566,7 @@ export function noticeOfRefusedEdit(state: PageState, workbook: WorkbookReads, e
     };
   }
   if (reason === 'tooManyProtections') {
-    let most = workbook.limitsOfProtections().mostProtections;
+    let most = workbook.limits.mostProtections;
     return {
       ...state,
       notice: {
@@ -608,7 +576,7 @@ export function noticeOfRefusedEdit(state: PageState, workbook: WorkbookReads, e
     };
   }
   if (reason === 'tooManyCellsWithADefaultValue') {
-    let most = workbook.limitsOfDefaultValues().mostCellsWithADefaultValue;
+    let most = workbook.limits.mostCellsWithADefaultValue;
     return {
       ...state,
       notice: {
@@ -623,6 +591,14 @@ export function noticeOfRefusedEdit(state: PageState, workbook: WorkbookReads, e
   let shownInForm = edit.kind === 'saveNamedRange' ? noteNamedRangeRefused(state, reason) : noteDefaultsRefused(state, reason);
   if (shownInForm !== null) return shownInForm;
   if (reason === 'formulaReadsAnotherRow') {
+    if (ifQueued.pasteChosen?.passesRowsOutOfView === true)
+      return {
+        ...state,
+        notice: {
+          kind: 'rowsOutOfViewInTheWay',
+          act: 'paste',
+        },
+      };
     let act: OwnSortInTheWayNotice['act'] = edit.kind === 'fillCells' ? 'fillOfFormula' : 'pasteOfFormula';
     return {
       ...state,
@@ -672,7 +648,7 @@ export function noticeOfRefusedEdit(state: PageState, workbook: WorkbookReads, e
       }),
     };
     let mergeBroken =
-      why === 'moveSplitsMergedCells' && (edit.kind === 'moveRows' || edit.kind === 'moveColumns') ? mergeBrokenByMove(workbook, edit) : null;
+      why === 'moveSplitsMergedCells' && (edit.kind === 'moveRows' || edit.kind === 'moveColumns') ? moveLinesInSheet(workbook, edit) : null;
     let refusalNotice: EditAnswerRefusedNotice =
       mergeBroken === null
         ? noticeOfRefusal
@@ -1005,6 +981,11 @@ export interface CellHoldsNoMorePeopleNotice {
   kind: 'cellHoldsNoMorePeople';
   most: number;
 }
+/** The notice that a dropdown cell takes no more options. */
+export interface CellHoldsNoMoreOptionsNotice {
+  kind: 'cellHoldsNoMoreOptions';
+  most: number;
+}
 /** The notice that groups of rows or columns would go deeper than they may. */
 export interface GroupsTooDeepNotice {
   kind: 'groupsTooDeep';
@@ -1042,6 +1023,7 @@ export interface TooManyNamedViewsNotice {
 export type RefusedEditNotice =
   | EditAnswerRefusedNotice
   | CellHoldsNoMorePeopleNotice
+  | CellHoldsNoMoreOptionsNotice
   | GroupsTooDeepNotice
   | TooManyNamedViewsNotice
   | TooManyProtectionsNotice

@@ -7,16 +7,17 @@
  * (React in the editor, plain text on the server) map tokens to output.
  */
 
+import { readLineMarks, type LineMarked } from './line-marks.ts';
 import { drawArrowsInLines, TEXT_RUN_SEPARATOR } from './text-arrows.ts';
 
 /** Plain or styled text. */
-export interface InlineTextToken {
+export interface InlineTextToken extends LineMarked {
   kind: 'text' | 'bold' | 'italic' | 'bolditalic' | 'code';
   text: string;
 }
 
 /** A link with its label and target. */
-export interface InlineLinkToken {
+export interface InlineLinkToken extends LineMarked {
   kind: 'link';
   text: string;
   href: string;
@@ -35,6 +36,8 @@ export interface InlineMarkdownOptions {
   linksTo?: ReadonlySet<string>;
   /** Draw typed arrows (`->` as `→`) in non-code tokens. */
   pretty?: boolean;
+  /** Read `~~struck~~` and `<u>underlined</u>` stretches ({@link readLineMarks}). */
+  lineMarks?: boolean;
 }
 
 /** A web link target that may become a link: `http(s)://` without spaces, `)` or `[`. */
@@ -42,15 +45,21 @@ export const HTTP_LINK_PATTERN = /^https?:\/\/[^\s)[]*$/;
 
 /**
  * Any link target text may hold: a web address ({@link HTTP_LINK_PATTERN}),
- * an element of the same board (`#element=<id>`) or an artifact address,
+ * an element (`#element=<id>`) or a page (`#page-<id>`) of the same board, or an artifact address,
  * optionally at a place in it (`open-artifacts://artifact/<id>#…`; text from before the rename says
  * `open-artifact://`, the same address).
  */
 export const TEXT_LINK_PATTERN =
-  /^(?:https?:\/\/[^\s)[]*|#element=[A-Za-z0-9_.~:@+-]{1,40}|open-artifacts?:\/\/artifact\/art_[0-9a-z]{10,40}(?:#[A-Za-z0-9_.~:@+\-=&%/]{1,200})?)$/;
+  /^(?:https?:\/\/[^\s)[]*|#element=[A-Za-z0-9_.~:@+-]{1,40}|#page-[a-z][a-z0-9]{0,23}|open-artifacts?:\/\/artifact\/art_[0-9a-z]{10,40}(?:#[A-Za-z0-9_.~:@+\-=&%/]{1,200})?)$/;
+
+/** An italic `*`: one that does not stand between spaces (so `2 * 3 * 4` stays as typed). */
+const ITALIC_STAR = String.raw`(?:\*(?!\s)|(?<!\s)\*)`;
 
 /** Emphasis and links (code spans are found separately). */
-export const INLINE_MARKDOWN_PATTERN = /(\*\*\*([^*]+)\*\*\*)|(\*\*([^*]+)\*\*)|(\*([^*]+)\*)|(\[([^\][]+)\]\(([^)\s[]+)\))/g;
+export const INLINE_MARKDOWN_PATTERN = new RegExp(
+  String.raw`(\*\*\*([^*]+)\*\*\*)|(\*\*([^*]+)\*\*)|(${ITALIC_STAR}([^*]+)${ITALIC_STAR})|(\[([^\][]+)\]\(([^)\s[]+)\))`,
+  'g',
+);
 
 /** Characters a `\` escapes. */
 export const MARKDOWN_ESCAPABLE_CHARACTERS = '*`[]\\';
@@ -196,11 +205,13 @@ export function tokenizeInlineMarkdown(input: string, options?: InlineMarkdownOp
       token.text = decodeMarkdownEscapes(token.text, token.kind === 'code');
       if (token.kind === 'link') token.href = decodeMarkdownEscapes(token.href);
     }
+  // Struck and underlined stretches are read once escapes are decoded, before arrows are drawn.
+  const lined = options?.lineMarks === true ? readLineMarks(merged) : merged;
   if (options?.pretty === true) {
-    const parts = drawArrowsInLines(merged.map((token) => (token.kind === 'code' ? '' : token.text)).join(TEXT_RUN_SEPARATOR), input).split(TEXT_RUN_SEPARATOR);
-    if (parts.length === merged.length) merged.forEach((token, at) => void (token.kind !== 'code' && (token.text = parts[at] ?? token.text)));
+    const parts = drawArrowsInLines(lined.map((token) => (token.kind === 'code' ? '' : token.text)).join(TEXT_RUN_SEPARATOR), input).split(TEXT_RUN_SEPARATOR);
+    if (parts.length === lined.length) lined.forEach((token, at) => void (token.kind !== 'code' && (token.text = parts[at] ?? token.text)));
   }
-  return merged;
+  return lined;
 }
 
 /** Splits text into plain text and code spans only (no emphasis or links). */

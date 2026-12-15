@@ -163,14 +163,15 @@ fn options_to_offer(workbook: &Workbook, area: &Area) -> Answer {
 /// labels match.
 fn would_clear(workbook: &Workbook, area: &Area, dropdown: &DropdownToPointAt) -> Answer {
     let (sheet, rows, columns) = area_of(workbook, area)?;
-    let (labels, held): (Vec<&str>, Option<&str>) = match dropdown {
-        DropdownToPointAt::New { labels } => (labels.iter().map(String::as_str).collect(), None),
+    // A held dropdown that allows several matches the options a value names between commas.
+    let (labels, held, several): (Vec<&str>, Option<&str>, bool) = match dropdown {
+        DropdownToPointAt::New { labels } => (labels.iter().map(String::as_str).collect(), None, false),
         DropdownToPointAt::Held { dropdown_id } => {
-            let (_, options) = sheet.dropdowns.get(dropdown_id.as_str()).ok_or("unknownDropdown")?;
-            (options.iter().map(|o| o.label.as_str()).collect(), Some(dropdown_id.as_str()))
+            let (_, options, several) = sheet.dropdowns.get(dropdown_id.as_str()).ok_or("unknownDropdown")?;
+            (options.iter().map(|o| o.label.as_str()).collect(), Some(dropdown_id.as_str()), *several)
         }
     };
-    let (formulas, others) = dropdowns::would_clear(workbook, sheet, (&rows, &columns), &labels, held);
+    let (formulas, others) = dropdowns::would_clear(workbook, sheet, (&rows, &columns), &labels, held, several);
     Ok(json!({"kind": "cellsThatADropdownWouldClear", "formulas": formulas, "others": others}))
 }
 

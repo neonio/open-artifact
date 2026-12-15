@@ -3,6 +3,7 @@ import { describe, it } from 'node:test';
 import {
   addEntry,
   buildApiCards,
+  clearThemeOverride,
   contrastPairs,
   contrastRatio,
   emptySystemIndex,
@@ -34,6 +35,18 @@ const RAW = {
 };
 
 describe('raw token edits', () => {
+  it('inserts into ordered scales after ties without sorting the author\u2019s list', () => {
+    const add = (family: string, values: unknown[], value: string) => {
+      const tokens = values.map((value, i) => ({ name: 'step-' + i, value }));
+      return familyEntries(addEntry({ [family]: { tokens } }, family, { name: 'new', value }), family).map((entry) => entry.name);
+    };
+    assert.deepEqual(add('spacing', [0, '50%', '0.5rem', '1em'], '8px'), ['step-0', 'step-1', 'step-2', 'new', 'step-3']);
+    assert.deepEqual(add('radius', ['1rem', '4px', 0], '6px'), ['step-0', 'new', 'step-1', 'step-2']);
+    assert.deepEqual(add('spacing', [1, 12, 3], '2px'), ['step-0', 'step-1', 'step-2', 'new']);
+    assert.deepEqual(add('radius', ['4px', '20%', '60%'], '50%'), ['step-0', 'step-1', 'new', 'step-2']);
+    assert.deepEqual(add('duration', ['10px', '20px'], '4px'), ['step-0', 'step-1', 'new']);
+  });
+
   it('sets one theme of a single value and collapses an agreeing map', () => {
     const split = setThemedValue(RAW, 'color', 'text', '#eeeeee', 'dark');
     assert.deepEqual(familyEntries(split, 'color')[1]!.value, { light: '#222222', dark: '#eeeeee' });
@@ -41,6 +54,18 @@ describe('raw token edits', () => {
     const back = setThemedValue(split, 'color', 'text', '#222222', 'dark');
     assert.equal(familyEntries(back, 'color')[1]!.value, '#222222');
     assert.deepEqual((RAW.color.tokens[1] as { value: unknown }).value, '#222222', 'input not mutated');
+  });
+
+  it('edits and clears secondary overrides by theme ID while preserving unrelated authored keys', () => {
+    const raw = { color: { themes: ['Light', 'Dark'], tokens: [{ name: 'line', value: { Light: '#aaa', DARK: '#111', Print: '#444' } }] } };
+    const changed = setThemedValue(raw, 'color', 'line', '#fff', 'dark');
+    assert.deepEqual(familyEntries(changed, 'color')[0]!.value, { Light: '#aaa', DARK: '#fff', Print: '#444' });
+    const cleared = clearThemeOverride(changed, 'color', 'line', 'dark');
+    assert.deepEqual(familyEntries(cleared, 'color')[0]!.value, { Light: '#aaa', Print: '#444' });
+    assert.deepEqual(normalizeTokens(cleared).tokens.colors[0]!.resolved, { light: '#aaa', dark: '#aaa' });
+    assert.equal(clearThemeOverride(cleared, 'color', 'line', 'dark'), cleared);
+    const borrowed = { color: { themes: ['Day', 'Night'], tokens: [{ name: 'line', value: { Night: '#123' } }] } };
+    assert.equal(familyEntries(clearThemeOverride(borrowed, 'color', 'line', 'night'), 'color')[0]!.value, '#123');
   });
 
   it('renames a token and its aliases', () => {
@@ -131,6 +156,25 @@ describe('generated files', () => {
     assert.ok(!next.includes('Old block') && !next.includes('open-artifact:usage'));
     assert.equal(next.split(USAGE_START).length, 2);
     assert.ok(next.includes('New block'));
+  });
+
+  it('keeps author notes when both generated sections are present or a marker is unfinished', () => {
+    const prose = '# Acme\n\n## Index\n\nThe author keeps this.\n';
+    const section = '## Consuming this system (generated \u2014 do not edit)\n';
+    const mixed = withUsageBlock(prose, section + '\nObsolete.') + '\n---\n\n' + section + '\nStale.\n';
+    const changed = withUsageBlock(mixed.replace(/\n/g, '\r\n'), section + '\nFresh.');
+    assert.equal(changed.split(section).length, 2);
+    assert.ok(!changed.includes('Stale.') && !changed.includes('Obsolete.'));
+    assert.equal(stripUsageBlock(changed).replace(/\r\n/g, '\n'), prose);
+    const incomplete = prose + '\n' + USAGE_START + '\nKeep the rest.\n';
+    assert.equal(stripUsageBlock(incomplete), incomplete);
+    assert.equal(stripUsageBlock(withUsageBlock(incomplete, 'New.')), incomplete);
+    const example = prose + '\n~~~markdown\n' + mixed + '~~~\n';
+    assert.equal(stripUsageBlock(withUsageBlock(example, 'New.')), example);
+    const typing = prose + '\n~~~js\nconst x = 3;\n';
+    const built = withUsageBlock(typing, section + '\n~~~html\n<p>hello</p>\n~~~');
+    assert.equal(stripUsageBlock(built), typing);
+    assert.equal(withUsageBlock(built, 'Next.'), withUsageBlock(typing, 'Next.'));
   });
 
   it('writes token and component cards', () => {

@@ -11,7 +11,8 @@
 //!   series are rows, the other way round). The rows whose label is blank or left out are not drawn, but only at the
 //!   ends (`categoriesLieApart`); the series left out by their heading are not drawn, and neither is a series with
 //!   no number. A table of one row or column, or with no category or no series left, holds none
-//!   (`tableHoldsNoCategoryOrNoSeries`).
+//!   (`tableHoldsNoCategoryOrNoSeries`). A pie, a doughnut, or a line or area not stacked, whose series are rows of
+//!   one point each, two or more, is read with its series as columns instead, when that draws the same numbers.
 //! - From lists, each input is one row or one column (`listIsNotOneRowOrColumn`), written as it is read; its first
 //!   cell is the series' name when the description says so. A series with no number is not drawn.
 //!
@@ -270,7 +271,20 @@ fn chart_of(described: &Described) -> Result<Chart<'_>, &'static str> {
     let input = |name: &str| reads.iter().find(|(n, _)| n == name).map(|(_, read)| read).ok_or("unknownInput");
     let series = match data {
         Data::Table { input: name, series_are, labels_left_out } => {
-            table(input(name)?, *series_are == SeriesAre::Columns, labels_left_out)?
+            let read = input(name)?;
+            let series = table(read, *series_are == SeriesAre::Columns, labels_left_out)?;
+            // Series in rows of one point each, which a line or an area not stacked, or a pie, cannot draw, are one
+            // series in a column when read that way it draws the same numbers.
+            let joins_points =
+                matches!(kind, Kind::Line | Kind::Area | Kind::Pie | Kind::Doughnut) && stacking == Stacking::None;
+            let one_point_each = series.len() > 1 && series[0].categories.cells.len() == 1;
+            match *series_are == SeriesAre::Rows && joins_points && one_point_each {
+                true => match table(read, true, labels_left_out) {
+                    Ok(other) if numbers_drawn(&other) == numbers_drawn(&series) => other,
+                    _ => series,
+                },
+                false => series,
+            }
         }
         Data::Lists { categories, series, first_cell_is_a_heading } => {
             let categories = list(input(categories)?)?;
@@ -295,6 +309,20 @@ fn chart_of(described: &Described) -> Result<Chart<'_>, &'static str> {
         return Err("tooManyPoints");
     }
     Ok(chart)
+}
+
+/// Where the numbers the series draw are, in the sheet.
+fn numbers_drawn(series: &[Series]) -> std::collections::BTreeSet<(usize, usize)> {
+    let mut out = std::collections::BTreeSet::new();
+    for s in series {
+        let Cells { first, last, cells, .. } = &s.values;
+        for (k, cell) in cells.iter().enumerate() {
+            if cell.value.is_number() {
+                out.insert(if first.0 == last.0 { (first.0, first.1 + k) } else { (first.0 + k, first.1) });
+            }
+        }
+    }
+    out
 }
 
 /// The points a chart draws: for each series as many as its categories or its values, whichever are more.
@@ -591,16 +619,18 @@ fn chart_xml(chart: &Chart, title: &str, names: &[String]) -> String {
     out
 }
 
-/// A chart's axes: none for a pie; a category axis and a value axis, or for a scatter two value axes.
+/// A chart's axes: none for a pie; a category axis and a value axis, or for a scatter two value axes. A bar chart's
+/// value axis starts at 0 when no number it draws is below 0 (`min`), else ends at 0 when none is above it (`max`).
 fn axes(chart: &Chart) -> String {
     let line = |hex: &str| format!("<c:spPr><a:ln w=\"9525\">{}</a:ln></c:spPr>", fill(hex));
     let ticks = "<c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>";
-    let start = |id: u8, orientation: &str, position: &str| {
+    let start_at = |id: u8, orientation: &str, bound: &str, position: &str| {
         format!(
-            "<c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"{orientation}\"/></c:scaling><c:delete val=\"0\"/>\
-             <c:axPos val=\"{position}\"/>"
+            "<c:axId val=\"{id}\"/><c:scaling><c:orientation val=\"{orientation}\"/>{bound}</c:scaling>\
+             <c:delete val=\"0\"/><c:axPos val=\"{position}\"/>"
         )
     };
+    let start = |id: u8, orientation: &str, position: &str| start_at(id, orientation, "", position);
     let gridlines = format!("<c:majorGridlines>{}</c:majorGridlines>", line("E0E0E0"));
     let general = "<c:numFmt formatCode=\"General\" sourceLinked=\"1\"/>";
     match chart.kind {
@@ -624,6 +654,12 @@ fn axes(chart: &Chart) -> String {
                 general
             };
             let between = if kind == Kind::Area { "midCat" } else { "between" };
+            let mut drawn = chart.series.iter().flat_map(|s| &s.values.cells).filter_map(|c| c.value.as_f64());
+            let bound = match kind {
+                Kind::Bar(_) if drawn.clone().all(|n| n >= 0.0) => "<c:min val=\"0\"/>",
+                Kind::Bar(_) if drawn.all(|n| n <= 0.0) => "<c:max val=\"0\"/>",
+                _ => "",
+            };
             format!(
                 "<c:catAx>{}{general}{ticks}{}<c:crossAx val=\"2\"/><c:crosses val=\"autoZero\"/><c:auto val=\"0\"/>\
                  <c:lblAlgn val=\"ctr\"/><c:lblOffset val=\"100\"/><c:noMultiLvlLbl val=\"1\"/></c:catAx><c:valAx>{}\
@@ -631,7 +667,7 @@ fn axes(chart: &Chart) -> String {
                  val=\"{between}\"/></c:valAx>",
                 start(1, orientation, cat_at),
                 line("A4A4A4"),
-                start(2, "minMax", val_at),
+                start_at(2, "minMax", bound, val_at),
                 line("A4A4A4")
             )
         }

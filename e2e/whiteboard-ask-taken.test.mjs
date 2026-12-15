@@ -139,10 +139,20 @@ describe('a whiteboard request the owner session took from its inbox', { skip: s
       assert.equal(taken.error, undefined, JSON.stringify(taken.error));
       assert.ok(JSON.stringify(taken).includes(WORDS), 'the tool call did not hand over the request');
       assert.ok(await until(async () => (await askStatus(page)) === 'delivered', 15000), `the request is ${await askStatus(page)} after the session took it`);
-      assert.ok(await onBoard(page, `document.querySelector('[aria-label="Requests to the agent"]').innerText.includes('Sent')`), 'the row does not say Sent');
+      const says = line => onBoard(page, `document.querySelector('[aria-label="Requests to the agent"]')?.innerText.includes(${JSON.stringify(line)})`);
+      assert.ok(await says('Sent to the agent'), 'the row does not say Sent to the agent');
+      await call({ action: 'call', url: made.url, name: 'asking' });
+      assert.ok(await until(() => says('The agent needs you in the chat.'), 15000), 'the row did not ask for a reply');
+      const badge = () => onBoard(page, `document.querySelector('[data-wb-ask]')?.getAttribute('data-wb-ask-notice')`);
+      assert.equal(await badge(), 'question');
+      assert.equal(await askStatus(page), 'delivered', 'asking does not change the request status');
+      await call({ action: 'call', url: made.url, name: 'asking', args: { done: true } });
+      assert.ok(await until(() => says('Sent to the agent'), 15000), 'the row still asks for a reply');
 
       // (c) The turn ends with no claim written: the request is done.
       await ctx.host.status(caller(), 'idle');
+      assert.ok(await until(async () => await badge() === 'reply', 10000), 'the Ask button announces a new reply');
+      assert.equal(await onBoard(page, `document.querySelector('[data-wb-ask]')?.getAttribute('aria-label')`), 'Ask Holder, new reply');
       assert.ok(await until(async () => ['done', undefined].includes(await askStatus(page)), 15000), `the request is ${await askStatus(page)} after the turn`);
       assert.deepEqual(page.problems, []);
     } finally {

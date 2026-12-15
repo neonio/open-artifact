@@ -61,3 +61,27 @@ export function groupKeyStep(elements: readonly BoardElement[], selection: reado
   if (next.size > 1) return { select: next, done: true, announce: 'group' };
   return key.acts ? { select: next, done: false } : { select: next, done: true, announce: 'one' };
 }
+
+/** Where the viewer stands when the keyboard reaches an item in a group. */
+export interface GroupEntryState {
+  commenting: boolean;
+  readOnly: boolean;
+  /** A tool that adds an item with Return is armed. */
+  placing: boolean;
+  /** The arrow tool is armed and the item takes arrows. */
+  connecting: boolean;
+  /** Return would act on the item (edit, open, use or run it again). */
+  acts: boolean;
+}
+
+/**
+ * Whether Return steps into the group the keyboard just selected around
+ * `id` (`group`): not while commenting or while Return adds or connects;
+ * on an item Return acts on, only when it would select a smaller group
+ * first.
+ */
+export function returnGoesIntoGroup(elements: readonly BoardElement[], id: ElementId, group: ReadonlySet<ElementId>, state: GroupEntryState): boolean {
+  if (state.commenting) return false;
+  if (!state.readOnly && (state.placing || state.connecting)) return false;
+  return !state.acts || groupSelectionFor(elements, id, group).size > 1;
+}

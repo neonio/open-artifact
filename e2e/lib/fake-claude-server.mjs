@@ -8,11 +8,13 @@
 //
 //   /_f/current/              302 to the live version's folder `/_f/<ver>/` (or the status `current` gives: 403 for an
 //                             artifact that is not shared publicly)
-//   /_f/<ver>/_files.json     `{ver, files: [paths…], narrowed: true}`, every file of the version, Claude's own editor
-//                             (`index.html`, `SKILL.md`, `artifact-type/…`) beside the `project/` files; for a page of
-//                             one file (`document`), 403 with claude.ai's "Unavailable" page
+//   /_f/<ver>/_files.json     `{ver, files: {<path>: {sha256, size, contentType}…}, narrowed: true}`, every file of the
+//                             version, Claude's own editor (`index.html`, `SKILL.md`, `artifact-type/…`) beside the
+//                             `project/` files, each file's size and sha256 those of the file as it was written; for a
+//                             page of one file (`document`), 403 with claude.ai's "Unavailable" page
 //   /_f/<ver>/                a page of one file: its document (`text/html`), as claude.ai serves it
-//   /_f/<ver>/<path>          each file
+//   /_f/<ver>/<path>          each file; an HTML file (`.html`, `.htm`) with claude.ai's runtime (`CLAUDE_RUNTIME`) right
+//                             after its `<head>`, or at its very start when it has none, which the listing does not count
 //   /_blob/<id>               each upload, with its media type; 404 for one it does not have
 //
 // claude.ai answers a page for any id, so an id the fake does not know gets a page too, naming a content origin that
@@ -21,7 +23,7 @@
 //
 // Types: fake-claude-server.d.mts.
 
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 
 /** Media types of the files a version holds, by extension. */
@@ -35,6 +37,24 @@ const TYPES = {
   png: 'image/png',
 };
 const typeOf = path => TYPES[/\.([a-z0-9]+)$/i.exec(path)?.[1]?.toLowerCase() ?? ''] ?? 'application/octet-stream';
+
+/**
+ * What claude.ai puts right after the `<head>` of every HTML file it serves of a version: its runtime, which asks for
+ * capabilities of its own and leaves a mark on `window` (`__claudeRuntimeE2E`) that a copy must not keep.
+ */
+export const CLAUDE_RUNTIME =
+  '<!-- frame-runtime --><script>window.__FRAME_PREAMBLE={"v":1,"capabilities":{"db":"db.js"}};window.__claudeRuntimeE2E=true;window.claude={use:async()=>({claude:true})};</script><script src="/_runtime/frame.e2e.js"></script><!-- /frame-runtime -->';
+
+/**
+ * A file of a version as claude.ai serves it: an HTML file with its runtime right after `<head>`, or at its very start
+ * when it has none, anything else as it is.
+ */
+const served = (path, bytes) => {
+  if (!/\.html?$/i.test(path)) return bytes;
+  const head = /<head\b[^>]*>/i.exec(bytes.toString('latin1'));
+  const at = head ? head.index + head[0].length : 0;
+  return Buffer.concat([bytes.subarray(0, at), Buffer.from(CLAUDE_RUNTIME), bytes.subarray(at)]);
+};
 
 /** What claude.ai's content origin answers `_files.json` with for a page of one file (403). */
 const UNAVAILABLE = '<!doctype html><html lang="en"><meta charset=utf-8><title>Unavailable</title><p>Couldn’t load this artifact.</p><script>parent.postMessage({__frame_denied:true},"*")</script>';
@@ -95,7 +115,10 @@ export async function startFakeClaudeServer() {
         if (path === `${folder}_files.json`) {
           if (artifact.current) return send(res, artifact.current, 'text/plain', 'Forbidden');
           if (artifact.document) return send(res, 403, 'text/html; charset=utf-8', UNAVAILABLE);
-          return send(res, 200, 'application/json', JSON.stringify({ ver: artifact.version, files: Object.keys(artifact.files), narrowed: true }));
+          const files = Object.fromEntries(
+            Object.entries(artifact.files).map(([file, bytes]) => [file, { sha256: createHash('sha256').update(bytes).digest('hex'), size: bytes.byteLength, contentType: typeOf(file).split(';')[0] }]),
+          );
+          return send(res, 200, 'application/json', JSON.stringify({ ver: artifact.version, files, narrowed: true }));
         }
         if (path === folder && artifact.document && !artifact.current) return send(res, 200, 'text/html; charset=utf-8', artifact.document);
         if (path.startsWith(folder)) {
@@ -106,7 +129,7 @@ export async function startFakeClaudeServer() {
             return send(res, 400, 'text/plain', 'Bad request');
           }
           const bytes = artifact.current ? undefined : artifact.files[file];
-          return bytes ? send(res, 200, typeOf(file), bytes) : send(res, 404, 'text/plain', 'Not found');
+          return bytes ? send(res, 200, typeOf(file), served(file, bytes)) : send(res, 404, 'text/plain', 'Not found');
         }
         const blob = /^\/_blob\/([^/]+)$/.exec(path)?.[1];
         const upload = blob && !artifact.current ? artifact.blobs[blob] : undefined;

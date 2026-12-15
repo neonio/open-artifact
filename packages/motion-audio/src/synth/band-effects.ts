@@ -24,6 +24,9 @@ export const EFFECT_NOTES: Readonly<Partial<Record<BandEffectName, number>>> = {
   chime: 84,
   glass: 84,
   ping: 84,
+  notify: 72,
+  success: 72,
+  error: 50,
   drop: 79,
   bubble: 76,
   squeak: 84,
@@ -47,15 +50,18 @@ export const PITCHED_EFFECTS = ['bell', 'chime', 'glass'] as const;
 /** Effects that last as long as their note. */
 const TIMED: ReadonlySet<BandEffectName> = new Set<BandEffectName>([
   'portal', 'swell', 'rain', 'surf', 'drain', 'wind', 'coins', 'snore', 'buzz', 'whistle', 'foghorn', 'whoosh', 'thunder',
-  'puff', 'creak', 'cloth', 'slurp', 'shimmer', 'roll', 'riser', 'fall', 'reverse',
+  'typing', 'puff', 'creak', 'cloth', 'slurp', 'shimmer', 'roll', 'riser', 'fall', 'reverse',
 ]);
 
 /** Effects with three takes. */
-export const VARIED_EFFECTS: ReadonlySet<BandEffectName> = new Set<BandEffectName>(['click', 'step', 'thump', 'puff']);
+export const VARIED_EFFECTS: ReadonlySet<BandEffectName> = new Set<BandEffectName>(['click', 'step', 'thump', 'puff', 'typing', 'toggle', 'swipe', 'page']);
 
 /** Seconds an effect rings past its body. */
 const TAILS: Readonly<Partial<Record<BandEffectName, number>>> = {
   thunder: 2,
+  page: 1,
+  notify: 1.4,
+  success: 1.6,
   boom: 1.6,
   impact: 1.4,
   ping: 1.9,
@@ -92,6 +98,7 @@ export const isTimedEffect = (name: BandEffectName): boolean => TIMED.has(name);
 
 /** The body of an effect, seconds: its note's length (within bounds) or its own. */
 function bodySeconds(name: BandEffectName, dur: number): number {
+  if (name === 'typing') return Math.max(0.05, Math.min(8, dur));
   if (name === 'thunder') return Math.max(2, Math.min(8, dur));
   if (name === 'reverse') return Math.max(0.1, Math.min(4, dur));
   if (TIMED.has(name)) return Math.max(0.05, Math.min(30, dur));
@@ -154,15 +161,86 @@ function clink(out: Float32Array, c: Cue, hz: number, ratios: readonly number[],
   }
 }
 
+/** A brief contact, with a resonating case beneath the noise of the strike. */
+function contact(out: Float32Array, c: Cue, at: number, hz: number, gain: number, decay: number): void {
+  const start = Math.floor(at * c.rate);
+  const stop = Math.min(out.length, start + Math.ceil(decay * 7 * c.rate));
+  const ring = new Biquad(c.rate, 'bandpass', hz * 4, 1.4);
+  for (let i = start; i < stop; i++) {
+    const t = (i - start) / c.rate;
+    const grain = ring.step(noise(c)) * Math.exp(-2 * t / decay);
+    const shell = Math.sin(Math.PI * 2 * hz * t) + 0.35 * Math.sin(Math.PI * 3.5 * hz * t);
+    out[i] = out[i]! + gain * (grain + 0.28 * shell * Math.exp(-t / decay));
+  }
+}
+
 /** Synthesizes one effect, mono or stereo. */
 export function renderEffect(name: BandEffectName, c: Cue): Float32Array[] {
   const length = Math.round(c.rate * effectSeconds(name, c.dur));
   const out = new Float32Array(length);
   const body = bodySeconds(name, c.dur);
   const f = midiHz(c.midi);
-  const vary = c.variant - 1;
+  const vary = c.variant % 3 - 1;
+  const family = Math.floor(c.variant / 3);
+  const color = 0.8 + 0.1 * family;
   const end = (t: number): number => (t <= body ? 1 : Math.exp(-(t - body) / 0.25));
   switch (name) {
+    case 'typing': {
+      // One down and up per key. Alternate stronger and softer strikes, leaving
+      // room for short pauses, even if the note lasts several seconds.
+      let at = 0;
+      for (let key = 0; at < body; key++) {
+        const hz = color * (410 + vary * 32 + c.random() * 170);
+        const weight = (key % 4 === 0 ? 1 : 0.68) * (0.9 + c.random() * 0.2);
+        contact(out, c, at, hz, weight, 0.008);
+        contact(out, c, at + 0.025 + c.random() * 0.015, hz * 1.51, 0.4 * weight, 0.005);
+        at += 0.073 + c.random() * 0.06 + (key % 7 === 6 ? 0.052 : 0);
+      }
+      break;
+    }
+    case 'toggle': {
+      const hz = (800 + 55 * vary) * color;
+      contact(out, c, 0, hz * 1.45, 0.64, 0.004);
+      contact(out, c, 0.025 + vary * 0.004, hz * 0.48, 1, 0.013);
+      break;
+    }
+    case 'swipe': {
+      const length = (0.18 + vary * 0.03) / color;
+      sweep(out, c, 'bandpass', (t) => 450 + color * 2100 * Math.exp(-t / length * 2), 0.8,
+        (t) => t < length ? Math.sin(Math.PI * t / length) ** 2 : 0);
+      const right = new Float32Array(out.length);
+      for (let i = 0; i < length * c.rate; i++) {
+        const angle = 0.2 + 1.17 * i / (length * c.rate);
+        right[i] = out[i]! * Math.sin(angle);
+        out[i] = out[i]! * Math.cos(angle);
+      }
+      return [out, right];
+    }
+    case 'page': {
+      const flip = (0.28 + vary * 0.025) * color;
+      sweep(out, c, 'bandpass', (t) => 2400 - 1800 * Math.min(1, t / flip), 0.5, (t) =>
+        t < flip ? 0.56 * Math.sin(Math.PI * t / flip) * (0.74 + 0.18 * Math.sin(101 * t) + 0.08 * Math.sin(277 * t)) : 0);
+      for (let i = 0; i < 13; i++) {
+        contact(out, c, c.random() * flip, 1300 + c.random() * 620, 0.14, 0.003);
+      }
+      contact(out, c, flip, 192 * color, 0.55, 0.028);
+      break;
+    }
+    case 'notify':
+      clink(out, c, f, [1, 2, 3 + color], 0.17 * color, 0.25);
+      clink(out, c, f * 1.5, [1, 2.005], 0.22 * color, 0.1, 0.112);
+      break;
+    case 'success':
+      for (const [i, interval] of [0, 4, 7, 12].entries())
+        clink(out, c, midiHz(c.midi + interval), [1, 2, 3], color * (i === 3 ? 0.23 : 0.1), 0.17, i * 0.074 / color);
+      break;
+    case 'error':
+      for (const [i, ratio] of [1, 0.75].entries()) {
+        const amplitude = (t: number): number => 0.37 * fadeIn(t, 0.008) * Math.exp(-t / (0.054 * color));
+        chirp(out, c, (t) => f * ratio * (1 + 0.18 * Math.exp(-t / 0.03)), amplitude, i * 0.15, 0.37);
+        chirp(out, c, () => f * ratio * 2.02, (t) => amplitude(t) * 0.25 * color, i * 0.15, 0.37);
+      }
+      break;
     case 'portal':
       sweep(out, c, 'bandpass', (t) => 300 + 3000 * (t / body) + 600 * Math.sin(2 * Math.PI * 3 * t), 4, (t) => 1.6 * peakAtEnd(t, body));
       chirp(out, c, (t) => 200 + 600 * (t / body), (t) => 0.15 * peakAtEnd(t, body));

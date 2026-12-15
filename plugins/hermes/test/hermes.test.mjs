@@ -49,7 +49,7 @@ import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oa_hermes", sys.argv[1] + "/__init__.py", submodule_search_locations=[sys.argv[1]])
 m = importlib.util.module_from_spec(spec); sys.modules["oa_hermes"] = m; spec.loader.exec_module(m)
 a = m.Adapter(object(), data_dir=sys.argv[2])
-print(json.dumps({"harness": m.HARNESS, "hello": a.bridge._hello}))
+print(json.dumps({"harness": a.bridge.harness, "hello": a.bridge._hello}))
 `, plugin, mkdtempSync(join(tmpdir(), 'oa-hermes-hello-'))], { encoding: 'utf8', env: { ...process.env, OPEN_ARTIFACTS_HERMES_AGENT_NAME: '', PYTHONDONTWRITEBYTECODE: '1' } });
     assert.equal(run.status, 0, run.stderr);
     const { harness, hello } = JSON.parse(run.stdout);
@@ -77,7 +77,8 @@ print(json.dumps({"harness": m.HARNESS, "hello": a.bridge._hello}))
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("oa_hermes", sys.argv[1] + "/__init__.py", submodule_search_locations=[sys.argv[1]])
 m = importlib.util.module_from_spec(spec); sys.modules["oa_hermes"] = m; spec.loader.exec_module(m)
-print(json.dumps({"agent": m.AGENT_NAME, "data": str(m._data_dir())}))
+a = m.Adapter(object())
+print(json.dumps({"agent": a.bridge._hello["caps"]["agentName"], "data": str(a.data_dir)}))
 `, plugin], { encoding: 'utf8', env });
         assert.equal(run.status, 0, run.stderr);
         return JSON.parse(run.stdout);
@@ -90,6 +91,11 @@ print(json.dumps({"agent": m.AGENT_NAME, "data": str(m._data_dir())}))
     } finally {
       rmSync(hermesHome, { recursive: true, force: true });
     }
+  });
+
+  it('keeps sessions and publishing accounts separate across gateway profiles', { skip: skip ?? false }, () => {
+    const run = spawnSync('python3', [join(here, 'profile_cases.py')], { encoding: 'utf8', timeout: 50_000, env: { ...outerEnv(), PYTHONDONTWRITEBYTECODE: '1' } });
+    assert.equal(run.status, 0, run.stderr);
   });
 
   // 2026-11-27: the release's hermes/ folder carries the runtime, but the plugin ran only the `open-artifacts` on the

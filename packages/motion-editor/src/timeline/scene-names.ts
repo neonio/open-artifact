@@ -1,8 +1,10 @@
 /** When a scene card on the strip names its scene, and what it says. Pure. */
 
+import { uiText } from '../i18n/labels.ts';
 import type { SceneState } from '@openartifactsai/motion-stage';
 import { spokenSeconds } from '../transport/time-format.ts';
-import { formatSceneSeconds } from './timeline-math.ts';
+import { formatSceneSeconds, spanAt, type PartSpan } from './timeline-math.ts';
+import { sceneName } from './words.ts';
 
 /** A name gets this much room on its card at least, or it is not shown there. */
 export const NAME_MIN_PX = 28;
@@ -27,22 +29,39 @@ export function makingSceneIndex(states: readonly (SceneState | null)[], working
   return working ? states.indexOf('todo') : -1;
 }
 
-/** The length after a card's name: ` · 4 s`, with a no-break space so it stays with the name. */
+/** The length after a card's name: ` · 4s`, after a no-break space so it stays with the name. */
 export const lengthSuffix = (seconds: number): string => ` · ${formatSceneSeconds(seconds)}`;
 
+/** The hover preview asks for its still at the hovered moment to the nearest quarter second, so a moving pointer asks for few. */
+export const HOVER_STILL_STEP = 0.25;
+export const hoverStillTime = (t: number): number => Math.round(t / HOVER_STILL_STEP) * HOVER_STILL_STEP;
+
+/**
+ * What the hover preview names before its time: the scene under the moment when the strip has scenes, else the
+ * chapter it is in; `null` for neither.
+ */
+export function hoverPlace(spans: readonly PartSpan[], chapters: readonly { t: number; label: string }[], t: number): string | null {
+  const span = spans.length > 0 ? spanAt(spans, t) : null;
+  if (span !== null) return sceneName(span.label, span.index);
+  let label: string | null = null;
+  for (const mark of chapters) if (mark.t <= t + 1e-6) label = mark.label;
+  return label === null || label.trim() === '' ? null : label;
+}
+
 /** What a screen reader says of a card. */
-export function sceneCardLabel({ label, index, count, seconds, byHand }: { label: string; index: number; count: number; seconds: number; byHand: boolean }): string {
+export function sceneCardLabel({ label, index, count, seconds, byHand, changed = false }: { label: string; index: number; count: number; seconds: number; byHand: boolean; changed?: boolean }): string {
   const said = spokenSeconds(seconds);
   const length = `${said} ${said === 1 ? 'second' : 'seconds'}${byHand ? ', length set by hand' : ''}`;
   const place = `scene ${index + 1} of ${count}`;
   const name = label.trim();
-  return name === '' ? `Scene ${index + 1} of ${count}, ${length}. Scene options` : `${name}, ${place}, ${length}. Scene options`;
+  const mark = changed ? ', changed' : '';
+  return name === '' ? uiText('Scene {0} of {1}{2}, {3}. Scene options', index + 1, count, mark, length) : `${name}${mark}, ${place}, ${length}. Scene options`;
 }
 
 /** What a card says of a scene that has no picture yet. */
 export function sceneStatusText(state: SceneState | null, making: boolean, agent: string): string | null {
   if (making) return `${agent} is making this scene`;
-  return state === 'todo' ? 'Not made yet' : null;
+  return state === 'todo' ? uiText('Not made yet') : null;
 }
 
 /** Where a plate `width` wide goes over a card, centred on it but kept within the part of the strip in view. */

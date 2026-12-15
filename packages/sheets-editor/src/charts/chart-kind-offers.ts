@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { withBaseMessageLocale } from '../i18n/messages.ts';
 import type { ChartEditsByAgent } from './agent-edits.ts';
 import { CHART_ROWS_INPUT } from './chart-kind-fit.ts';
 import { chartKindsOfferedForRows, type ChartOfferOfCells } from './chart-offers.ts';
@@ -6,6 +7,7 @@ import type { ChartSketch } from './chart-thumbnail-paths.ts';
 import { chartKindName, makeThisChartKindPrompt } from './chart-words.ts';
 import type { ChartOfView } from './placed-views.ts';
 import { STOCK_CHART_KINDS, type StockKind } from './stock-programs.ts';
+import { widthOfWords, foldWordForMatch } from '../formulas/word-tokens.ts';
 
 // Which kinds of chart the ask menu offers for a chart, and which kind the words typed in it name.
 
@@ -38,14 +40,21 @@ export function kindRowsShownAndMore(kinds: readonly StockKind[], kindNow: Stock
   };
 }
 export function chartKindTypedFor(typed: string, kinds: readonly StockKind[]): StockKind | null {
-  let words = wordsOfKindName(typed);
-  if (words.join('').length < MIN_KIND_WORDS_LENGTH) return null;
+  let words = wordsOfChartKindTyped(typed);
+  if (widthOfWords(words.join('')) < MIN_KIND_WORDS_LENGTH) return null;
+  let namesOfEveryKind = STOCK_CHART_KINDS.map((stockKind) => wordsOfChartKindTyped(chartKindName(stockKind)));
+  let isTellingWord = (nameWord: string) =>
+    widthOfWords(nameWord) > 2 && namesOfEveryKind.filter((name) => name.includes(nameWord)).length * 2 <= namesOfEveryKind.length;
   let found = kinds
     .map((kind) => ({
       kind,
-      name: wordsOfKindName(chartKindName(kind)),
+      name: wordsOfChartKindTyped(chartKindName(kind)),
     }))
-    .filter(({ name }) => words.every((word) => name.some((nameWord) => nameWord.startsWith(word))));
+    .filter(
+      ({ name }) =>
+        words.every((word) => name.some((nameWord) => nameWord.startsWith(word))) &&
+        words.some((word) => name.some((nameWord) => nameWord.startsWith(word) && isTellingWord(nameWord))),
+    );
   if (found.length === kinds.length) return null;
   return found.toSorted((a, b) => a.name.length - b.name.length)[0]?.kind ?? null;
 }
@@ -98,8 +107,17 @@ export function useChartKindOffers({
   };
 }
 export const MAX_KIND_ROWS_SHOWN = 3;
-export const wordsOfKindName = (written: string): string[] => written.toLowerCase().split(/\s+/).filter(Boolean);
+
+/** The words of a kind's name or of what was typed, folded for matching. */
+export const wordsOfChartKindTyped = (typed: string): string[] =>
+  foldWordForMatch(typed)
+    .split(/[\s']+/)
+    .filter(Boolean);
 export const MIN_KIND_WORDS_LENGTH = 2;
+
+/** The kind typed, by its name in the page's language or else in the base one. */
+export const chartKindTypedInAnyLocale = (typed: string, kinds: readonly StockKind[]): StockKind | null =>
+  chartKindTypedFor(typed, kinds) ?? withBaseMessageLocale(() => chartKindTypedFor(typed, kinds));
 export const SAMPLE_CHART_KIND_OFFERS: readonly ChartSketch[] = [
   {
     kind: 'bar',

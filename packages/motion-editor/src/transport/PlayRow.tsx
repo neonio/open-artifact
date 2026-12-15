@@ -1,16 +1,18 @@
 import { useLayoutEffect, useRef, type ReactElement, type RefObject } from 'react';
-import { Pause, Play, Repeat, SkipBack, SkipForward } from 'lucide-react';
-import { ToolButton } from '@openartifactsai/editor-kit/react';
+import { Pause, Play, Repeat, RotateCcw, SkipBack, SkipForward } from 'lucide-react';
+import { ChromeDivider, ToolButton } from '@openartifactsai/editor-kit/react';
 import { announce } from '@openartifactsai/editor-kit';
-import { seekTo, setLoop, togglePlay } from '../engine/actions.ts';
+import { restart, seekTo, togglePlay } from '../engine/actions.ts';
+import { toggleLoop, useLoopButton } from '../review/loop-span.ts';
 import { selectDuration, selectFps, selectParts, useFilm } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { cutAfter, cutBefore, cutTimes } from '../timeline/cuts.ts';
 import { sceneName } from '../timeline/words.ts';
 import { spokenJump } from './time-format.ts';
 import { ZoomControl } from '../timeline/ZoomControl.tsx';
-import { measured, SLIDER_ROOM } from './placement.ts';
+import { measured, SLIDER_ROOM, usePopupSide } from './placement.ts';
 import { TimeDisplay } from './TimeDisplay.tsx';
+import { CaptionSwitch } from '../captions/CaptionSwitch.tsx';
 import { VolumeControl } from './VolumeControl.tsx';
 import * as words from './words.ts';
 
@@ -39,8 +41,18 @@ function useRowRoom(row: RefObject<HTMLDivElement | null>): void {
 export function PlayRow(): ReactElement {
   const row = useRef<HTMLDivElement>(null);
   useRowRoom(row);
+  return (
+    <div ref={row} role="toolbar" aria-label={words.PLAYBACK} className="flex h-10 shrink-0 items-center gap-0.5 px-2" data-video-transport="" data-play-row="">
+      <PlayRowControls />
+    </div>
+  );
+}
+
+/** Keep the cut buttons with playback. In the compact layout zoom stays by the timeline. */
+export function PlayRowControls({ compact = false }: { compact?: boolean }): ReactElement {
+  const tipSide = usePopupSide();
   const playing = usePlayback((s) => s.playing);
-  const loop = usePlayback((s) => s.loop);
+  const loop = useLoopButton();
   const time = usePlayback((s) => s.time);
   const ready = useFilm((s) => s.stage === 'ready');
   const total = useFilm(selectDuration);
@@ -64,23 +76,31 @@ export function PlayRow(): ReactElement {
   };
   const on = (): void => jump(cutAfter(cuts, usePlayback.getState().time, fps));
   return (
-    <div ref={row} role="toolbar" aria-label={words.PLAYBACK} className="flex h-10 shrink-0 items-center gap-0.5 px-2" data-video-transport="" data-play-row="">
-      <ToolButton label={words.PREVIOUS_CUT} size="lg" disabled={!ready || before === null} icon={<SkipBack />} onClick={back} />
+    <>
+      <ToolButton tipSide={tipSide} label={words.PREVIOUS_CUT} size="lg" disabled={!ready || before === null} icon={<SkipBack />} onClick={back} />
       <ToolButton
         label={playing ? words.PAUSE : ready ? words.PLAY : words.NO_ANIMATION_TO_PLAY}
         data-video-play=""
         shortcut="Space"
+        tipSide={tipSide}
         size="lg"
         disabled={!ready}
         icon={playing ? <Pause /> : <Play />}
         onClick={togglePlay}
       />
-      <ToolButton label={words.NEXT_CUT} size="lg" disabled={!ready || after === null} icon={<SkipForward />} onClick={on} />
+      <ToolButton tipSide={tipSide} label={words.NEXT_CUT} size="lg" disabled={!ready || after === null} icon={<SkipForward />} onClick={on} />
+      {compact && (
+        <>
+          <ToolButton label={words.BACK_TO_START} shortcut="Home" size="lg" tipSide={tipSide} disabled={!ready} icon={<RotateCcw />} onClick={restart} />
+          <ChromeDivider />
+        </>
+      )}
       <TimeDisplay />
-      <span className="flex-1" data-play-row-gap="" />
+      {!compact && <span className="flex-1" data-play-row-gap="" />}
       <VolumeControl />
-      <ToolButton label={words.LOOP} size="lg" pressed={loop} icon={<Repeat />} onClick={() => setLoop(!loop)} />
-      <ZoomControl />
-    </div>
+      <CaptionSwitch />
+      <ToolButton tipSide={tipSide} label={words.LOOP} size="lg" pressed={loop.on} tip={loop.tip} icon={<Repeat />} onClick={toggleLoop} />
+      {!compact && <ZoomControl />}
+    </>
   );
 }

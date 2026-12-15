@@ -30,7 +30,9 @@ export interface RemoteFile {
   hash: string | null | undefined;
   /** A text edit holds the file: the change waits until it ends (unless forced). */
   held?: boolean;
-  /** Takes their version (`text` null: deleted or unreadable). */
+  /** For a short non-interruptible edit (e.g. character composition), even on conflict. */
+  waitForInput?(): boolean;
+  /** Takes their version (`text` null only for a confirmed deletion). */
   apply(text: string | null, hash: string | null): void;
 }
 
@@ -59,6 +61,10 @@ export interface ProjectSyncOptions<Sent, Run> {
   saved?(): void;
   /** The host refused the write (`not_writer`): go read-only and tell the person. */
   lostWriteAccess(): void;
+  /** Report the latest save error. An invalid batch can wait for a new edit or a manual retry. */
+  saveProblem?(error: unknown): 'pause' | 'retry';
+  /** Progress of an incoming change. An unreadable file keeps its last good version. */
+  reading?(path: string, state: 'pending' | 'failed' | 'done', error?: unknown): void;
 
   /** Remote changes, one pass at a time: `begin`, `file` per changed path (`undefined`: ignored), `end`. */
   remote: {
@@ -78,6 +84,8 @@ export interface ProjectSyncOptions<Sent, Run> {
   watchTextEdit(ended: () => void): void;
   /** Before a flush on unload with unsaved work. */
   beforeUnload?(): void;
+  /** Non-publishable edits that still require recovery if the page closes. */
+  warnOnClose?(): boolean;
 
   /** Timers (tests inject fakes). */
   timers?: { set(run: () => void, ms: number): unknown; clear(handle: unknown): void };
@@ -140,6 +148,9 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
   /** A catch-up is running (saves wait for it); `catchUpAgain`: another was asked for meanwhile. */
   let catching: Promise<void> | null = null;
   let catchUpAgain = false;
+  // Mark the whole notification on arrival. A later one supersedes it even while
+  // reading an earlier file in the same batch.
+  const incoming = new Map<string, symbol>();
 
   function schedule(delay = options.saveDelay): void {
     if (options.readOnly()) return;
@@ -185,6 +196,7 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
     running = true;
     try {
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        if (options.readOnly()) return;
         const { batch, sent } = options.collect();
         if (Object.keys(batch).length === 0) {
           options.unsent?.(sent);
@@ -209,6 +221,7 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
           if (!options.isDirty()) break;
           // Offline or host error: keep the edits and retry with backoff.
           options.setSave('offline');
+          if (options.saveProblem?.(error) === 'pause') return;
           offlineDelay = Math.min(offlineDelay * 2, OFFLINE_MAX_MS);
           schedule(offlineDelay);
           return;
@@ -237,16 +250,45 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
   async function applyRemote(changes: Record<string, string | null>, { force = false, contents }: RemoteOptions = {}): Promise<void> {
     const artifact = options.artifact();
     const run = options.remote.begin();
+    const turn = Symbol();
+    for (const path of Object.keys(changes)) incoming.set(path, turn);
     for (const [path, hash] of Object.entries(changes)) {
+      if (incoming.get(path) !== turn) continue;
       const file = options.remote.file(path, hash, run);
-      if (!file) continue;
-      if (!force && hash === file.hash) continue;
-      if (!force && file.held) {
-        deferred.set(path, hash);
+      if (!file || (!force && hash === file.hash)) {
+        incoming.delete(path);
+        deferred.delete(path);
+        options.reading?.(path, 'done');
         continue;
       }
-      const text = hash === null ? null : contents?.get(path) ?? await artifact.readText(path).catch(() => null);
+      if ((!force && file.held) || file.waitForInput?.()) {
+        deferred.set(path, hash);
+        incoming.delete(path);
+        options.reading?.(path, 'done');
+        continue;
+      }
+      deferred.delete(path);
+      options.reading?.(path, 'pending');
+      let text: string | null;
+      try {
+        text = hash === null ? null : contents?.get(path) ?? await artifact.readText(path);
+      } catch (error) {
+        if (incoming.get(path) === turn) {
+          incoming.delete(path);
+          options.reading?.(path, 'failed', error);
+        }
+        continue;
+      }
+      if (incoming.get(path) !== turn) continue;
+      incoming.delete(path);
+      // A composition can also begin during the network read.
+      if (file.waitForInput?.()) {
+        deferred.set(path, hash);
+        options.reading?.(path, 'done');
+        continue;
+      }
       file.apply(text, hash);
+      options.reading?.(path, 'done');
     }
     options.remote.end(run);
   }
@@ -288,8 +330,10 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
     };
     let listing: Awaited<ReturnType<NonNullable<typeof artifact.list>>>;
     try {
+      options.reading?.('', 'pending');
       listing = await artifact.list();
-    } catch {
+    } catch (error) {
+      options.reading?.('', 'failed', error);
       return; // Still unreachable: the next start of the stream tries again.
     }
     const changes: Record<string, string | null> = {};
@@ -302,22 +346,30 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
       changes[path] = hash;
       before.set(path, ours);
     }
-    if (!Object.keys(changes).length) return;
+    if (!Object.keys(changes).length) {
+      options.reading?.('', 'done');
+      return;
+    }
     // Read everything first: a failed read must leave the project as it is.
     const contents = new Map<string, string>();
     try {
       for (const [path, hash] of Object.entries(changes)) if (hash !== null) contents.set(path, await artifact.readText(path));
-    } catch {
+    } catch (error) {
+      options.reading?.('', 'failed', error);
       return;
     }
     // A pushed change that landed while reading is newer than what was read.
     for (const path of Object.keys(changes)) if (held(path, changes[path]!) !== before.get(path)) delete changes[path];
     await applyRemote(changes, { contents });
+    options.reading?.('', 'done');
   }
 
   function start(): void {
-    options.artifact().onChange((event) => {
-      if (event.resync) void catchUp();
+    const artifact = options.artifact();
+    artifact.onChange((event) => {
+      // A change can follow our write before its acknowledgement gets here.
+      // Merge against the acknowledged base, reading the latest hashes once.
+      if (event.resync || ((current || catching) && artifact.list)) void catchUp();
       else void applyRemote(event.changes);
     });
     options.watchChanges(() => schedule());
@@ -330,7 +382,7 @@ export function createProjectSync<Sent, Run>(options: ProjectSyncOptions<Sent, R
     });
     const target = options.window === undefined ? globalThis.window : options.window;
     target?.addEventListener('beforeunload', (event) => {
-      if (options.isDirty()) {
+      if (options.warnOnClose?.() || options.isDirty()) {
         options.beforeUnload?.();
         void flush();
         event.preventDefault();

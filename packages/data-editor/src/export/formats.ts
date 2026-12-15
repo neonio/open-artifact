@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import type { ChromeReport } from '@openartifactsai/runtime';
 
 export type ChromeFormat = NonNullable<ChromeReport['formats']>[number];
@@ -11,10 +12,10 @@ export type DashboardFileFormat = Exclude<DashboardExportFormat, 'print'>;
 export const DASHBOARD_EXPORT_FORMATS: readonly DashboardExportFormat[] = ['pdf', 'print', 'html', 'json'];
 
 export const DASHBOARD_EXPORT_LABELS: Readonly<Record<DashboardExportFormat, { label: string; description: string }>> = {
-  pdf: { label: 'PDF', description: 'The dashboard on paper-size pages, in the light look, with text you can select.' },
-  print: { label: 'Print…', description: 'Open the print dialog, to print the dashboard or choose the paper and margins yourself.' },
-  html: { label: 'Web page (HTML)', description: 'A copy of the page as it shows now. Its numbers do not update.' },
-  json: { label: 'Sources and page (JSON)', description: 'Where each number comes from, the filters in effect, and a copy of the page.' },
+  pdf: { label: 'PDF', description: uiText('The dashboard on paper-size pages, in the light look, with text you can select.') },
+  print: { label: uiText('Print\u2026'), description: uiText('Open the print dialog, to print the dashboard or choose the paper and margins yourself.') },
+  html: { label: uiText('Web page (HTML)'), description: uiText('A copy of the page as it shows now. Its numbers do not update.') },
+  json: { label: uiText('Sources and page (JSON)'), description: uiText('Where each number comes from, the filters in effect, and a copy of the page.') },
 };
 
 /** Whether the page can be exported now, and why not. */

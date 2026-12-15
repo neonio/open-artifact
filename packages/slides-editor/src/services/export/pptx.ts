@@ -16,7 +16,10 @@
  * backgrounds. Anything that cannot carry over is recorded as an export note.
  */
 
-import { clipPathPoints, nodeAt, parseClipPath, parsePathKey, SLIDE_HEIGHT, SLIDE_WIDTH, type ConnectorNode, type HeadKind, type ImageNode, type ShapeNode, type SlideNode } from '@openartifactsai/slides-core';
+import { uiText } from '../../i18n/locale.ts';
+import { clipPathPoints, isSafeHref, nodeAt, parseClipPath, parsePathKey, SLIDE_HEIGHT, SLIDE_WIDTH, type ConnectorNode, type HeadKind, type ImageNode, type ShapeNode, type SlideNode } from '@openartifactsai/slides-core';
+import { localSlide } from '../location.ts';
+import { drawnConnector } from '../../render/anchors.ts';
 import { connectorGeometry, connectorStroke, parseStroke, SHAPE_POLYGONS, type Point } from '../../render/geometry.ts';
 import { mountSlide, slidePicture, type MountedSlide } from '../capture.ts';
 import {
@@ -55,22 +58,14 @@ import {
   type PptxMedia,
   type PptxSlide,
   type Shadow,
+  type ShapeElement,
   type SlideElement,
   type TableCell,
   type TextBody,
   type TextRun,
 } from './ooxml.ts';
-
-
-/** PowerPoint numbering of CSS list markers (nested ordered lists). */
-const NUMBER_SCHEMES: Record<string, string> = {
-  'lower-alpha': 'alphaLcPeriod',
-  'lower-latin': 'alphaLcPeriod',
-  'upper-alpha': 'alphaUcPeriod',
-  'upper-latin': 'alphaUcPeriod',
-  'lower-roman': 'romanLcPeriod',
-  'upper-roman': 'romanUcPeriod',
-};
+import { listMarker } from './pptx-lists.ts';
+import { proofingLanguage } from './text-language.ts';
 
 /**
  * Current fonts include embeddable faces. The older embed request is an alias.
@@ -135,11 +130,21 @@ function resolveColor(value: string | null | undefined): CssColor | null {
   return result;
 }
 
-/** A color laid over white (slide backgrounds cannot be translucent). */
+/** A cell in the file has one fill. Combine it with any fill behind it on the row. */
+function overlay(top: CssColor, under: CssColor): CssColor {
+  if (top.alpha >= 1 || !under.alpha) return top;
+  if (!top.alpha) return under;
+  const weight = (1 - top.alpha) * under.alpha;
+  const alpha = top.alpha + weight;
+  const mix = (at: number): string => {
+    const channel = (color: CssColor) => parseInt(color.hex.slice(at, at + 2), 16);
+    return hex2((channel(top) * top.alpha + channel(under) * weight) / alpha);
+  };
+  return { hex: mix(0) + mix(2) + mix(4), alpha };
+}
+
 function overWhite(color: CssColor): CssColor {
-  if (color.alpha >= 1) return color;
-  const mix = (i: number): string => hex2(parseInt(color.hex.slice(i, i + 2), 16) * color.alpha + 255 * (1 - color.alpha));
-  return { hex: `${mix(0)}${mix(2)}${mix(4)}`, alpha: 1 };
+  return overlay(color, { hex: 'FFFFFF', alpha: 1 });
 }
 
 /** A CSS line style as a dash. */
@@ -154,11 +159,82 @@ function headOf(kind: HeadKind): Arrowhead | undefined {
   return kind === 'filled' ? 'triangle' : kind === 'open' ? 'arrow' : undefined;
 }
 
-function alignOf(value: string): Paragraph['align'] {
+function alignOf(value: string, rtl = false): Paragraph['align'] {
   if (value === 'center') return 'ctr';
-  if (value === 'right' || value === 'end') return 'r';
   if (value === 'justify') return 'just';
-  return 'l';
+  if (value === 'right') return 'r';
+  if (value === 'left') return 'l';
+  return (value === 'end') !== rtl ? 'r' : 'l';
+}
+
+/** Unicode blocks of the right-to-left scripts (Hebrew through Arabic Extended, their presentation forms, and the old scripts). */
+const RTL_BLOCKS: readonly (readonly [number, number])[] = [
+  [0x0590, 0x08ff],
+  [0xfb1d, 0xfdff],
+  [0xfe70, 0xfefc],
+  [0x10800, 0x10fff],
+  [0x1e800, 0x1e95f],
+];
+const isLetter = (char: string): boolean => /\p{L}/u.test(char);
+const isRtlLetter = (char: string): boolean => {
+  const code = char.codePointAt(0)!;
+  return isLetter(char) && RTL_BLOCKS.some(([from, to]) => code >= from && code <= to);
+};
+const DIGITS = '0123456789';
+const isDigit = (char: string | undefined): boolean => char !== undefined && char !== '' && DIGITS.includes(char);
+const only = (text: string, allowed: string): boolean => [...text].every((char) => isDigit(char) || allowed.includes(char));
+
+/** An amount or a count: a sign, a currency sign, digits with their separators, a percent sign. */
+function isAmount(text: string): boolean {
+  let rest = text;
+  if (rest !== '' && '+-\u2212\u00b1'.includes(rest[0]!)) rest = rest.slice(1);
+  if (rest !== '' && rest[0]!.trim() === '') rest = rest.slice(1);
+  if (rest !== '' && '$\u20ac\u00a3\u00a5'.includes(rest[0]!)) rest = rest.slice(1);
+  if (rest.endsWith('%')) {
+    rest = rest.slice(0, -1);
+    if (rest !== '' && ' \u00a0\u202f'.includes(rest.at(-1)!)) rest = rest.slice(0, -1);
+  }
+  return isDigit(rest[0]) && !'., '.includes(rest.at(-1)!) && only(rest, '., ');
+}
+
+/** A phone number with its area code in brackets: `+1 (555) 123-4567`. */
+function isPhoneNumber(text: string): boolean {
+  const rest = text.startsWith('+') ? text.slice(1) : text;
+  const open = rest.indexOf('(');
+  const close = rest.indexOf(')', open);
+  if (open < 0 || open > 5 || close < 0 || !only(rest.slice(0, open), ' ')) return false;
+  const area = rest.slice(open + 1, close);
+  if (area.length < 1 || area.length > 5 || !only(area, '')) return false;
+  const local = rest[close + 1] === ' ' ? rest.slice(close + 2) : rest.slice(close + 1);
+  return local.length >= 4 && local.length <= 16 && isDigit(local[0]) && isDigit(local.at(-1)) && only(local, ' -');
+}
+
+const LRM = '\u200e';
+
+/**
+ * In a right-to-left paragraph, a line written only in a left-to-right script
+ * (or a number) is wrapped in left-to-right marks, so PowerPoint keeps its
+ * punctuation where the page shows it.
+ */
+function keepLtrLines(runs: TextRun[]): TextRun[] {
+  const out = runs.map((run) => ({ ...run }));
+  let start = 0;
+  const close = (end: number): void => {
+    const line = out.slice(start, end).filter((run) => !run.lineBreak && run.text);
+    const text = line.map((run) => run.text).join('');
+    const trimmed = text.trim();
+    if (line.length && (([...text].some(isLetter) && ![...text].some(isRtlLetter)) || isAmount(trimmed) || isPhoneNumber(trimmed))) {
+      line[0]!.text = LRM + line[0]!.text;
+      line[line.length - 1]!.text += LRM;
+    }
+  };
+  out.forEach((run, i) => {
+    if (!run.lineBreak) return;
+    close(i);
+    start = i + 1;
+  });
+  close(out.length);
+  return out;
 }
 
 /** Collapses white space the way normal CSS text does, across a paragraph's runs. */
@@ -390,10 +466,18 @@ class SlideReader {
         case 'image':
           await this.image(el as HTMLElement, frame, alpha, node?.kind === 'image' ? node : undefined);
           break;
-        case 'shape':
-          if (el instanceof HTMLElement) await this.panel(el, frame, alpha, this.name('Shape'));
-          else if (node?.kind === 'shape') await this.shape(el as SVGSVGElement, frame, alpha, node);
+        case 'shape': {
+          const begin = this.elements.length;
+          const face = el instanceof SVGSVGElement ? el : el.querySelector<SVGSVGElement>('[data-shape-face]');
+          if (face && node?.kind === 'shape') await this.shape(face, frame, alpha, node);
+          else if (el instanceof HTMLElement) await this.panel(el, frame, alpha, this.name('Shape'));
+          const block = el.querySelector<HTMLElement>('[data-shape-label] > *');
+          if (block && node?.kind === 'shape' && node.label) {
+            const owner = this.elements[begin];
+            this.text(block, node.label.kind, this.frame(block), this.opacity(block), owner?.type === 'shape' ? owner : undefined);
+          }
           break;
+        }
         case 'connector':
           if (node?.kind === 'connector') this.connector(el as SVGSVGElement, frame, alpha, node);
           break;
@@ -405,7 +489,7 @@ class SlideReader {
           await this.raster(el, this.name('Embedded page'), { fonts: false });
           break;
         case 'svg':
-          await this.raster(el, this.name('Graphic'), {});
+          await this.raster(el, this.name('Graphic'), node?.kind === 'svg' ? { description: node.alt, decorative: node.decorative } : {});
           break;
         case 'icon':
           await this.raster(el, this.name('Icon'), { fonts: false });
@@ -447,12 +531,13 @@ class SlideReader {
     if (node.kind === 'image' && node.video) this.job.notes.add(node.src ? 'video' : 'videoMissing', this.entry.number);
     await this.raster(el, this.name('Clipped element'), {
       bounds: { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y },
-      description: node.kind === 'image' ? node.alt || undefined : undefined,
+      description: node.kind === 'image' || node.kind === 'svg' ? node.alt : undefined,
+      decorative: (node.kind === 'image' || node.kind === 'svg') && node.decorative,
     });
   }
 
   /** A picture of just this element (or of its own background and border, `bare`). */
-  private async raster(el: Element, name: string, options: { bare?: boolean; fonts?: boolean; description?: string; bounds?: Rect }): Promise<void> {
+  private async raster(el: Element, name: string, options: { bare?: boolean; fonts?: boolean; description?: string; decorative?: boolean; bounds?: Rect }): Promise<void> {
     const rect = el.getBoundingClientRect();
     const bounds = options.bounds ?? { x: rect.left - this.origin.left, y: rect.top - this.origin.top, w: rect.width, h: rect.height };
     const style = this.style(el);
@@ -473,7 +558,7 @@ class SlideReader {
       fonts: options.fonts,
     });
     const key = this.media.add(new Uint8Array(await picture.blob.arrayBuffer()), 'png');
-    this.elements.push({ type: 'picture', name, box: area, media: key, description: options.description });
+    this.elements.push({ type: 'picture', name, box: area, media: key, description: options.description, decorative: options.decorative ?? options.bare });
   }
 
   /** The four borders of an element. */
@@ -572,7 +657,7 @@ class SlideReader {
         const own = this.style(at);
         if (own.backgroundClip === 'text' || own.getPropertyValue('-webkit-background-clip') === 'text') {
           color = parseLinearGradient(own.backgroundImage)?.stops[0]?.color ?? resolveColor(style.color);
-          this.job.notes.add('textGradient', this.entry.number);
+          this.job.notes.add(own.backgroundImage.startsWith('url(') ? 'textPicture' : 'textGradient', this.entry.number);
           break;
         }
       }
@@ -591,14 +676,16 @@ class SlideReader {
           if (!text || !el) continue;
           const style = this.style(el);
           let underline = false;
+          let strike = false;
           for (let at: Element | null = el; at && at !== block.parentElement; at = at.parentElement) {
-            if (this.style(at).textDecorationLine.includes('underline')) {
-              underline = true;
-              break;
-            }
+            const decoration = this.style(at).textDecorationLine;
+            underline ||= decoration.includes('underline');
+            strike ||= decoration.includes('line-through');
           }
           const link = el.closest('a');
           const href = link && block.contains(link) ? link.getAttribute('href') ?? undefined : undefined;
+          const linked = href && localSlide(href);
+          const slide = linked ? this.job.slides.findIndex(item => item.slide.id === linked) + 1 : 0;
           const spacing = style.letterSpacing === 'normal' ? 0 : px(style.letterSpacing);
           runs.push({
             text,
@@ -607,8 +694,10 @@ class SlideReader {
             bold: (parseInt(style.fontWeight, 10) || 400) >= 600 || undefined,
             italic: style.fontStyle === 'italic' || style.fontStyle.startsWith('oblique') || undefined,
             underline: underline || undefined,
+            strike: strike || undefined,
             color: this.textColor(el, alpha),
-            href: href && /^(https?:|mailto:)/i.test(href) ? href : undefined,
+            slide: slide || undefined,
+            href: href && !linked && isSafeHref(href) ? href : undefined,
             spacing: spacing || undefined,
             caps: style.textTransform === 'uppercase' || undefined,
           });
@@ -630,9 +719,16 @@ class SlideReader {
   private paragraph(el: HTMLElement, alpha: number, extra: Partial<Paragraph> = {}): Paragraph {
     const style = this.style(el);
     const lineHeight = style.lineHeight === 'normal' ? undefined : px(style.lineHeight) || undefined;
+    const rtl = style.direction === 'rtl';
+    const runs = this.runs(el, alpha);
+    const tagged = el.closest<HTMLElement>('[lang]');
+    const stated = tagged && tagged !== this.root && this.root.contains(tagged) ? tagged.lang : undefined;
+    const lang = proofingLanguage(runs.map(run => run.text).join(''), stated, this.entry.slide.lang);
     return {
-      runs: this.runs(el, alpha),
-      align: alignOf(style.textAlign),
+      lang,
+      runs: rtl ? keepLtrLines(runs) : runs,
+      align: alignOf(style.textAlign, rtl),
+      ...(rtl ? { rtl: true as const } : {}),
       lineHeight,
       spaceBefore: px(style.marginTop) || undefined,
       spaceAfter: px(style.marginBottom) || undefined,
@@ -650,9 +746,11 @@ class SlideReader {
    */
   private listParagraphs(list: HTMLElement, alpha: number, level = 0, outer = 0, ownMargins = true): { paragraphs: Paragraph[]; elements: HTMLElement[] } {
     const style = this.style(list);
-    const bullet = this.listMarker(list, style);
     const items = Array.from(list.children).filter((child): child is HTMLLIElement => child instanceof HTMLLIElement);
-    const padding = px(style.paddingLeft);
+    const padding = px(style.direction === 'rtl' ? style.paddingRight : style.paddingLeft);
+    const ordered = list instanceof HTMLOListElement ? list : undefined;
+    const reversed = ordered?.reversed ?? false;
+    const start = ordered?.hasAttribute('start') ? ordered.start : reversed ? items.length : 1;
     const marginLeft = outer + padding || undefined;
     const paragraphs: Paragraph[] = [];
     const elements: HTMLElement[] = [];
@@ -660,16 +758,29 @@ class SlideReader {
     const widen = (p: Paragraph | undefined, side: 'spaceBefore' | 'spaceAfter', margin: number): void => {
       if (p && margin > (p[side] ?? 0)) p[side] = margin;
     };
-    items.forEach((item) => {
+    items.forEach((item, index) => {
       const nested = Array.from(item.children).filter((c): c is HTMLElement => c instanceof HTMLUListElement || c instanceof HTMLOListElement);
       const own = this.runs(item, alpha).some((run) => run.text.trim() || run.lineBreak);
       const first = paragraphs.length;
       if (own || nested.length === 0) {
-        const p = this.paragraph(item, alpha, { bullet: this.style(item).listStyleType === 'none' ? undefined : bullet, marginLeft, spaceBefore: undefined, spaceAfter: undefined, ...(level ? { hanging: padding, level } : {}) });
+        const css = this.style(item);
+        const marker = listMarker(css.listStyleType, css.listStylePosition === 'inside', start, reversed, index);
+        const p = this.paragraph(item, alpha, {
+          bullet: marker.bullet, marginLeft, level, hanging: marker.bullet || marker.hanging ? padding : undefined,
+          spaceBefore: undefined, spaceAfter: undefined,
+        });
+        const ink = resolveColor(getComputedStyle(item, '::marker').color);
+        const color = ink ? withOpacity(ink, alpha) : undefined;
         if (p.bullet) {
-          const color = resolveColor(getComputedStyle(item, '::marker').color);
-          const text = p.runs.find((run) => run.text.trim())?.color;
-          if (color && (!text || color.hex !== text.hex || color.alpha !== text.alpha)) p.bullet = { ...p.bullet, color: withOpacity(color, alpha) };
+          const text = p.runs.find(run => run.text.trim())?.color;
+          if (color && (color.hex !== text?.hex || color.alpha !== text.alpha)) p.bullet.color = color;
+          if (p.bullet.type === 'number' || p.bullet.ownFont) p.bullet.font = p.endFont;
+        } else if (marker.prefix) {
+          this.job.notes.add('markerText', this.entry.number);
+          p.runs.unshift({
+            text: marker.prefix, size: p.endSize, font: p.endFont, color,
+            bold: Number(css.fontWeight) >= 600 || undefined, italic: css.fontStyle === 'italic' || undefined,
+          });
         }
         paragraphs.push(p);
         elements.push(item);
@@ -697,24 +808,8 @@ class SlideReader {
     return { paragraphs, elements };
   }
 
-  /** The marker a list draws, with notes for what PowerPoint numbering cannot follow. */
-  private listMarker(list: HTMLElement, style: CSSStyleDeclaration): Paragraph['bullet'] {
-    const type = style.listStyleType;
-    if (type === 'none') return undefined;
-    if (style.listStylePosition === 'inside') this.job.notes.add('listInside', this.entry.number);
-    const chars: Record<string, string> = { disc: '•', circle: '◦', square: '▪' };
-    if (chars[type]) return { type: 'char', char: chars[type]! };
-    const text = /^"(.*)"$/s.exec(type);
-    if (text) return text[1] ? { type: 'char', char: text[1], ownFont: true } : undefined;
-    const ordered = list instanceof HTMLOListElement ? list : undefined;
-    if (ordered?.reversed) this.job.notes.add('listReversed', this.entry.number);
-    const start = ordered?.hasAttribute('start') ? ordered.start : 1;
-    if (start < 1) this.job.notes.add('listStart', this.entry.number);
-    return { type: 'number', start, scheme: NUMBER_SCHEMES[type] };
-  }
-
   /** Text, lists and text boxes as a text box over their panel. */
-  private text(el: HTMLElement, kind: 'text' | 'list' | 'textbox', frame: Frame, alpha: number): void {
+  private text(el: HTMLElement, kind: 'text' | 'list' | 'textbox', frame: Frame, alpha: number, owner?: ShapeElement): void {
     const style = this.style(el);
     const paragraphs: Paragraph[] = [];
     const elements: HTMLElement[] = [];
@@ -726,7 +821,7 @@ class SlideReader {
       const list = this.listParagraphs(el, alpha, 0, 0, false);
       paragraphs.push(...list.paragraphs);
       elements.push(...list.elements);
-      listPadding = px(style.paddingLeft);
+      listPadding = px(style.direction === 'rtl' ? style.paddingRight : style.paddingLeft);
     } else {
       const gap = px(style.rowGap);
       const blocks = Array.from(el.children).filter((child): child is HTMLElement => child instanceof HTMLElement && child.hasAttribute('data-open-artifacts-block'));
@@ -740,9 +835,9 @@ class SlideReader {
     }
     if (!paragraphs.some((p) => p.runs.some((run) => run.text.trim()))) return;
     const inset = {
-      l: px(style.paddingLeft) - listPadding + px(style.borderLeftWidth),
+      l: px(style.paddingLeft) - (style.direction === 'rtl' ? 0 : listPadding) + px(style.borderLeftWidth),
       t: px(style.paddingTop) + px(style.borderTopWidth),
-      r: px(style.paddingRight) + px(style.borderRightWidth),
+      r: px(style.paddingRight) - (style.direction === 'rtl' ? listPadding : 0) + px(style.borderRightWidth),
       b: px(style.paddingBottom) + px(style.borderBottomWidth),
     };
     const single = elements.every((block) => lineCount(block) <= 1);
@@ -755,6 +850,27 @@ class SlideReader {
     let body: TextBody = { paragraphs, inset, anchor: anchorOf(style), wrap: !single };
     if (kind === 'list') body = edgeSpaceAsInset(body);
     if (single) body = centerSingleLine(body, frame.h);
+    if (owner && el.parentElement) {
+      // A shape and its label should move together in the destination app.
+      // The label wrapper uses local insets, even on a rotated shape. Office
+      // already reserves a text rectangle inside ellipses and round corners.
+      const label = this.style(el.parentElement);
+      const preset = 'preset' in owner.geometry ? owner.geometry.preset : undefined;
+      const corner = 'radius' in owner.geometry ? owner.geometry.radius * (1 - Math.SQRT1_2) : 0;
+      const nativeX = preset === 'ellipse' ? owner.box.w * (1 - Math.SQRT1_2) / 2 : corner;
+      const nativeY = preset === 'ellipse' ? owner.box.h * (1 - Math.SQRT1_2) / 2 : corner;
+      const { l, r, t, b } = body.inset;
+      owner.text = {
+        ...body, anchor: 'ctr',
+        inset: {
+          l: l + Math.max(0, px(label.left) * frame.sx - nativeX),
+          r: r + Math.max(0, px(label.right) * frame.sx - nativeX),
+          t: t + Math.max(0, px(label.top) * frame.sy - nativeY),
+          b: b + Math.max(0, px(label.bottom) * frame.sy - nativeY),
+        },
+      };
+      return;
+    }
     this.elements.push({ type: 'shape', name: this.name('Text'), box, geometry: { preset: 'rect' }, fill: { type: 'none' }, text: body, textBox: true });
   }
 
@@ -766,31 +882,37 @@ class SlideReader {
     const own = this.frame(table);
     if (own.box.rot) this.job.notes.add('rotatedTable', this.entry.number);
     const rows = Array.from(table.rows);
+    const header = Array.from(rows[0]!.cells).every(cell => cell.tagName === 'TH');
+    const rtl = this.style(table).direction === 'rtl';
     const columns = Array.from(rows[0]!.cells).map((cell) => cell.offsetWidth * own.sx);
+    // Store the physical grid from left to right. Readers that ignore table
+    // direction then agree with the browser, including unequal column widths.
+    if (rtl) columns.reverse();
     const out = rows.map((row) => {
       const rowStyle = this.style(row);
+      const rowColor = resolveColor(rowStyle.backgroundColor);
       const cells: TableCell[] = Array.from(row.cells).map((cell) => {
         const style = this.style(cell);
         const color = resolveColor(style.backgroundColor);
-        const rowColor = resolveColor(rowStyle.backgroundColor);
-        const background = color && color.alpha > 0 ? color : rowColor && rowColor.alpha > 0 ? rowColor : null;
+        const background = color && rowColor ? overlay(color, rowColor) : color ?? rowColor;
         const vertical = style.verticalAlign;
         return {
           text: {
             paragraphs: [{ ...this.paragraph(cell, alpha), spaceBefore: undefined, spaceAfter: undefined }],
             inset: { l: px(style.paddingLeft), t: px(style.paddingTop), r: px(style.paddingRight), b: px(style.paddingBottom) },
             anchor: vertical === 'middle' ? 'ctr' : vertical === 'bottom' ? 'b' : 't',
+            wrap: style.whiteSpace !== 'nowrap',
           },
-          fill: background ? { type: 'solid', color: withOpacity(background, alpha) } : { type: 'none' },
+          fill: background?.alpha ? { type: 'solid', color: withOpacity(background, alpha) } : { type: 'none' },
           borders: this.borders(style, alpha),
         };
       });
-      return { height: row.offsetHeight * own.sy, cells };
+      return { height: row.offsetHeight * own.sy, cells: rtl ? cells.reverse() : cells };
     });
     const width = columns.reduce((sum, w) => sum + w, 0);
     const height = out.reduce((sum, row) => sum + row.height, 0);
     const [cx, cy] = own.toSlide(own.w / 2, own.h / 2);
-    this.elements.push({ type: 'table', name: this.name('Table'), box: { x: cx - width / 2, y: cy - height / 2, w: width, h: height }, columns, rows: out });
+    this.elements.push({ type: 'table', header, name: this.name('Table'), box: { x: cx - width / 2, y: cy - height / 2, w: width, h: height }, columns, rows: out });
   }
 
   /** A picture frame: its panel, then the picture, cropped to what shows. */
@@ -846,6 +968,7 @@ class SlideReader {
           shadow: whole && plain ? this.shadow(style.boxShadow, frame, alpha) : undefined,
           alpha: alpha < 1 ? alpha : undefined,
           description: node?.alt || undefined,
+          decorative: node?.decorative,
         });
       }
       placed = true;
@@ -941,7 +1064,7 @@ class SlideReader {
 
   /** A connector as an open path with arrowheads. */
   private connector(svg: SVGSVGElement, frame: Frame, alpha: number, node: ConnectorNode): void {
-    const geometry = connectorGeometry(node, frame.w, frame.h);
+    const geometry = connectorGeometry(drawnConnector(svg, node), frame.w, frame.h);
     const points = geometry.points.map(([x, y]) => frame.toSlide(x, y));
     if (points.length < 2) return;
     const xs = points.map((p) => p[0]);
@@ -955,7 +1078,7 @@ class SlideReader {
       type: 'shape',
       name: this.name('Connector'),
       box: { x, y, w: Math.max(...xs) - x, h: Math.max(...ys) - y },
-      geometry: { path: points.map(([px, py]): Point => [px - x, py - y]), closed: false },
+      geometry: { path: points.map(([px, py]): Point => [px - x, py - y]), closed: false, ...(geometry.quadratic ? { quadratic: true } : {}) },
       fill: { type: 'none' },
       line: {
         width: connectorStroke(node) * frame.sx,
@@ -1039,7 +1162,7 @@ export async function exportPptx(job: ExportJob, options: PptxOptions): Promise<
       const reader = new SlideReader(mounted, job, entry, media, choice);
       const background = await reader.background();
       await reader.read();
-      slides.push({ background, elements: reader.elements, notes: entry.slide.notes.trim() || undefined, transition });
+      slides.push({ background, elements: reader.elements, notes: entry.slide.notes.trim() || undefined, lang: entry.slide.lang, transition });
     } finally {
       mounted.dispose();
     }
@@ -1050,7 +1173,7 @@ export async function exportPptx(job: ExportJob, options: PptxOptions): Promise<
     job.progress(index + 1);
     await breathe();
   }
-  if (slides.length === 0) throw new Error('There are no slides to export.');
+  if (slides.length === 0) throw new Error(uiText('There are no slides to export.'));
   let fonts: EmbeddedFont[] | undefined;
   let description: string | undefined;
   if (options.fonts !== 'basic') {

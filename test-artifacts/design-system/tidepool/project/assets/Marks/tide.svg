@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" role="img" aria-label="Rising tide">
+  <g transform="translate(120 120)"><circle r="100" fill="#bceaca"/><circle cy="-29" r="39" fill="#ffc557"/>
+    <g color="#00665c" transform="translate(-71 5) scale(.49)">
+      <animateTransform attributeName="transform" additive="sum" type="translate" values="-24 0;0 0;-24 0" dur="4s" repeatCount="indefinite"/>
+      <path d="M-30 10q24-28 48 0t48 0t48 0t48 0t48 0t48 0t48 0t48 0t48 0" fill="none" stroke-width="9" stroke="currentColor"/><g transform="translate(0 44)"><path d="M-30 10q24-28 48 0t48 0t48 0t48 0t48 0t48 0t48 0t48 0t48 0" fill="none" stroke-width="9" stroke="currentColor"/></g>
+    </g></g>
+</svg>

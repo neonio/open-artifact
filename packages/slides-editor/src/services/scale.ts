@@ -8,6 +8,7 @@
  * ⌘Z put the slide back.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import { create } from 'zustand';
 import { nodeAt, rotationOf, type NodePath, type Rect, type Slide } from '@openartifactsai/slides-core';
@@ -92,7 +93,7 @@ function stageRoot(): HTMLElement | null {
 /** Measures the selection as drawn now, or says why it cannot be. */
 function measureSelection(slide: Slide, paths: readonly NodePath[]): { target: ScaleTarget; rotation: number } | string {
   const root = stageRoot();
-  if (!root) return 'The selection could not be measured. Try again.';
+  if (!root) return uiText('The selection could not be measured. Try again.');
   const scale = stageScale(useView.getState());
   const units: ScaleUnit[] = [];
   const bounds: Rect[] = [];
@@ -100,7 +101,7 @@ function measureSelection(slide: Slide, paths: readonly NodePath[]): { target: S
   for (const path of paths) {
     const node = nodeAt(slide, path);
     const el = elementOf(root, path);
-    if (!node || !el) return 'The selection could not be measured. Try again.';
+    if (!node || !el) return uiText('The selection could not be measured. Try again.');
     const box = measureBox(root, el, scale, rotationOf(node));
     const host = hostRect(root, slide, path, scale);
     const measured = new Map<string, Measured>();
@@ -125,12 +126,12 @@ function measureSelection(slide: Slide, paths: readonly NodePath[]): { target: S
     };
     visit(path);
     units.push({ path, host: { x: host.x, y: host.y }, rect: { x: box.x - host.x, y: box.y - host.y, w: box.w, h: box.h }, measured });
-    bounds.push(paths.length === 1 ? box : measure(root, el, scale));
+    bounds.push(paths.length === 1 || node.kind === 'connector' ? box : measure(root, el, scale));
   }
   const x = Math.min(...bounds.map((b) => b.x));
   const y = Math.min(...bounds.map((b) => b.y));
   const box = { x, y, w: Math.max(...bounds.map((b) => b.x + b.w)) - x, h: Math.max(...bounds.map((b) => b.y + b.h)) - y };
-  if (!(box.w > 0) || !(box.h > 0)) return 'Something with no width or no height has nothing to scale.';
+  if (!(box.w > 0) || !(box.h > 0)) return uiText('Something with no width or no height has nothing to scale.');
   return { target: { units, box }, rotation };
 }
 
@@ -141,9 +142,9 @@ function measureSelection(slide: Slide, paths: readonly NodePath[]): { target: S
 /** Why Scale cannot start on the selection now, or null when it can. */
 export function scaleRefusal(): string | null {
   const view = useView.getState();
-  if (!editableEntry(view.current)) return 'This slide cannot be changed right now.';
-  if (view.textEdit || view.cropping) return 'Finish editing first.';
-  if (selectedPaths().length === 0) return 'Select something on the slide to scale it.';
+  if (!editableEntry(view.current)) return uiText('This slide cannot be changed right now.');
+  if (view.textEdit || view.cropping) return uiText('Finish editing first.');
+  if (selectedPaths().length === 0) return uiText('Select something on the slide to scale it.');
   return selectionLockRefusal();
 }
 
@@ -200,12 +201,12 @@ function end(how: Ending): void {
   const focusInStrip = Boolean(document.activeElement?.closest(`[${SCALE_STRIP_ATTRIBUTE}]`));
   useScale.setState({ session: null, dragging: false, typedInvalid: false });
   if (how === 'keep' && session.preview) {
-    changeSlide(session.slideId, 'Scale', (slide) => (slide === session.before ? session.preview : null));
-    announce(typedInvalid ? `No usable size was typed: the scale stays at ${formatScale(session.factor)}` : `Scaled to ${formatScale(session.factor)}`);
+    changeSlide(session.slideId, uiText('Scale'), (slide) => (slide === session.before ? session.preview : null));
+    announce(typedInvalid ? uiFormat`No usable size was typed: the scale stays at ${formatScale(session.factor)}` : uiFormat`Scaled to ${formatScale(session.factor)}`);
   } else if (how === 'cancel' && session.preview) {
-    announce('Scale cancelled');
+    announce(uiText('Scale cancelled'));
   } else if (how === 'changed') {
-    announce('Scale ended: the slide was changed elsewhere');
+    announce(uiText('Scale ended: the slide was changed elsewhere'));
   }
   if (focusInStrip) returnFocus(session.returnTo);
 }

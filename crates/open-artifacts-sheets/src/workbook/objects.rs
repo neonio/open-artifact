@@ -31,6 +31,65 @@ pub struct DropdownToSet {
     pub dropdown_id: String,
     #[serde(deserialize_with = "written::maybe_null")]
     pub options: Option<Vec<DropdownOption>>,
+    /// Whether a cell given the dropdown may hold several of its options (`allowsSeveral`, format 58): written only
+    /// when it may, and read only so (`false` written out is not read).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not", deserialize_with = "only_true")]
+    pub allows_several: bool,
+}
+
+/// `true`, the one value a flag written only when it holds is read as.
+fn only_true<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match bool::deserialize(deserializer)? {
+        true => Ok(true),
+        false => Err(serde::de::Error::custom("written only when true")),
+    }
+}
+
+/// One of the options a cell holds when its dropdown allows several: its id, and its label then.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PickedOption {
+    pub option_id: String,
+    pub label: String,
+}
+
+/// The most options a cell holds.
+pub const MOST_OPTIONS_IN_A_CELL: usize = 40;
+
+/// What a text names of a dropdown's options, as typing, pasting a value or giving cells the dropdown reads it: the
+/// option labelled so, capitals aside. One that allows several takes the options the text names between
+/// commas, spaces around each and empty ones aside: one of them, or several in the dropdown's order (each once, at
+/// most 40), with their labels; a piece naming none names nothing.
+pub fn options_named(options: &[DropdownOption], several: bool, text: &str) -> Option<Input> {
+    let input = |o: &DropdownOption| Input::DropdownOption { option_id: o.option_id.clone(), label: o.label.clone() };
+    if !several {
+        let text = text.to_lowercase();
+        return options.iter().find(|o| o.label.to_lowercase() == text).map(input);
+    }
+    let mut places = Vec::new();
+    for piece in text.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+        let piece = piece.to_lowercase();
+        places.push(options.iter().position(|o| o.label.to_lowercase() == piece)?);
+    }
+    places.sort_unstable();
+    places.dedup();
+    match places.as_slice() {
+        [] => None,
+        [one] => Some(input(&options[*one])),
+        _ if places.len() > MOST_OPTIONS_IN_A_CELL => None,
+        _ => Some(Input::DropdownOptions {
+            options: places
+                .iter()
+                .map(|&i| PickedOption { option_id: options[i].option_id.clone(), label: options[i].label.clone() })
+                .collect(),
+        }),
+    }
+}
+
+/// Whether options a cell holds are readable: two or more, none twice, each with a label.
+pub fn are_picked_options(options: &[PickedOption]) -> bool {
+    let mut ids = HashSet::new();
+    options.len() >= 2 && options.iter().all(|o| !o.label.is_empty() && ids.insert(o.option_id.as_str()))
 }
 
 /// A color as a conditional format or a dropdown option gives it: `none`, a standard hue and shade, or `rgb`.
@@ -537,8 +596,16 @@ fn options_are_readable(options: &[DropdownOption]) -> bool {
 impl Op {
     pub(super) fn objects_well_formed(&self) -> Option<bool> {
         Some(match self {
+            // A dropdown that allows several has no comma in its labels, and one taken away allows nothing.
             Op::SetDropdowns { dropdowns, .. } => {
-                !dropdowns.is_empty() && dropdowns.iter().all(|d| d.options.as_deref().is_none_or(options_are_readable))
+                !dropdowns.is_empty()
+                    && dropdowns.iter().all(|d| match d.options.as_deref() {
+                        Some(options) => {
+                            options_are_readable(options)
+                                && !(d.allows_several && options.iter().any(|o| o.label.contains(',')))
+                        }
+                        None => !d.allows_several,
+                    })
             }
             Op::SetConditionalFormats { conditional_formats, .. } => {
                 !conditional_formats.is_empty()
@@ -594,7 +661,7 @@ impl Workbook {
                     }
                 }
                 let all = self.sheets.iter().chain(&self.deleted_sheets);
-                for (id, options) in all.flat_map(|s| s.dropdowns.values()) {
+                for (id, options, _) in all.flat_map(|s| s.dropdowns.values()) {
                     if options.iter().any(|o| owner.get(o.option_id.as_str()).is_some_and(|d| *d != id)) {
                         return Err(Refusal::DropdownOptionIdTaken);
                     }
@@ -610,10 +677,13 @@ impl Workbook {
                 for d in dropdowns {
                     let key = id_key(&d.dropdown_id);
                     let old = match &d.options {
-                        Some(options) => sheet.dropdowns.insert(key, (d.dropdown_id.clone(), options.clone())),
+                        Some(options) => {
+                            sheet.dropdowns.insert(key, (d.dropdown_id.clone(), options.clone(), d.allows_several))
+                        }
                         None => sheet.dropdowns.remove(&key),
                     };
-                    reverse.push(DropdownToSet { dropdown_id: d.dropdown_id.clone(), options: old.map(|(_, o)| o) });
+                    let (options, allows_several) = old.map_or((None, false), |(_, o, several)| (Some(o), several));
+                    reverse.push(DropdownToSet { dropdown_id: d.dropdown_id.clone(), options, allows_several });
                 }
                 reverse.sort_by(|a, b| a.dropdown_id.cmp(&b.dropdown_id));
                 Ok(Op::SetDropdowns { sheet_id: sheet_id.clone(), dropdowns: reverse })
@@ -779,12 +849,62 @@ impl Workbook {
 impl Sheet {
     /// The dropdown option with this id, in any of the sheet's dropdowns.
     pub fn dropdown_option(&self, option_id: &str) -> Option<&DropdownOption> {
-        self.dropdowns.values().flat_map(|(_, options)| options).find(|o| o.option_id == option_id)
+        self.dropdowns.values().flat_map(|(_, options, _)| options).find(|o| o.option_id == option_id)
+    }
+
+    /// Where an option is among the sheet's dropdowns: its dropdown's place, then its own.
+    fn place_of_option(&self, option_id: &str) -> Option<(usize, usize)> {
+        self.dropdowns.values().enumerate().find_map(|(d, (_, options, _))| {
+            Some((d, options.iter().position(|o| o.option_id == option_id)?))
+        })
+    }
+
+    /// The options a cell holds as it reads them: those of the sheet's dropdowns in their order there, with
+    /// their labels now, then those no dropdown has any more, as held and with the labels they had.
+    pub fn picked_in_order<'a>(&'a self, options: &'a [PickedOption]) -> Vec<Picked<'a>> {
+        let mut known: Vec<((usize, usize), &PickedOption)> =
+            options.iter().filter_map(|o| Some((self.place_of_option(&o.option_id)?, o))).collect();
+        known.sort_by_key(|(at, _)| *at);
+        let known = known.into_iter().map(|(_, o)| {
+            let option = self.dropdown_option(&o.option_id).expect("an option of the sheet's");
+            Picked { option_id: &o.option_id, label: &option.label, option: Some(option) }
+        });
+        let gone = options
+            .iter()
+            .filter(|o| self.place_of_option(&o.option_id).is_none())
+            .map(|o| Picked { option_id: &o.option_id, label: &o.label, option: None });
+        known.chain(gone).collect()
+    }
+
+    /// The text options a cell holds read as: their labels, as `picked_in_order` gives them, joined by `, `.
+    pub fn picked_text(&self, options: &[PickedOption]) -> String {
+        self.picked_in_order(options).iter().map(|p| p.label).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Whether the dropdown with this id allows a cell several of its options.
+    pub fn dropdown_allows_several(&self, dropdown_id: &str) -> bool {
+        self.dropdowns.get(dropdown_id).is_some_and(|(_, _, several)| *several)
     }
 }
 
+/// An option a cell holds, as it reads (`Sheet::picked_in_order`): its id, its label, and the sheet's option of
+/// that id when a dropdown has it.
+pub struct Picked<'a> {
+    pub option_id: &'a str,
+    pub label: &'a str,
+    pub option: Option<&'a DropdownOption>,
+}
+
+/// The sheet's dropdowns as `readWorkbook` gives them: `allowsSeveral` only for one that does.
 pub fn dropdowns_contents(sheet: &Sheet) -> Vec<Value> {
-    sheet.dropdowns.values().map(|(id, options)| json!({"dropdownId": id, "options": options})).collect()
+    sheet
+        .dropdowns
+        .values()
+        .map(|(id, options, several)| match several {
+            true => json!({"dropdownId": id, "options": options, "allowsSeveral": true}),
+            false => json!({"dropdownId": id, "options": options}),
+        })
+        .collect()
 }
 
 /// Conditional formats, the first to apply first (smallest priority, then id), each with its ranges now.

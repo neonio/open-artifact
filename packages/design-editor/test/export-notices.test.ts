@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { BLANK_TAIL_NOTICE, blankTail, blankTailNotice } from '../src/lib/export-notices.ts';
+import { BLANK_TAIL_NOTICE, blankTail, blankTailNotice, exportNotesTitle } from '../src/lib/export-notices.ts';
 
 describe('blank space below an artboard’s content', () => {
   it(`is worth a notice from ${BLANK_TAIL_NOTICE} px`, () => {
@@ -35,5 +35,13 @@ describe('blank space below an artboard’s content', () => {
       blankTailNotice(['A', 'B', 'C', 'D'].map((name, i) => ({ name, tail: 400 + i * 101 }))),
       '4 artboards have frames taller than their content (by up to about 700 px), so each ends with blank space in the file.',
     );
+  });
+});
+
+describe('the Export notes toast', () => {
+  it('is the one note, or the first and a count of the rest', () => {
+    assert.equal(exportNotesTitle([]), null);
+    assert.equal(exportNotesTitle(['Some fonts could not be embedded.']), 'Export notes: Some fonts could not be embedded.');
+    assert.equal(exportNotesTitle(['A.', 'B.', 'C.']), 'Export notes: A. (+2 more)');
   });
 });

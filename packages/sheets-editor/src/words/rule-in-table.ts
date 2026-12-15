@@ -9,8 +9,12 @@ import type {
   RuleInIds,
   SheetId,
   Test,
+  Filter,
 } from '@openartifactsai/sheets-core';
-import type { TableHolds } from '../state/initial-state.ts';
+import type { PageState, TableHolds } from '../state/initial-state.ts';
+import type { InteractiveSheet, ScenarioHeld } from '../state/places.ts';
+import type { PageEvent } from '../state/event-reducer.ts';
+import type { ChartOfView } from '../charts/placed-views.ts';
 import type { CellArea } from '../selection/model.ts';
 import type { RuleDescription } from '../messages/conditional-format.ts';
 import type { FormatWhereEffect } from '../format/conditional/rule-edits.ts';
@@ -35,8 +39,17 @@ import { MOST_CHARACTERS_OF_WORDS } from './vocabulary.ts';
 import { parseA1AreaAsSeen } from '../model/a1-references.ts';
 import { areasOfRuleRanges, describeRule } from '../format/conditional/descriptions.ts';
 import { readRuleFromWords, namesAColumn, columnsOfConditionClause } from './read-rule.ts';
-import { measureOfColumn } from './column-holds.ts';
+import { measureOfColumn, isPeopleColumn } from './column-holds.ts';
 import { suggestedRulesFor } from '../format/conditional/rule-edits.ts';
+import { formatsGivenIfWorkedOut } from '../format/conditional/agent-prompts.ts';
+import {
+  scenariosOfSheetView,
+  scenarioCountsOf,
+  isControlScenarioDriven,
+  scenarioValueOf,
+  areSameControlValues,
+} from '../state/places.ts';
+import { codeWithScenarioCache } from './scenario-caches.ts';
 import type { CellId, SheetRead, WorkbookReads } from '../model/workbook.ts';
 /** Where the words of a rule were typed, and what reading them needs to know of the page. */
 export interface RuleWordsPlace {
@@ -109,7 +122,7 @@ export function hasMixedNumberKinds(
       if (cellId === null || shown?.kind !== 'number') continue;
       let { kind, pattern } = numberFormatOfCell(reads, cellId);
       if (kind === 'time' || kind === 'duration') return true;
-      kindsSeen.add(kind + (/[$€£¥]/.exec(pattern)?.[0] ?? ''));
+      kindsSeen.add(kind + (/(?<=\[\$)[^\]-]+|(?<!\[)[$€£¥]/.exec(pattern)?.[0] ?? ''));
       if (kindsSeen.size > 1) return true;
     }
   }
@@ -336,7 +349,7 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
   let nonRecordRows = recordsAround.noRecords.rows.filter(
     (rowIndex) => rowIndex >= ruleArea.topRowIndex && rowIndex < ruleArea.topRowIndex + ruleArea.rowCount,
   );
-  let mostRanges = Math.min(MOST_RULE_RANGES, reads.limitsOfConditionalFormats().mostRangesInAConditionalFormat);
+  let mostRanges = Math.min(MOST_RULE_RANGES, reads.limits.mostRangesInAConditionalFormat);
   if (nonRecordRows.length > mostRanges) return RULE_WORDS_NOT_READ;
   if (rankedColumns.length > 0 && (nonRecordRows.length > 0 || recordsAround.noRecords.isMiddleUnread)) return RULE_WORDS_NOT_READ;
   let numberColumns =
@@ -380,7 +393,7 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
       rules: [suggestedRulesFor([ruleRange]).scale],
       ...rangeEnds,
     };
-  if (rule.allOf.length > reads.limitsOfConditionalFormats().mostTestsInAConditionalFormat) return RULE_WORDS_NOT_READ;
+  if (rule.allOf.length > reads.limits.mostTestsInAConditionalFormat) return RULE_WORDS_NOT_READ;
   let toTest = ({ c, condition }: ColumnTest): Test => ({
     tested:
       !readUsed.isForRows && c === readUsed.c
@@ -404,7 +417,51 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
     effect,
   };
   if (!areDescribedNumbersInWords(describeRule(reads, sheetId, ruleToAdd, null), wordsWithoutRange, reads.decimalSign)) return RULE_WORDS_NOT_READ;
-  let columnsOfRule = [...(readUsed.isAboutSelected ? selectedColumnIds : []), ...rule.allOf.flatMap(columnsOfConditionClause)];
+  let isTestOfOptionAmongOthers = ({ c, condition }: ColumnTest) => {
+    if (condition.kind !== 'textIs' && condition.kind !== 'textIsNot') return false;
+    let { text } = condition;
+    return (readUsed.isAboutSelected && c === readUsed.c ? selectedColumnIds : [c]).some((columnId) => {
+      let column = holds.columns.find((held) => held.c === columnId);
+      if (column === undefined || (column.optionsOfDropdown === null && !isPeopleColumn(column))) return false;
+      let hasOption: FilterLine = {
+        anyOf: [
+          {
+            c: columnId,
+            asked: {
+              kind: 'isOneOf',
+              values: [
+                {
+                  kind: 'text',
+                  value: text,
+                },
+              ],
+            },
+          },
+        ],
+      };
+      let isNotOptionAlone = (['textContains', 'textIsNot'] as const).map((kind) =>
+        filterClauseOfRuleTest({
+          c: columnId,
+          condition: {
+            kind,
+            text,
+          },
+        }),
+      );
+      let filter: Filter = {
+        allOf: [hasOption, ...isNotOptionAlone],
+      };
+      let found = reads.ask({
+        kind: 'readFilteredRows',
+        table,
+        filter,
+      });
+      return found?.kind !== 'filteredRows' || found.recordsInView > 0;
+    });
+  };
+  if (rule.allOf.some(isTestOfOptionAmongOthers)) return RULE_WORDS_NOT_READ;
+  let columnsOfRule = [
+    ...(readUsed.isAboutSelected ? selectedColumnIds : []), ...rule.allOf.flatMap(columnsOfConditionClause)];
   let hasValueInRow = (rowIndex: number): boolean =>
     columnsOfRule.some((columnId) => {
       let columnIndex = reads.columnIndexOf(sheetId, columnId);
@@ -433,7 +490,7 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
   let givenOnRows =
     firstRowRange === undefined
       ? null
-      : reads.formatsGivenAsIf(sheetId, [
+      : formatsGivenIfWorkedOut(reads,sheetId, [
           {
             ranges: [firstRowRange, ...otherRowRanges],
             effect,
@@ -474,7 +531,8 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
       ? []
       : recordsAround.noRecords.rows.slice(0, mostRanges);
   let [firstLeftOut, ...otherLeftOut] = rowsLeftOut.flatMap(rowRangesAt);
-  let given = reads.formatsGivenAsIf(
+  let given = formatsGivenIfWorkedOut(
+    reads,
     sheetId,
     firstLeftOut === undefined
       ? [
@@ -499,8 +557,11 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
   );
   let matchedLeftOut = firstLeftOut === undefined ? 0 : (given?.matches[1]?.rows ?? NaN);
   let matchedRows = (given?.matches[0]?.rows ?? NaN) - matchedLeftOut;
-  let filtered = reads.filteredRows(table, {
+  let filtered = reads.ask({
+    kind: 'readFilteredRows',table,
+    filter: {
     allOf: [filterClauseOfRuleTest(firstTest), ...otherTests.map(filterClauseOfRuleTest)],
+    },
   });
   if (filtered?.kind !== 'filteredRows') return RULE_WORDS_NOT_READ;
   let rowsOutOfView = filtered.rowsOutOfView;
@@ -522,6 +583,121 @@ export function readConditionalFormatFromWords(reads: WorkbookReads, words: stri
         ...rangeEnds,
       }
     : RULE_WORDS_NOT_READ;
+}
+
+export function codeWithScenarioOn(
+  { scenariosLastOn }: Pick<PageState, 'scenariosLastOn'>,
+  reads: WorkbookReads,
+  { viewId, code }: Pick<InteractiveSheet, 'viewId' | 'code'>,
+): ChartOfView {
+  if (code.kind === 'none') return code;
+  let scenarios = scenariosOfSheetView(reads, viewId),
+    { controls, scenarios: scenarioTables } = scenarios,
+    { scenario } = scenarioCountsOf(scenarios, scenariosLastOn.get(viewId)),
+    usualsNow = controls.flatMap((control, index) => {
+      let usual = isControlScenarioDriven(control, scenarioTables) ? control.now : scenarioValueOf(scenario, index, control);
+      return usual === void 0 || usual === control.usual
+        ? []
+        : [
+            {
+              ...control.place,
+              usual,
+            },
+          ];
+    });
+  if (usualsNow.length === 0) return code;
+  let by = JSON.stringify(usualsNow),
+    cached = codeWithScenarioCache.get(code);
+  if (cached?.by === by) return cached.code;
+  let inputs = Object.entries(code.inputs).map(([input, rows]) => [
+      input,
+      rows.map((row, rowIndex) =>
+        row.map((cell, columnIndex) => {
+          let usualNow = usualsNow.find((place) => place.input === input && place.row === rowIndex && place.column === columnIndex);
+          if (usualNow === void 0 || cell.default === void 0) return cell;
+          let { isChanged, ...withUsualNow } = {
+            ...cell,
+            default: usualNow.usual,
+          };
+          return areSameControlValues(usualNow.usual, cell.value)
+            ? withUsualNow
+            : {
+                ...withUsualNow,
+                isChanged: !0,
+              };
+        }),
+      ),
+    ]),
+    withScenario = {
+      ...code,
+      inputs: Object.fromEntries(inputs),
+    };
+  return (
+    codeWithScenarioCache.set(code, {
+      by,
+      code: withScenario,
+    }),
+    withScenario
+  );
+}
+
+export function scenarioHeldNow(
+  held: ScenarioHeld | undefined,
+  scenarios: ReturnType<typeof scenariosOfSheetView>,
+  isRivalDropped: boolean,
+): ScenarioHeld {
+  let { scenario, isOn } = scenarioCountsOf(scenarios, held),
+    [{ key }, valuesNow] = [scenario, scenarios.controls.map(({ now }: { now: ScenarioHeld['held'][number] }) => now)];
+  if (held === void 0 || held.held.length !== valuesNow.length)
+    return {
+      key,
+      rival: null,
+      held: valuesNow,
+    };
+  let changedCount = valuesNow.filter((value, index) => !areSameControlValues(value, held.held[index] ?? null)).length;
+  if (!isOn)
+    return changedCount === 0
+      ? held
+      : {
+          ...held,
+          held: valuesNow,
+        };
+  if (changedCount >= 2 || (isRivalDropped && held.rival !== null))
+    return {
+      key,
+      rival: null,
+      held: valuesNow,
+    };
+  if (changedCount === 1)
+    return {
+      key: held.key,
+      rival: key === held.key ? null : key,
+      held: valuesNow,
+    };
+  return key === held.key || key === held.rival
+    ? held
+    : {
+        key,
+        rival: held.key,
+        held: valuesNow,
+      };
+}
+
+export function scenariosLastOnAfter(
+  { scenariosLastOn, sittingInInteractive }: Pick<PageState, 'scenariosLastOn' | 'sittingInInteractive'>,
+  event: PageEvent,
+  reads: WorkbookReads,
+): Map<string, ScenarioHeld> {
+  let lastOn = scenariosLastOn;
+  for (let { interactive } of reads.listSheets()) {
+    if (interactive === null) continue;
+    let scenarios = scenariosOfSheetView(reads, interactive);
+    if (scenarios.scenarios.length === 0) continue;
+    let isRivalDropped = event.kind === 'interactiveWrote' && event.viewId === interactive && event.press !== sittingInInteractive?.pressInFrame,
+      held = scenarioHeldNow(lastOn.get(interactive), scenarios, isRivalDropped);
+    if (held !== lastOn.get(interactive)) lastOn = new Map(lastOn).set(interactive, held);
+  }
+  return lastOn;
 }
 export const recordsAroundTableCache = new WeakMap<SheetRead, Map<string, RecordsAroundTable>>();
 export const MOST_ROWS_SCANNED_EACH_END = 300;

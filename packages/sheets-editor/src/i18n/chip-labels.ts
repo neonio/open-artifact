@@ -1,7 +1,7 @@
 import type { Color } from '@openartifactsai/sheets-core';
 import type { DropdownCellsRefused, DropdownOptionRemovedDone, DropdownOptionsAddedDone } from '../state/initial-state.ts';
-import { translateMessage, withBaseMessageLocale } from './messages.ts';
-import { dropdownPaneMessages, cellColorName } from './format-labels.ts';
+import { translateMessage, withBaseMessageLocale, usesBaseMessageLocale } from './messages.ts';
+import { dropdownPaneMessages, cellColorName, isPinkHue, pinkLabel } from './format-labels.ts';
 import { DROPDOWN_OPTION_SETS, STATUS_OPTION_SET } from '../chips/dropdown-presets.ts';
 /** Options added to a dropdown: how many, how many skipped, whether the dropdown is now full, and the cells when not all of its cells. */
 export type DropdownOptionsAdded = Omit<DropdownOptionsAddedDone, 'what'>;
@@ -44,6 +44,8 @@ export interface LocalizedDropdownPreset {
 export interface NamedDropdownPreset {
   label: string;
   set: LocalizedDropdownPreset;
+  /** The preset's name in English, when the page shows another language. */
+  labelInEnglish?: string;
 }
 /** The format that makes cells a dropdown, starting from the status preset. */
 export interface NewDropdownFormat {
@@ -424,12 +426,17 @@ export const dropdownPresetButtonLabel = (chosen: DropdownPresetKey | 'custom'):
       chosen: chosen === 'custom' ? dropdownPaneMessages.customOptions() : dropdownPresetName(chosen),
     },
   );
-export const localizedDropdownPresets = (): NamedDropdownPreset[] =>
-  DROPDOWN_OPTION_SETS.map(
-    (preset) => ({
-      label: dropdownPresetName(preset.key),
-      set: localizeDropdownPreset(preset),
-    }),
+export let localizedDropdownPresets = () =>
+  DROPDOWN_OPTION_SETS.map((preset) =>
+    Object.assign(
+      {
+        label: dropdownPresetName(preset.key),
+        set: localizeDropdownPreset(preset),
+      },
+      !usesBaseMessageLocale() && {
+        labelInEnglish: withBaseMessageLocale(() => dropdownPresetName(preset.key)),
+      },
+    ),
   );
 export const newDropdownFormat = (): NewDropdownFormat => ({
   dropdown: true,
@@ -485,16 +492,18 @@ export const addOptionText = (text: string): string =>
 export const optionColorName = (color: Color): string =>
   color.kind !== 'standard'
     ? cellColorName('fillColor', color)
-    : translateMessage(
-        {
-          defaultMessage:
-            '{hue, select, gray {Gray} red {Red} orange {Orange} yellow {Yellow} green {Green} teal {Teal} blue {Blue} purple {Purple} magenta {Magenta} other {Other}}',
-          id: '57+0RleDvz',
-        },
-        {
-          hue: color.hue,
-        },
-      );
+    : isPinkHue(color.hue)
+      ? pinkLabel()
+      : translateMessage(
+          {
+            defaultMessage:
+              '{hue, select, gray {Gray} red {Red} orange {Orange} yellow {Yellow} green {Green} teal {Teal} blue {Blue} purple {Purple} magenta {Magenta} other {Other}}',
+            id: '57+0RleDvz',
+          },
+          {
+            hue: color.hue,
+          },
+        );
 export const dropdownCellsButtonLabel = (chosen: string): string =>
   translateMessage(
     {

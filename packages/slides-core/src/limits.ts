@@ -69,7 +69,7 @@ export const LIMITS = {
   /** Rows of one table. */
   tableRows: 100,
   /** Columns of one table. */
-  tableColumns: 24,
+  tableColumns: 64,
   /** Characters of one text element. */
   textChars: 20000,
   /** Inline marks (b, i, u, a, span) of one text element. */
@@ -101,7 +101,7 @@ export const LIMITS = {
   /** Bytes of one slide file; larger files are held read-only. */
   slideFileBytes: 1024 * 1024,
   /** Bytes of one video upload. */
-  videoBytes: 20 * 1024 * 1024,
+  videoBytes: 32 * 1024 * 1024,
   /** Clips playing at once on one slide. */
   playingVideos: 4,
   /** Seconds a self-starting clip may wait. */

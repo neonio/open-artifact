@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { createMovWriter } from '../src/index.ts';
+import type { MovFrames, MovPart } from '../src/index.ts';
 
 /** RGBA pixels of a `width` × `height` picture. */
 function picture(width: number, height: number, color: (x: number, y: number) => [number, number, number, number]): Uint8ClampedArray {
@@ -11,14 +12,9 @@ function picture(width: number, height: number, color: (x: number, y: number) =>
   return pixels;
 }
 
-function join(parts: Uint8Array[]): Uint8Array {
-  const file = new Uint8Array(parts.reduce((sum, part) => sum + part.byteLength, 0));
-  let at = 0;
-  for (const part of parts) {
-    file.set(part, at);
-    at += part.byteLength;
-  }
-  return file;
+/** The file the parts make, as the browser would save it. */
+async function join(parts: MovPart[]): Promise<Uint8Array> {
+  return new Uint8Array(await new Blob(parts).arrayBuffer());
 }
 
 interface Atom {
@@ -54,14 +50,14 @@ describe('MOV writer', () => {
   const width = 16;
   const height = 8;
 
-  it('writes ftyp, moov and mdat with an Animation track and PCM sound, the frames in order', () => {
+  it('writes ftyp, moov and mdat with an Animation track and PCM sound, the frames in order', async () => {
     const writer = createMovWriter({ width, height, fps: 30 });
     const moving = (step: number) => picture(width, height, (x, y) => (x === step ? [255, 0, 0, 255] : [0, 0, 0, y < 4 ? 0 : 128]));
     const kept = [writer.add(moving(0)), writer.add(moving(0)), writer.add(moving(1))];
     assert.equal(kept[1], 7, 'an unchanged frame is a 7-byte sample');
     assert.equal(writer.byteLength, kept[0]! + kept[1]! + kept[2]!);
     const pcm = new Uint8Array(48_000 / 10 * 4).map((_, index) => index & 0xff);
-    const file = join(writer.finish({ pcm, sampleRate: 48_000, channels: 2 }));
+    const file = await join(await writer.finish({ pcm, sampleRate: 48_000, channels: 2 }));
 
     const top = atoms(file);
     assert.deepEqual(top.map((atom) => atom.kind), ['ftyp', 'moov', 'mdat']);
@@ -84,19 +80,59 @@ describe('MOV writer', () => {
     assert.equal(view.getUint32(firstFrame), kept[0], 'a sample starts with its own size');
   });
 
-  it('shares the bytes of repeated key frames', () => {
+  it('shares the bytes of repeated key frames', async () => {
     const writer = createMovWriter({ width, height, fps: 24, repeats: 'shared' });
     const still = picture(width, height, () => [10, 20, 30, 40]);
     assert.ok(writer.add(still) > 7);
     assert.equal(writer.add(still), 0);
-    const parts = writer.finish();
+    const parts = await writer.finish();
     assert.equal(parts.length, 2, 'the header and one frame');
   });
 
-  it('refuses frames of the wrong size and use after finishing', () => {
+  it('keeps the frames where it is told, one after another, and makes the file of what is kept there', async () => {
+    const kept: Uint8Array[] = [];
+    let released = false;
+    let busy = false;
+    // Each frame takes a while to keep, as one written to disk does.
+    const frames: MovFrames = {
+      keep: async (bytes) => {
+        assert.equal(busy, false, 'one frame at a time');
+        busy = true;
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        kept.push(bytes.slice());
+        busy = false;
+      },
+      parts: () => kept.map((bytes) => new Blob([bytes as Uint8Array<ArrayBuffer>])),
+      release: () => {
+        released = true;
+      },
+    };
+    const writer = createMovWriter({ width, height, fps: 30, frames });
+    const sizes = [0, 1, 2].map((step) => writer.add(picture(width, height, (x) => (x === step ? [255, 255, 255, 255] : [0, 0, 0, 255]))));
+    assert.equal(kept.length, 0, 'adding a frame does not wait for it to be kept');
+    await writer.kept();
+    assert.deepEqual(kept.map((bytes) => bytes.byteLength), sizes);
+    const parts = await writer.finish();
+    assert.deepEqual(parts.map((part) => part instanceof Blob), [false, true, true, true], 'the header, then each frame as it was kept');
+    const file = await join(parts);
+    const mdat = atoms(file).find((atom) => atom.kind === 'mdat')!;
+    assert.deepEqual(file.subarray(mdat.start, mdat.end), await join(kept as Uint8Array<ArrayBuffer>[]));
+    assert.equal(released, false, 'frames it was given are the caller’s to let go');
+  });
+
+  it('says when a frame could not be kept, and the file is not made', async () => {
+    const full = new DOMException('no room', 'QuotaExceededError');
+    const frames: MovFrames = { keep: () => Promise.reject(full), parts: () => [], release: () => undefined };
+    const writer = createMovWriter({ width, height, fps: 30, frames });
+    writer.add(picture(width, height, () => [1, 2, 3, 255]));
+    await assert.rejects(writer.kept(), (error: unknown) => error === full);
+    await assert.rejects(writer.finish(), (error: unknown) => error === full);
+  });
+
+  it('refuses frames of the wrong size and use after finishing', async () => {
     const writer = createMovWriter({ width, height, fps: 30 });
     assert.throws(() => writer.add(new Uint8Array(12)));
-    writer.finish();
+    await writer.finish();
     assert.throws(() => writer.add(picture(width, height, () => [0, 0, 0, 0])), /finished/);
   });
 });

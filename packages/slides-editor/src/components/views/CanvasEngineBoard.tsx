@@ -13,9 +13,10 @@
  * hit-testing the layout.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useStore } from 'zustand';
-import { AlertTriangle, EyeOff, Maximize, MessageCircle, Minus, Plus } from 'lucide-react';
+import { AlertTriangle, EyeOff, MessageCircle } from 'lucide-react';
 import { slideTitle } from '@openartifactsai/slides-core';
 import { cn } from '@openartifactsai/ui';
 import { useDeck } from '../../state/deck.ts';
@@ -23,13 +24,13 @@ import { useCommentCounts, usePeersBySlide } from '../../state/outline.ts';
 import { useView } from '../../state/view.ts';
 import { canChange, targetSlides } from '../../services/commands.ts';
 import type { PeerView } from '../../services/agent.ts';
-import { Card, ChromeButton, ChromeDivider, Tip, useWheelZooms } from '@openartifactsai/editor-kit/react';
+import { CanvasControls } from './CanvasControls.tsx';
 import { ContextMenu } from '../ContextMenu.tsx';
 import { PeerDots } from '../Rail.tsx';
 import { SlideMenuItems } from '../SlideMenu.tsx';
 import { SlideThumb } from '../SlideThumb.tsx';
 import { useSectionDrag } from './sectionDrag.ts';
-import { canvasNavTip, GapAdd, SectionLabel } from './shared.tsx';
+import { GapAdd, SectionLabel } from './shared.tsx';
 import { CAPTION_H, dropLineBoxes, GAP_X, GAP_Y, grow, LABEL_W, TILE_W, tilesIn, type TileBox } from './canvasLayout.ts';
 import { EngineBoard } from './engineBoard.ts';
 
@@ -65,7 +66,7 @@ export function CanvasEngineBoard({ onFail }: CanvasEngineBoardProps): ReactNode
   return (
     // Always a menu (an empty one before the engine starts), so the trigger, and the canvas in it, never remount.
     <ContextMenu menu={board ? <BoardMenu board={board} /> : <></>} className="relative flex min-h-0 flex-1 bg-stage outline-none">
-      <div ref={surface} role="listbox" aria-label="Canvas" aria-multiselectable data-open-artifacts-canvas-engine className="relative min-h-0 flex-1 touch-none overflow-hidden">
+      <div ref={surface} role="listbox" aria-label={uiText('Canvas')} aria-multiselectable data-open-artifacts-canvas-engine className="relative min-h-0 flex-1 touch-none overflow-hidden">
         {board ? <LiveLayer board={board} /> : null}
         <canvas ref={canvas} className="absolute inset-0 size-full" />
         {board ? <Overlay board={board} /> : null}
@@ -171,7 +172,7 @@ function Overlay({ board }: { board: EngineBoard }): ReactNode {
               )}
               style={{ left: row.empty.x, top: row.empty.y, width: row.empty.w, height: row.empty.h }}
             >
-              An empty section. Drop slides here.
+              {uiText('An empty section. Drop slides here.')}
             </div>
           ) : null,
         )}
@@ -202,7 +203,7 @@ const Caption = memo(function Caption({ tile, slideH, comments, peers, dragging 
   const current = useView((s) => s.current === tile.id);
   const selected = useView((s) => s.slideSelection.includes(tile.id));
   if (!entry) return null;
-  const problem = entry.held ?? (entry.conflict ? 'Changed elsewhere at the same time' : null);
+  const problem = entry.held ?? (entry.conflict ? uiText('Changed elsewhere at the same time') : null);
   const title = slideTitle(entry.slide);
   return (
     <div
@@ -210,7 +211,7 @@ const Caption = memo(function Caption({ tile, slideH, comments, peers, dragging 
       data-slide-id={tile.id}
       role="option"
       aria-selected={selected || current}
-      aria-label={`Slide ${tile.index + 1}${title ? `: ${title}` : ''}`}
+      aria-label={uiFormat`Slide ${tile.index + 1}${title ? `: ${title}` : ''}`}
       className={cn('absolute', dragging && 'opacity-40')}
       style={{ left: tile.x, top: tile.y, width: tile.w, height: slideH + CAPTION_H }}
     >
@@ -226,7 +227,7 @@ const Caption = memo(function Caption({ tile, slideH, comments, peers, dragging 
       <div className="absolute inset-x-0 flex items-center gap-1.5 pt-1.5 text-[11px] text-fg-muted" style={{ top: slideH }}>
         <span className={cn('tabular-nums', (selected || current) && 'font-semibold text-fg')}>{tile.index + 1}</span>
         <span className="min-w-0 flex-1 truncate">{title}</span>
-        {entry.slide.hidden ? <EyeOff className="size-3 shrink-0" aria-label="Skipped" /> : null}
+        {entry.slide.hidden ? <EyeOff className="size-3 shrink-0" aria-label={uiText('Skipped')} /> : null}
         {problem ? <AlertTriangle className="size-3 shrink-0 text-warning" aria-label={problem} /> : null}
       </div>
     </div>
@@ -257,28 +258,6 @@ function HoverAdd({ board }: { board: EngineBoard }): ReactNode {
 
 function Controls({ board }: { board: EngineBoard }): ReactNode {
   const readout = useRef<HTMLSpanElement>(null);
-  const wheelZooms = useWheelZooms();
   useLayoutEffect(() => board.attachZoomReadout(readout.current!), [board]);
-  return (
-    <Card data-canvas-controls className="absolute bottom-3 right-3 h-9 px-1 py-px" onPointerDown={(event) => event.stopPropagation()}>
-      <Tip label="Zoom out">
-        <ChromeButton square aria-label="Zoom out" onClick={() => board.zoomBy(1 / 1.25)}>
-          <Minus className="size-4" strokeWidth={1.5} />
-        </ChromeButton>
-      </Tip>
-      <Tip label={canvasNavTip(wheelZooms)}>
-        <span ref={readout} className="min-w-11 text-center text-[13px] tabular-nums text-chrome-secondary" />
-      </Tip>
-      <Tip label="Zoom in">
-        <ChromeButton square aria-label="Zoom in" onClick={() => board.zoomBy(1.25)}>
-          <Plus className="size-4" strokeWidth={1.5} />
-        </ChromeButton>
-      </Tip>
-      <ChromeDivider />
-      <ChromeButton className="pl-1.5 pr-2" onClick={() => board.fit()}>
-        <Maximize className="size-4" strokeWidth={1.5} />
-        Fit all slides
-      </ChromeButton>
-    </Card>
-  );
+  return <CanvasControls zoom={(action) => board.zoom(action)}><span ref={readout} /></CanvasControls>;
 }

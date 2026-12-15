@@ -35,6 +35,7 @@ import path from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { createHarness } from '@openartifactsai/harness-kit';
 import { findChrome, launch, screenshots } from './lib/browser.mjs';
+import { byText, clickOn as clickItem } from './lib/host-page.mjs';
 import { until } from './lib/http.mjs';
 import { browserOff, removeTmp, repoRoot, tmpDir } from './lib/target.mjs';
 
@@ -312,6 +313,34 @@ describe('library folders on the home page', { skip: skip() }, () => {
     }
   });
 
+  it('Share from a folder opens the panel once, then Close after reload still goes back to that folder', T, async () => {
+    const page = await loadFolder(ids.research);
+    try {
+      await moreOf(page, card(ids.alpha));
+      await clickOn(page, '.oa-menu [aria-keyshortcuts=S]');
+      assert.ok(await page.waitFor(`location.pathname === '/a/${ids.alpha}' && !!${q('[data-share-pop]')}`, 20000), 'Share opens on the artifact');
+      assert.equal(await page.evaluate('location.search'), '', 'the panel request is consumed');
+      if (shots.dir) {
+        await page.waitFor(`!!${q('[data-share-pop]')} && !${q('[data-shell-loading]')}`, 15000);
+        await sleep(400);
+      }
+      await shots(page, 'folders-share.png');
+      const before = await page.evaluate('performance.timeOrigin');
+      await page.cdp('Page.reload');
+      assert.ok(await page.waitFor(`performance.timeOrigin !== ${before} && !!${q('#root header [aria-label=Close]')}`, 20000));
+      assert.equal(await page.evaluate(`!!${q('[data-share-pop]')}`), false, 'reload keeps the panel closed');
+      await clickOn(page, '#root header [aria-label=Close]');
+      assert.ok(await page.waitFor(`location.hash === '#folder/${ids.research}' && !!${q(card(ids.alpha))}`, 15000), 'back in Research');
+      await shots(page, 'folders-close.png');
+      await page.cdp('Page.navigate', { url: `${ctx.state.url}/a/${ids.alpha}` });
+      await clickOn(page, '#root header [aria-label=Close]');
+      assert.ok(await page.waitFor(`location.pathname === '/' && !location.hash && !!${q(folderCard(ids.research))}`, 15000), 'opening the same address directly does not reuse the folder');
+      assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
   it('(d) Move to… moves a folder into another; itself and its folders are off', T, async () => {
     const made = await api('folders.create', { name: 'Archive', parentId: null });
     ids.archive = (made.folder ?? made).id;
@@ -491,6 +520,30 @@ describe('library folders on the home page', { skip: skip() }, () => {
       await clickOn(page, '.oa-tool[aria-label="Grid view"]');
       assert.ok(await page.waitFor(`!!${q(`.oa-grid ${folderCard(ids.archive)}`)}`, 5000), 'the grid again');
       assert.deepEqual(page.problems, []);
+    } finally {
+      await page.close();
+    }
+  });
+
+  it('deleting from the title menu returns to the same folder with Undo and keeps the files', T, async () => {
+    const { folder } = await api('folders.create', { name: 'Undo', parentId: null });
+    await api('folders.move', { kind: 'artifact', id: ids.alpha, to: folder.id });
+    const { root } = await api('artifact?id=' + ids.alpha);
+    const file = path.join(root, 'index.html');
+    const content = fs.readFileSync(file, 'utf8');
+    const page = await loadFolder(folder.id);
+    try {
+      await clickOn(page, card(ids.alpha) + ' .oa-card');
+      await clickOn(page, 'header button[aria-label="Artifact options"]');
+      await clickItem(page, byText('Delete'));
+      assert.ok(await page.waitFor('!!document.querySelector("[role=dialog]")', 5000));
+      await clickItem(page, byText('Delete', "document.querySelector('[role=dialog]')"));
+      assert.ok(await page.waitFor('!!document.querySelector(".oa-toast-undo")', 10000), 'Undo after closing the Shell');
+      assert.equal(await page.evaluate('location.hash'), '#folder/' + folder.id);
+      assert.equal(fs.readFileSync(file, 'utf8'), content);
+      await clickOn(page, '.oa-toast-undo');
+      assert.ok(await page.waitFor('!!' + q(card(ids.alpha)), 10000), 'the original card is back');
+      assert.equal(await filedIn(ids.alpha), folder.id);
     } finally {
       await page.close();
     }

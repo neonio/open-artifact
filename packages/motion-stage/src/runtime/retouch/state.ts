@@ -1,10 +1,13 @@
-import { parseRetouchedRecord } from '@openartifactsai/motion-core';
+import { parseRetouchedRecord, readSays } from '@openartifactsai/motion-core';
 import type { RetouchedRecord } from '@openartifactsai/motion-core';
-import { PAINT, PAINT_KEYS, SHAPE } from '../layers/parts.ts';
+import { ART, PAINT, PAINT_KEYS, SHAPE } from '../layers/parts.ts';
 import type { Entry, Told } from './entry.ts';
 import { CORNERS, KEYS } from './look.ts';
 import type { Key } from './look.ts';
 import { TYPE_KEYS, typeRule } from './type-style.ts';
+import { unbend } from './bend.ts';
+import { INK_BOUNDARY, hasInkBoundary, inlineStyleRule } from './own-styles.ts';
+import { liftCopies } from './copies.ts';
 
 /*
  * What a person did by hand to the look of things, as this stage lays it. After each frame is drawn the thing's
@@ -33,7 +36,10 @@ export const state = {
 /** The record's entries as this stage lays them; the record is parsed again, since this is the trust boundary for the sheet. */
 export function entriesOf(record: RetouchedRecord): Entry[] {
   const out: Entry[] = [];
-  for (const layer of parseRetouchedRecord({ v: 1, layers: record.layers }).layers) {
+  const copies = record.layers.filter((layer) => layer.copy !== undefined);
+  const own = record.layers.filter((layer) => layer.copy === undefined);
+  // Written back as the file holds it, so duplicates are read as duplicates.
+  for (const layer of parseRetouchedRecord({ v: 1, layers: own, copies: copies.map(({ copy: _copy, says, ...rest }) => ({ ...rest, ...(says ? { says: Object.fromEntries(readSays({ says })) } : {}) })) }).layers) {
     const id = ID.exec(layer.id);
     const kin = KIN.exec(layer.kin);
     if (!id || !kin) continue;
@@ -51,15 +57,19 @@ export function entriesOf(record: RetouchedRecord): Entry[] {
       print: kin[3] ?? null,
       parts: layer.parts ? layer.parts.split('.') : null,
       pairs: {},
+      copy: layer.copy !== undefined,
+      says: readSays(layer),
+      // A shape's outline, or a painted thing's (tag i), whose outlines are each held to their own data.
+      points: layer.points && (SHAPE.test(tag) || tag === 'i') ? { was: layer.points.was, v: layer.points.v } : null,
     };
     for (const key of KEYS) {
       const pair = layer[key];
       if (!pair) continue;
       if ((key === 'svgfill' || key === 'svgstroke') && !SHAPE.test(tag)) continue;
-      entry.pairs[key] = { was: pair.was, v: pair.v };
+      entry.pairs[key] = { was: pair.was, v: pair.v, ...('all' in pair && pair.all === 1 ? { all: 1 as const } : {}) };
     }
-    // With no pair it lays it changes nothing.
-    if (KEYS.some((key) => entry.pairs[key])) out.push(entry);
+    // With no pair it lays it changes nothing; a duplicate shows by itself.
+    if (KEYS.some((key) => entry.pairs[key]) || entry.copy || entry.points) out.push(entry);
   }
   return out;
 }
@@ -75,14 +85,28 @@ export function rulesText(list: readonly Entry[]): string {
       let out = '';
       if (e.pairs.fill) out += at('fill') + '{background-image:none!important;background-color:' + colour('fill') + '!important}';
       if (e.pairs.ink) out += twice(at('ink') + '{color:' + colour('ink') + '!important}') + twice(at('paint') + '{fill:' + colour('ink') + '!important}');
-      // The property, not a transform: the film's own transform, and the point it turns on, go on counting.
-      if (e.pairs.size) out += at('size') + '{scale:' + Number(e.pairs.size.v) + '!important}';
+      if (e.pairs.ink?.all) out += twice(inlineStyleRule(at('ink'), 'ink')) + twice(at('paint') + ' *{fill:inherit!important}');
+      // The properties, not a transform: the film's own transform, and the point it turns on, go on counting.
+      const size = e.pairs.size ? Number(e.pairs.size.v) : 1;
+      if (e.pairs.size) out += at('size') + '{scale:' + size + '!important}';
+      if (e.pairs.tall) out += at('tall') + '{scale:' + size + ' ' + Math.round(size * Number(e.pairs.tall.v) * 1e4) / 1e4 + '!important}';
+      if (e.pairs.move) {
+        const [x = 0, y = 0] = String(e.pairs.move.v).split(' ').map(Number);
+        out += at('move') + '{translate:' + x + 'px ' + y + 'px!important}';
+      }
+      if (e.pairs.turn) out += at('turn') + '{rotate:' + Number(e.pairs.turn.v) + 'deg!important}';
+      // A part of an svg scales and turns about its own middle.
+      if (ART.test(e.tag) && e.tag !== 'svg' && (e.pairs.size || e.pairs.turn || e.pairs.tall))
+        out += ['size', 'turn', 'tall'].map((key) => at(key)).join(',') + '{transform-box:fill-box!important;transform-origin:center!important}';
       if (e.pairs.radius) for (const corner of CORNERS) out += at(corner) + '{border-' + corner + '-radius:' + Number(e.pairs.radius.v) + 'px!important}';
       // Visibility keeps its room, so nothing round it moves; on all under it too, since a child that says visible would otherwise show.
       if (e.pairs.hidden) out += at('hidden') + ',' + at('hidden') + ' *{visibility:hidden!important}';
       for (const key of TYPE_KEYS) {
         const pair = e.pairs[key];
-        if (pair) out += twice(at(key) + '{' + typeRule(key, pair.v) + '}');
+        const rule = pair ? typeRule(key, pair.v, pair.was) : '';
+        if (!rule) continue;
+        out += twice(at(key) + '{' + rule + '}');
+        if (pair?.all && key !== 'leading' && key !== 'align') out += twice(inlineStyleRule(at(key), key));
       }
       for (const key of PAINT_KEYS) if (e.pairs[key]) out += twice(at(key) + '{' + PAINT[key] + ':' + colour(key) + '!important}');
       return out;
@@ -90,7 +114,21 @@ export function rulesText(list: readonly Entry[]): string {
     .join('\n');
 }
 
+const boundaries = new Set<Element>();
+
+export function markInkBoundaries(line: Element): void {
+  for (const child of line.querySelectorAll('*')) {
+    if (!hasInkBoundary(child)) continue;
+    boundaries.add(child);
+    child.setAttribute(INK_BOUNDARY, '');
+  }
+}
+
 export function unmark(): void {
+  for (const child of boundaries) child.removeAttribute(INK_BOUNDARY);
+  boundaries.clear();
+  liftCopies();
+  unbend();
   for (const el of state.marked) {
     el.removeAttribute(MARK);
     el.removeAttribute(LAID);
@@ -135,7 +173,7 @@ export function beaten(scene: string, lo: number): Entry[] {
   const by = new Map<Element, Entry>();
   const out: Entry[] = [];
   for (const e of state.list) {
-    const told = e.scene === scene ? toldAt(e, lo) : null;
+    const told = e.scene === scene && !e.copy ? toldAt(e, lo) : null;
     if (!told) continue;
     const w = by.get(told.seat.el);
     if (w && !takes(e, w, lo)) {
@@ -150,5 +188,5 @@ export function beaten(scene: string, lo: number): Entry[] {
 
 /** All of an entry that a verdict on it rests on: not `v`. */
 export function basis(e: Entry): string {
-  return JSON.stringify([e.id, e.cls, e.kin, e.parts, e.at, ...KEYS.map((key) => e.pairs[key]?.was ?? null)]);
+  return JSON.stringify([e.id, e.cls, e.kin, e.parts, e.at, e.copy, e.points?.was ?? null, ...KEYS.map((key) => e.pairs[key]?.was ?? null)]);
 }

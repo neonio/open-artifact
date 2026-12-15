@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import {
   LIMITER_DEFAULTS,
   SYSTEM_CLOCK,
@@ -59,6 +60,8 @@ export interface LiveDatasetStore {
   sync(datasets: Dataset[]): void;
   run(dataset: Dataset): Promise<void>;
   refresh(dataset: Dataset): void;
+  /** A different access grant may return different rows, even for identical calls. */
+  resetAccess(connector: string): void;
   refreshAll(): void;
   retryFailed(): void;
   retry(connector?: string, dataset?: Dataset): void;
@@ -200,7 +203,7 @@ export interface SavedRowsEnvironment {
 const NO_SAVED_ROWS: LoadResult = {
   ok: false,
   kind: 'failed',
-  message: 'This view has no store, so saved rows can’t be read here.',
+  message: uiText('This view has no store, so saved rows can\u2019t be read here.'),
   wording: { code: 'savedRowsUnavailable' },
 };
 
@@ -216,7 +219,7 @@ export function loadDataset(
   if (source.kind === 'query') return executeDatasetQuery(env, source, isStale, loader, context);
   if (source.kind === 'file') return loadDatasetFile(source.url, source.format, loader, env, isStale);
   if (source.kind === 'store') return env.savedRows === undefined ? Promise.resolve(NO_SAVED_ROWS) : env.savedRows(source.path);
-  return Promise.resolve({ ok: false, kind: 'refused', message: 'Nothing to load.' });
+  return Promise.resolve({ ok: false, kind: 'refused', message: uiText('Nothing to load.') });
 }
 
 function isReusedLoad(result: LoadResult): result is LoadSuccess & { at: number } {
@@ -281,6 +284,7 @@ export function createLiveDatasetStore({
 }: LiveStoreOptions): LiveDatasetStore {
   const runs = new Map<string, DatasetRun>();
   const loadKeys = new Map<string, string>();
+  const loadedFrom = new Map<string, string>();
   /** The loader code each source's current run loads with. */
   const runLoaders = new Map<string, string | null>();
   const templateKeys = new Map<string, string | undefined>();
@@ -293,7 +297,7 @@ export function createLiveDatasetStore({
   const connectorNudgeTimes = new Map<string, number>();
   const nudgedConnectors = new Set<string>();
   /** Each source's loaded versions, the latest last: a version shown again shows its result at once. */
-  const keptRuns = new Map<string, { runKey: string; loadKey: string; run: OkRun }[]>();
+  const keptRuns = new Map<string, { runKey: string; loadKey: string; run: OkRun; connector: string }[]>();
   /** Each source's live version: its kept result stays however many other versions load. */
   const pinnedRunKeys = new Map<string, string>();
   let datasets: Dataset[] = [];
@@ -336,8 +340,9 @@ export function createLiveDatasetStore({
     const shared = connectorFailures.get(connector);
     if (shared !== undefined) return shared;
     const result = await load(dataset, isStale, context, (run) => run()).catch(
-      (): LoadResult => ({ ok: false, kind: 'failed', message: 'Couldn’t load this data.', wording: { code: 'loadThrew' } }),
+      (): LoadResult => ({ ok: false, kind: 'failed', message: uiText('Couldn\u2019t load this data.'), wording: { code: 'loadThrew' } }),
     );
+    if (isStale()) return result;
     if (result.ok && !isReusedLoad(result)) {
       connectorNudgeTimes.delete(connector);
       nudgedConnectors.delete(connector);
@@ -360,7 +365,7 @@ export function createLiveDatasetStore({
     const runKey = getDatasetRunKey(dataset);
     if (pin) pinnedRunKeys.set(dataset.id, runKey);
     const pinned = pinnedRunKeys.get(dataset.id);
-    const kept = [...(keptRuns.get(dataset.id) ?? []).filter((entry) => entry.runKey !== runKey), { runKey, loadKey, run }];
+    const kept = [...(keptRuns.get(dataset.id) ?? []).filter((entry) => entry.runKey !== runKey), { runKey, loadKey, run, connector: getLiveDatasetConnector(dataset) }];
     let others = kept.filter((entry) => entry.runKey !== pinned).length;
     keptRuns.set(
       dataset.id,
@@ -380,6 +385,7 @@ export function createLiveDatasetStore({
     pendingLoads.delete(dataset.id);
     quietLoads.delete(dataset.id);
     rerunRequested.delete(dataset.id);
+    loadedFrom.set(dataset.id, entry.connector);
     loadKeys.set(dataset.id, loadKey);
     runLoaders.set(dataset.id, dataset.loader?.code ?? null);
     templateKeys.set(dataset.id, dataset.source.kind === 'query' ? dataset.source.template : undefined);
@@ -417,6 +423,7 @@ export function createLiveDatasetStore({
     quietLoads.delete(dataset.id);
     const template = dataset.source.kind === 'query' ? dataset.source.template : undefined;
     const keepsPrevious = sameKey || (template !== undefined && templateKeys.get(dataset.id) === template);
+    loadedFrom.set(dataset.id, getLiveDatasetConnector(dataset));
     loadKeys.set(dataset.id, key);
     runLoaders.set(dataset.id, dataset.loader?.code ?? null);
     templateKeys.set(dataset.id, template);
@@ -552,6 +559,36 @@ export function createLiveDatasetStore({
     },
     run: runDataset,
     refresh: refreshDataset,
+    resetAccess(connector) {
+      // Neither a background retry nor switching back to an earlier version may restore these rows.
+      connectorFailures.delete(connector);
+      connectorNudgeTimes.delete(connector);
+      nudgedConnectors.delete(connector);
+      connectorRetriedAt.delete(connector);
+      for (const [id, kept] of keptRuns) {
+        if (!kept.some((entry) => entry.connector === connector)) continue;
+        const remaining = kept.filter((entry) => entry.connector !== connector);
+        if (remaining.length) keptRuns.set(id, remaining);
+        else keptRuns.delete(id);
+        if (!remaining.some((entry) => entry.runKey === pinnedRunKeys.get(id))) pinnedRunKeys.delete(id);
+      }
+      let changed = false;
+      for (const [id, origin] of loadedFrom) {
+        if (origin !== connector) continue;
+        changed = true;
+        loadedFrom.delete(id);
+        loadTokens.delete(id);
+        loadKeys.delete(id);
+        templateKeys.delete(id);
+        runLoaders.delete(id);
+        pendingLoads.delete(id);
+        retryingLoads.delete(id);
+        quietLoads.delete(id);
+        rerunRequested.delete(id);
+        runs.delete(id);
+      }
+      if (changed) notify();
+    },
     refreshAll: () => liveQueryDatasets().forEach(refreshDataset),
     retryFailed: () =>
       datasets

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { clipSpeed, heardAtSpeed } from '@openartifactsai/motion-core';
 import { clipAttributes, clipClock, clipSecondAt, narrationOverlaps, playedClipSound } from '../src/runtime/clips.ts';
 import type { SoundingClip } from '../src/runtime/clips.ts';
-import { count, readFigure, writeFigure } from '../src/runtime/kit/count.ts';
+import { count, readFigure, writeFigure, writesCommaDecimals } from '../src/runtime/kit/count.ts';
 import type { SceneClock } from '../src/runtime/recut.ts';
 import { isClipSoundUse } from '../src/protocol/clip-guards.ts';
 import { isStageToHost } from '../src/protocol/guards.ts';
@@ -106,6 +106,19 @@ describe('kit.count', () => {
     assert.equal(readFigure('2026', true)?.value, 2026);
     assert.equal(readFigure('in 2026, sales'), null);
     assert.equal(readFigure('2026 users')?.value, 2026);
+  });
+
+  it('reads a lone "." before three digits as a decimal, unless the film writes decimals with a comma', () => {
+    assert.equal(readFigure('3.142')?.value, 3.142);
+    assert.equal(readFigure('1.200')?.value, 1.2);
+    assert.equal(readFigure('1.200', false, true)?.value, 1200);
+    assert.equal(readFigure('1.200', false, true)?.group, '.');
+    assert.equal(readFigure('37,5', false, true)?.value, 37.5);
+    assert.equal(readFigure('0.125', false, true)?.value, 0.125);
+    assert.equal(writesCommaDecimals('de'), true);
+    assert.equal(writesCommaDecimals('en'), false);
+    assert.equal(writesCommaDecimals(null), false);
+    assert.equal(writesCommaDecimals('not a tag!'), false);
   });
 
   it('writes a value the way the figure is written, never "-0"', () => {

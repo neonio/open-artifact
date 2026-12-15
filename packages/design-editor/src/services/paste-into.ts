@@ -3,6 +3,7 @@
  * positioned layers, centred on the part of the artboard in view.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { elementPath, elementSource, parseTemplate, elementChildren, styleMap, attributeValue, type HtmlElement, type TemplateModel } from '@openartifactsai/dc';
 import { isLockedObject, type Rect } from '@openartifactsai/design-core';
 import { toast } from '@openartifactsai/ui';
@@ -183,7 +184,7 @@ export function pasteAsLayers(payload: ClipboardPayload, board: string, place: L
   const drop = boardDrop(board);
   if (!drop) return { kind: 'fallback' };
   if (!place || !source) {
-    toast.add({ title: `Couldn’t paste into ${name}: it isn’t loaded yet. Click it, then paste again.` });
+    toast.add({ title: uiFormat`Couldn\u2019t paste into ${name}: it isn\u2019t loaded yet. Click it, then paste again.` });
     return { kind: 'done' };
   }
   let markup: { html: string; helmet?: string } | null;
@@ -231,13 +232,13 @@ export function pasteAsLayers(payload: ClipboardPayload, board: string, place: L
     }
   });
   if (result === 'locked') refuseLocked();
-  else if (result === 'threw') toast.add({ title: 'Couldn’t paste.' });
-  else if (result === 'failed') toast.add({ title: 'Could not paste: nothing changed.' });
+  else if (result === 'threw') toast.add({ title: uiText('Couldn\u2019t paste.') });
+  else if (result === 'failed') toast.add({ title: uiText('Could not paste: nothing changed.') });
   else {
     const items: ElementSelection[] = created.map((address) => ({ ...address, instance: 0 }));
     useView.getState().select({ kind: 'elements', board, items });
     lastInto = { board, payload: payloadKey(payload), items: itemsKey(items) };
-    toast.add({ title: `Pasted into ${name}` });
+    toast.add({ title: uiFormat`Pasted into ${name}` });
   }
   return { kind: 'done' };
 }

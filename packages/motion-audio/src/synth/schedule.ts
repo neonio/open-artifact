@@ -20,7 +20,7 @@ export function scheduleSound(bus: VoiceBus, patch: ResolvedPatch, sound: Sound,
       synthesizeDrum(bus, patch.name, output);
       return true;
     case 'fx':
-      synthesizeFx(bus, patch.name, sound, output);
+      synthesizeFx(sound.shift ? { ...bus, cents: sound.shift * 100 } : bus, patch.name, sound, output);
       return true;
     default: {
       const never: never = patch;

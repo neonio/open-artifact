@@ -10,11 +10,11 @@
  * (through the host), or goes back to the current board.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { History, Loader2, RotateCcw, X } from 'lucide-react';
 import { Button, ConfirmDialog, HistoryPanel, cn } from '@openartifactsai/ui';
 import { elementBounds, formatBoardHistoryPath, type Board } from '@openartifactsai/whiteboard-core';
-import { drawnImagePen } from '../export/drawn-svg.ts';
 import { exportFrameFor, type ExportFrame } from '../export/frame.ts';
 import { loadPictureAssets } from '../export/images.ts';
 import { canvasToPngBlob, drawBoardCanvas } from '../export/paint.ts';
@@ -47,7 +47,7 @@ function VersionHistoryPanel(): ReactNode {
   const history = historyCapability();
   if (!open || !history) return null;
   return (
-    <aside className="wb-history-panel" aria-label="Version history">
+    <aside className="wb-history-panel" aria-label={uiText("Version history")}>
       <HistoryPanel
         className="min-h-0 flex-1"
         history={history}
@@ -73,7 +73,7 @@ async function paintVersion(board: Board, scheme: 'light' | 'dark'): Promise<Pai
   const measures = currentMeasures();
   const frame = exportFrameFor(elements, measures, PREVIEW_MAX_PX);
   if (!frame) return null;
-  const assets = await loadPictureAssets(elements, drawnImagePen(scheme), PREVIEW_IMAGE_TIMEOUT_MS);
+  const assets = await loadPictureAssets(elements, scheme, PREVIEW_IMAGE_TIMEOUT_MS);
   try {
     const canvas = drawBoardCanvas({
       elements,
@@ -173,44 +173,44 @@ function VersionPreview(): ReactNode {
   const editable = canRestore && (maybeSession()?.canEdit ?? false);
   const pickedSet = new Set(picked);
   return (
-    <div className="wb-history-preview" role="region" aria-label={`Version ${n}, read-only`}>
+    <div className="wb-history-preview" role="region" aria-label={uiFormat`Version ${n}, read-only`}>
       <div className="wb-history-banner">
         <History className="size-4 shrink-0" aria-hidden="true" />
         <span className="min-w-0 flex-1 truncate text-[13px]">
-          Previewing version {n}
-          {editable && !empty ? <span className="text-chrome-muted"> · click elements to pick them</span> : null}
+          {uiText("Previewing version")} {n}
+          {editable && !empty ? <span className="text-chrome-muted"> {uiText("\u00b7 click elements to pick them")}</span> : null}
         </span>
         {editable && picked.length > 0 ? (
           <Button size="sm" icon={<RotateCcw className="size-3.5" />} onClick={() => restorePickedElements()}>
-            Restore {picked.length === 1 ? 'element' : `${picked.length} elements`}
+            {picked.length === 1 ? uiText('Restore element') : uiFormat`Restore ${picked.length} elements`}
           </Button>
         ) : null}
         {editable ? (
           <Button size="sm" variant="primary" icon={<RotateCcw className="size-3.5" />} onClick={() => setConfirm(true)}>
-            Restore this version
+            {uiText("Restore this version")}
           </Button>
         ) : null}
         <Button size="sm" icon={<X className="size-3.5" />} onClick={() => void previewVersion(null)}>
-          Back to current
+          {uiText("Back to current")}
         </Button>
       </div>
       <div ref={stage} className="wb-history-stage">
         {loading || painting ? (
-          <Loader2 className="size-5 animate-spin text-chrome-muted" aria-label="Loading the version" />
+          <Loader2 className="size-5 animate-spin text-chrome-muted" aria-label={uiText("Loading the version")} />
         ) : error ? (
-          <p className="text-[13px] text-chrome-muted">This version could not be read: {error}</p>
+          <p className="text-[13px] text-chrome-muted">{uiText("This version could not be read:")} {error}</p>
         ) : empty ? (
-          <p className="text-[13px] text-chrome-muted">The board was empty in this version.</p>
+          <p className="text-[13px] text-chrome-muted">{uiText("The board was empty in this version.")}</p>
         ) : painted && fit > 0 ? (
           <div className="relative shadow-chrome" style={{ width: painted.frame.width * fit, height: painted.frame.height * fit }}>
-            <img src={painted.url} alt={`The board as version ${n} left it`} className="block size-full select-none" draggable={false} />
+            <img src={painted.url} alt={uiFormat`The board as version ${n} left it`} className="block size-full select-none" draggable={false} />
             {editable
               ? boxes.map((box) => (
                   <button
                     key={box.id}
                     type="button"
                     aria-pressed={pickedSet.has(box.id)}
-                    aria-label={`Pick element ${box.id}`}
+                    aria-label={uiFormat`Pick element ${box.id}`}
                     className={cn('wb-history-pick', pickedSet.has(box.id) && 'wb-history-picked')}
                     style={{ left: `${box.left * 100}%`, top: `${box.top * 100}%`, width: `${box.width * 100}%`, height: `${box.height * 100}%` }}
                     onClick={() => togglePicked(box.id)}
@@ -223,9 +223,10 @@ function VersionPreview(): ReactNode {
       <ConfirmDialog
         open={confirm}
         onOpenChange={setConfirm}
-        title={`Restore version ${n}?`}
-        description="The whole board goes back to how this version left it. Everyone on the board sees the change, and the current board stays in the history."
-        confirmLabel="Restore"
+        title={uiFormat`Restore version ${n}?`}
+        description={uiText("The whole board goes back to how this version left it. Everyone on the board sees the change, and the current board stays in the history.")}
+        confirmLabel={uiText("Restore")}
+        cancelLabel={uiText("Cancel")}
         onConfirm={() => {
           setConfirm(false);
           void restoreVersion(n);

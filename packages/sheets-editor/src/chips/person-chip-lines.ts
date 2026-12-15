@@ -1,7 +1,8 @@
 import { PERSON_CHIP_GAP, PERSON_CHIP_END_PADDING, personChipsWidth } from '../grid/chip-metrics.ts';
 import { CELL_TEXT_PADDING_X } from '../grid/cell-metrics.ts';
-/** People's chips in a cell, and the room there is for them. */
+import type { ChipsOf } from '../grid/chip-metrics.ts';
 export interface PersonChipsLayout {
+  chipsOf: ChipsOf;
   cellWidth: number;
   nameWidths: readonly number[];
   widthOfCount(count: number): number;
@@ -23,10 +24,10 @@ export function lineCountOfChipWidths(widths: readonly number[], roomWidth: numb
   return lineCount;
 }
 export function personChipLineCount(chipCount: number, layout: PersonChipsLayout, isOneLine: boolean): number {
-  let { cellWidth, nameWidths, widthOfCount, fontSizeInPoints, opensList } = layout;
+  let { chipsOf, cellWidth, nameWidths, widthOfCount, fontSizeInPoints, opensList } = layout;
   let chipWidths = nameWidths
     .slice(0, chipCount)
-    .map((nameWidth, index) => nameWidth + personChipsWidth(1, index === 0 && opensList, fontSizeInPoints));
+    .map((nameWidth, index) => nameWidth + personChipsWidth(chipsOf, 1, index === 0 && opensList, fontSizeInPoints));
   let leftOut = nameWidths.length - chipCount;
   let countWidths = leftOut === 0 ? [] : [2 * PERSON_CHIP_END_PADDING + widthOfCount(leftOut)];
   let roomWidth = cellWidth - CELL_TEXT_PADDING_X - (isOneLine ? 0 : 1);
@@ -52,4 +53,5 @@ export function personChipLinesNeeded(layout: Omit<PersonChipsLayout, 'widthOfCo
 }
 export const MIN_ROOM_PAST_ONE_PERSON_CHIP = 16;
 export const hasRoomForPersonChipLines = (cellWidth: number, fontSizeInPoints: number): boolean =>
-  cellWidth - CELL_TEXT_PADDING_X >= personChipsWidth(1, true, fontSizeInPoints) + MIN_ROOM_PAST_ONE_PERSON_CHIP;
+  cellWidth - CELL_TEXT_PADDING_X >=
+  personChipsWidth('people', 1, !0, fontSizeInPoints) + MIN_ROOM_PAST_ONE_PERSON_CHIP;

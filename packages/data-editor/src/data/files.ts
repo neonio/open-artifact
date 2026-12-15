@@ -1,3 +1,4 @@
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import {
   BUSY_PAUSE_MS,
   STORED_FILE_URL_PATTERN,
@@ -22,7 +23,7 @@ import { RECENTLY_SHOWN_MS, markFlaky, type PageVisibility } from './retry.ts';
 export const FILE_FETCH_TIMEOUT_MS = 120_000;
 
 export const NO_READABLE_ROWS: WordedMessage = {
-  message: 'The file has no rows this dashboard can read.',
+  message: uiText('The file has no rows this dashboard can read.'),
   wording: { code: 'fileNoRows' },
 };
 
@@ -66,7 +67,7 @@ export async function fetchDataFileText(url: string, env: FileEnvironment = {}):
     return {
       ok: false,
       kind: 'refused',
-      message: 'This file isn’t stored in the dashboard, so it can’t be read.',
+      message: uiText('This file isn\u2019t stored in the dashboard, so it can\u2019t be read.'),
       wording: { code: 'fileNotStored' },
     };
   const fetcher = env.fetch ?? globalThis.fetch;
@@ -79,14 +80,14 @@ export async function fetchDataFileText(url: string, env: FileEnvironment = {}):
     });
     const status = String(response.status);
     if (!response.ok) {
-      const failure: LoadFailure = { ok: false, kind: 'failed', message: `Couldn’t load the file (${status}).`, wording: { code: 'fileStatus', status } };
+      const failure: LoadFailure = { ok: false, kind: 'failed', message: uiFormat`Couldn\u2019t load the file (${status}).`, wording: { code: 'fileStatus', status } };
       // Too many requests and server errors are likely passing.
       return response.status === 429 || response.status >= 500 ? markFlaky(failure) : failure;
     }
     const blob = await response.blob();
     return { text: await blob.text(), bytes: blob.size };
   } catch {
-    const failure: LoadFailure = { ok: false, kind: 'failed', message: 'Couldn’t load the file.', wording: { code: 'fileFailed' } };
+    const failure: LoadFailure = { ok: false, kind: 'failed', message: uiText('Couldn\u2019t load the file.'), wording: { code: 'fileFailed' } };
     // A network failure is likely passing; running out of time is not.
     return controller.signal.aborted ? failure : markFlaky(failure);
   } finally {

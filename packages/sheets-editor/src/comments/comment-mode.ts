@@ -3,11 +3,10 @@ import type { SheetController } from '../state/controller.ts';
 import { IS_APPLE_PLATFORM } from '../ui/dom-events.ts';
 import { placementIdOfElement } from '../charts/placed-views-layer.tsx';
 import { isInAtEndOfSheet } from '../grid/add-at-end.tsx';
-import { SELECTION_SUMMARY_ID } from '../grid/cell-drawing.tsx';
 /** What the comment shortcut needs of the page: whether it is offered where the key went, and what it does. */
 interface CommentShortcutHooks {
   isOffered(target: EventTarget | null): boolean;
-  comment(): void;
+  comment(target: EventTarget | null): void;
 }
 /** What leaving comment mode by a press needs of the page. */
 interface CommentModeLeaving {
@@ -25,7 +24,7 @@ export function listenForCommentShortcut(
     if (!isCommentShortcut(event, isMac) || !isOffered(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
-    if (!event.repeat) comment();
+    if (!event.repeat) comment(event.target);
   };
   view.addEventListener('keydown', onKeyDown, true);
   return () => view.removeEventListener('keydown', onKeyDown, true);
@@ -75,6 +74,7 @@ export function useCommentMode(
   editor: Pick<SheetController, 'dispatch' | 'getView'>,
   frameRef: React.RefObject<HTMLElement | null>,
   isLeavingAllowed: () => boolean,
+  commentButton: () => HTMLElement | null,
 ): void {
   React.useEffect(() => {
     let documentElement = frameRef.current?.ownerDocument.documentElement;
@@ -104,7 +104,7 @@ export function useCommentMode(
       if (event.type === 'click' && 'detail' in event && event.detail === 0) return;
       if (!(target instanceof view.Element) || target.closest(COMMENT_PASS_SELECTOR) !== null) return;
       if (
-        !(placementIdOfElement(target) !== null || isInAtEndOfSheet(target) || target.id === SELECTION_SUMMARY_ID) ||
+        !(placementIdOfElement(target) !== null || isInAtEndOfSheet(target)) ||
         !editor.getView().isPressOrEnterAComment
       )
         return;
@@ -128,16 +128,21 @@ export function useCommentMode(
     });
     let pressTypes = ['pointerdown', 'mousedown', 'click', 'contextmenu'];
     for (let pressType of pressTypes) documentElement.addEventListener(pressType, swallowPress, true);
+    let isOfferedOnCells = (target: EventTarget | null) =>
+      editor.getView().isCommentOffered &&
+      target instanceof view.Node &&
+      frameRef.current?.contains(target) === true &&
+      placementIdOfElement(target) === null;
     let stopShortcut = listenForCommentShortcut(view, {
       isOffered: (target) =>
-        editor.getView().isCommentOffered &&
-        target instanceof view.Node &&
-        frameRef.current?.contains(target) === true &&
-        placementIdOfElement(target) === null,
-      comment: () =>
-        editor.dispatch({
-          kind: 'commentChosen',
-        }),
+        isOfferedOnCells(target) ||
+        (commentButton() !== null && target !== view.document.body && closestOf(target, DIALOG_OR_MENU_SELECTOR) === null),
+      comment: (target) =>
+        isOfferedOnCells(target)
+          ? editor.dispatch({
+              kind: 'commentChosen',
+            })
+          : commentButton()?.click(),
     });
     return () => {
       observer.disconnect();
@@ -147,7 +152,7 @@ export function useCommentMode(
       for (let pressType of pressTypes) documentElement.removeEventListener(pressType, swallowPress, true);
       stopShortcut();
     };
-  }, [editor, frameRef, isLeavingAllowed]);
+  }, [editor, frameRef, isLeavingAllowed, commentButton]);
 }
 export const COMMENT_MODE_ATTRIBUTE = 'data-comment-mode';
 export const COMMENT_PASS_SELECTOR = '[data-comment-pass]';
@@ -157,5 +162,7 @@ export const isCommentShortcut = (event: KeyboardEvent, isMac: boolean): boolean
   event.altKey &&
   !event.shiftKey &&
   (isMac ? event.metaKey && !event.ctrlKey && event.code === 'KeyM' : event.ctrlKey && !event.metaKey && (event.key === 'm' || event.key === 'M'));
+
+export const DIALOG_OR_MENU_SELECTOR = '[role=dialog], [role=alertdialog], [role=menu]';
 export const canClosest = (target: EventTarget | null): target is Element => target !== null && 'closest' in target;
 export const closestOf = (target: EventTarget | null, selector: string): Element | null => (canClosest(target) ? target.closest(selector) : null);

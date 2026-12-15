@@ -1,11 +1,13 @@
 /** A source's result as the Sources panel shows it: rows, a value, its caption and freshness, and copies of it. */
 
+import { uiFormat, uiLocale, uiText } from '../i18n/locale.ts';
 import {
   arrayToNumberedRecord,
   cellToString,
   coerceCellNumber,
   isPlainObject,
   safeTextForSpreadsheet,
+  sanitizeText,
   stripColumnNamespace,
   tableToCsv,
   tableToTsv,
@@ -75,8 +77,8 @@ export function describeTableResult(table: Table): string {
   return note === '' ? rows : `${rows} (${note})`;
 }
 
-const oneDecimal = new Intl.NumberFormat('en-US', { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
-const decimal = new Intl.NumberFormat('en-US');
+const oneDecimal = new Intl.NumberFormat(uiLocale('en-US'), { minimumFractionDigits: 1, maximumFractionDigits: 1, useGrouping: false });
+const decimal = new Intl.NumberFormat(uiLocale('en-US'));
 
 /** "512 B", "12 KB", "1.5 MB". */
 export function formatResultFileSize(bytes: number): string {
@@ -93,7 +95,7 @@ export function describeDatasetResult(dataset: Dataset, run: DatasetRun, shown: 
   return rows === '' || size === '' ? rows || size : `${rows} · ${size}`;
 }
 
-const shortDateTime = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+const shortDateTime = new Intl.DateTimeFormat(uiLocale('en-US'), { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function formatShortDateTime(at: number): string {
   return shortDateTime.format(new Date(at));
@@ -111,10 +113,10 @@ export function getResultFreshness(dataset: Dataset, run: DatasetRun, now: numbe
       ? { text: JUST_NOW_LABEL, heard: JUST_NOW_LABEL, title: when }
       : { text: formatTimeAgo(updatedAt, now), heard: formatTimeAgo(updatedAt, now, true), title: when };
   }
-  const title = dataset.updated === null ? when : dataset.updated.by !== '' ? `${when}, by ${dataset.updated.by}` : `${when}, by someone`;
+  const title = dataset.updated === null ? when : dataset.updated.by !== '' ? uiFormat`${when}, by ${dataset.updated.by}` : uiFormat`${when}, by someone`;
   return isJustNow(updatedAt, now)
-    ? { text: 'Uploaded now', heard: 'Uploaded now', title }
-    : { text: `Uploaded ${formatTimeAgo(updatedAt, now)}`, heard: `Uploaded ${formatTimeAgo(updatedAt, now, true)}`, title };
+    ? { text: uiText('Uploaded now'), heard: uiText('Uploaded now'), title }
+    : { text: uiFormat`Uploaded ${formatTimeAgo(updatedAt, now)}`, heard: uiFormat`Uploaded ${formatTimeAgo(updatedAt, now, true)}`, title };
 }
 
 /** A one-row table as a record of its columns, in column order. */
@@ -255,7 +257,7 @@ function groupExactNumber(text: string | undefined): string | undefined {
 }
 
 /** The part of the shown text that is the value (the closest match), and whether it is the whole value unscaled. */
-function findDisplayedNumberText(text: string, value: unknown, scaled: boolean): { said: string; whole: boolean } | null {
+function findDisplayedNumberText(text: string, value: unknown, scaled: boolean): { said: string; whole: boolean; step: number } | null {
   const number = typeof value === 'boolean' ? null : coerceCellNumber(value);
   if (number === null) return null;
   let best: { said: string; whole: boolean; step: number } | null = null;
@@ -284,4 +286,24 @@ export function getFocusedNumber(shown: ShownDatasetResult | null, pick: Focused
   if (said === null) return { name, value: exact, exact: null };
   const grouped = groupExactNumber(exact) ?? exact;
   return { name, value: said.said, exact: said.whole && normalizeNumericDigits(said.said) === normalizeNumericDigits(grouped) ? null : grouped };
+}
+
+/** Use the most precise displayed form of a calculation, keeping its sign, scale and currency. */
+export function resultPreview(result: ShownDatasetResult | null, marks: readonly string[] = []): string {
+  if (!result) return '';
+  const { table, data } = result;
+  if (table) return formatResultRowCount(table.rows.length);
+  if (Array.isArray(data) && !data.length) return formatResultRowCount(0);
+  if (data == null || typeof data === 'object') return '';
+  const isZero = typeof data !== 'boolean' && coerceCellNumber(data) === 0;
+  const closest = marks
+    .map(text => findDisplayedNumberText(text, data, false))
+    .filter((candidate): candidate is NonNullable<typeof candidate> => !!candidate && (isZero || /[1-9]/.test(candidate.said)))
+    .sort((a, b) => a.step - b.step)[0];
+  if (closest) return closest.said;
+  if (typeof data !== 'number') return sanitizeText(String(data).trim(), 80).replace(/\s+/g, ' ');
+  if (!Number.isFinite(data)) return '';
+  const v = Number(Math.abs(data) >= 1 ? data.toFixed(2) : data.toPrecision(3));
+  const useGrouping = Math.abs(v) >= (Number.isInteger(v) ? 10000 : 1000);
+  return new Intl.NumberFormat(uiLocale(globalThis.navigator?.language), { useGrouping, maximumSignificantDigits: 16 }).format(v);
 }

@@ -47,9 +47,11 @@ const send = (members: DocMember[]) => docClient().call(members.length === 1 ? {
 /** A new tab at the end (or the last subtab of `parent`); it opens, and its name is ready to type over. */
 export async function createTab(parent?: string, rename = true): Promise<string | null> {
   return write('Couldn’t add the tab.', async () => {
-    const made = newTabMembers(files(), parent);
+    const before = files();
+    const made = newTabMembers(before, parent);
     const id = mintedTab(await send(made.members));
     if (!id) throw new Error('Could not create the tab — the server accepted it but named no id. Reload and try again.');
+    if (before.length === 1) setTabsUi({ secondTab: id });
     if (parent) expandRow(parent);
     showTab(id);
     if (rename) setTabsUi({ renaming: { id, draft: made.name } });
@@ -69,10 +71,14 @@ export async function duplicateTab(id: string): Promise<void> {
   await write('Couldn’t duplicate the tab.', async () => {
     await docClient().settled();
     const read = await session().doc.read(id);
-    const made = duplicateMembers(files(), id, read.doc as unknown as DiskDoc);
+    const before = files();
+    const made = duplicateMembers(before, id, read.doc as unknown as DiskDoc);
     if (!made) throw new Error('This tab no longer exists.');
     const copy = mintedTab(await send(made.members));
-    if (copy) showTab(copy);
+    if (copy) {
+      if (before.length === 1) setTabsUi({ secondTab: copy });
+      showTab(copy);
+    }
   });
 }
 

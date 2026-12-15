@@ -40,13 +40,14 @@ function Drawing({ held, onShown }: { held: HeldDrawing; onShown: () => void }):
 }
 
 interface DrawnChart {
-  inputsAre: (inputs: ChartInputs) => void;
+  inputsAre: (inputs: ChartInputs, locale: string | undefined) => void;
   clear: () => void;
 }
 
 function drawChart(
   code: { artifact: string; scriptOfWorker: string },
   inputs: ChartInputs,
+  locale: string | undefined,
   container: HTMLElement,
   tell: { drawn: () => void; failed: (fault: ChartFrameFault) => void },
 ): DrawnChart | null {
@@ -87,9 +88,9 @@ function drawChart(
   const sayTheSize = (): void => host.say({ kind: 'size', size: { width: window.innerWidth, height: window.innerHeight } });
   window.addEventListener('resize', sayTheSize);
   sayTheSize();
-  host.say({ kind: 'inputs', inputs });
+  host.say({ kind: 'inputs', inputs, locale });
   return {
-    inputsAre: (next) => host.say({ kind: 'inputs', inputs: next }),
+    inputsAre: (next, nextLocale) => host.say({ kind: 'inputs', inputs: next, locale: nextLocale }),
     clear() {
       window.removeEventListener('resize', sayTheSize);
       host.end();
@@ -173,14 +174,14 @@ function listenToPage(port: MessagePort): void {
         hasBegun = true;
         if (scriptOfWorker === undefined) return fail('threw');
         applyLook(data.look);
-        chart = drawChart({ artifact: data.artifact, scriptOfWorker }, data.inputs, container, {
+        chart = drawChart({ artifact: data.artifact, scriptOfWorker }, data.inputs, data.locale, container, {
           drawn: () => void (hasFailed || answer({ kind: 'drawn' })),
           failed: fail,
         });
         return;
       }
       case 'inputsChanged':
-        chart?.inputsAre(data.inputs);
+        chart?.inputsAre(data.inputs, data.locale);
         return;
       case 'lookChanged':
         applyLook(data.look);

@@ -4,6 +4,7 @@
  */
 
 /** A part of the page F6 moves focus to. */
+import { uiText } from '../i18n/locale.ts';
 export type BoardRegion = 'toolbar' | 'canvas' | 'ask' | 'ask-status' | 'selection' | 'document' | 'zoom' | 'notifications';
 
 /** The order F6 walks the regions in (⇧F6 walks it backwards); absent ones are skipped. */
@@ -19,10 +20,10 @@ export const SELECTION_HINT_DELAY_MS = 2000;
 export const REGION_HINT_QUIET_MS = 1500;
 
 /** Said when the keyboard first reaches one of the page's toolbars. */
-export const REGION_HINT = 'Press F6 to move between the toolbars and the board.';
+export const REGION_HINT = uiText('Press F6 to move between the toolbars and the board.');
 
 /** Said a moment after something is selected from the keyboard. */
-export const SELECTION_REGION_HINT = 'Press F6 to reach the selection toolbar.';
+export const SELECTION_REGION_HINT = uiText('Press F6 to reach the selection toolbar.');
 
 /** The parts of a key press {@link regionKeyStep} reads. */
 export interface RegionKeyPress {

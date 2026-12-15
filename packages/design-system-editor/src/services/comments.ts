@@ -2,24 +2,28 @@
  * Comments on the design system, on the editor kit's comments controller
  * (`createComments`, the one every editor uses). The host stores the threads
  * (the `comments` capability); `lib/comment-anchors.ts` says what each is on.
- * Commenters and up write; only the owner hands a thread to the agent.
+ * Commenters and up write.
  *
  * Comment mode (the Shell's Comment button or the top bar's) turns clicks on
  * tokens, styles, components, assets and sections into new threads: the
- * comment panel opens on the item with the shared composer.
+ * shared composer opens at the item's pin. Every thread has a numbered pin
+ * beside its item (`components/Comments.tsx`). The annotation tools draw on
+ * the pages (`annotate.ts`): marks hang on the item they are drawn round.
  *
  * The controller's anchor is a {@link CommentTarget} (a wrapped
  * `SystemAnchor`), because its draft uses `null` for "no draft" while a
  * `SystemAnchor` uses it for the whole system.
  */
 
-import { createComments } from '@openartifactsai/editor-kit';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { itemLabel } from '../i18n/items.ts';
+import { canSendComment, createComments } from '@openartifactsai/editor-kit';
 import type { CommentThread, JsonRecord } from '@openartifactsai/runtime';
 import { toast } from '@openartifactsai/ui';
-import { create } from 'zustand';
 import { anchorLabel, parseAnchor, serializeAnchor, type SystemAnchor } from '../lib/comment-anchors.ts';
 import { focusTarget, useView } from '../state/view.ts';
 import { useAgent } from './agent.ts';
+import { forgetChoice, systemAnnotate, systemPlace, watchWaitingMarks } from './annotate.ts';
 import { maybeSession, session } from './session.ts';
 
 export { anchorLabel, openCount, parseAnchor, serializeAnchor, threadsByAnchor, type SystemAnchor } from '../lib/comment-anchors.ts';
@@ -36,43 +40,56 @@ function locationOf(anchor: SystemAnchor): JsonRecord {
   return { kind: anchor.kind, name: anchor.name, ...(anchor.family ? { family: anchor.family } : {}), section: target.section };
 }
 
-/** Shows the item a thread is on. */
+/** Shows the item a thread is on: its page first (a file opened in Files), then the item scrolled into view. */
 function showItem(anchor: SystemAnchor): void {
   if (!anchor) return;
   const target = focusTarget(anchor);
   const view = useView.getState();
-  if (target.section === 'files') view.openFile(anchor.name);
+  if (anchor.kind === 'file') view.openFile(anchor.name);
+  else if (target.section === 'files') view.openFile(null);
   else view.go(target.section, target.anchor);
-  view.setFocus(anchor);
+  if (anchor.kind !== 'page') view.setFocus(anchor);
 }
 
 export const systemComments = createComments<CommentTarget>({
+  labels: { uiText, uiFormat },
   notify: (message) => toast.add(message),
   parse: (text) => ({ anchor: parseAnchor(text) }),
   serialize: (target) => serializeAnchor(target.anchor),
   label: (target) => anchorLabel(target.anchor),
+  displayLabel: (target) => itemLabel(target.anchor),
   location: (target) => locationOf(target.anchor),
-  // A row of the "All comments" panel: the item comes into view with its cards beside its badge.
+  // A row of the "All comments" panel: the item comes into view, and the card opens at its pin.
   reveal(target) {
     showItem(target.anchor);
-    useCommentScope.setState({ scope: target.anchor });
   },
   canComment: () => maybeSession()?.viewer.role !== 'viewer',
   onModeChange(on) {
     if (!on) closeComments();
   },
-  canSendToAgent: () => {
-    const s = maybeSession();
-    return Boolean(s?.isOwner && s.agent);
+  place: (target) => systemPlace(target.anchor),
+  annotate: {
+    ...systemAnnotate,
+    anchorOf: (box) => ({ anchor: systemAnnotate.anchorOf(box) }),
+    boxOf: (target, space) => systemAnnotate.boxOf(target.anchor, space),
   },
-  agentName: () => useAgent.getState().status.name || 'the agent',
+  canSendToAgent: () => canSendComment(maybeSession(), useAgent.getState().status),
+  canRemove: () => maybeSession()?.canRemoveComments ?? false,
+  agentName: () => useAgent.getState().status.name || uiText('the agent'),
   agentWakesIdle: () => useAgent.getState().status.wakesIdle,
-  noun: 'design system',
+  noun: uiText('design system'),
   maxThreads: 500,
   // The whole system: written from the "All comments" panel, its card beside the panel.
   wholeArtifact: () => ({ anchor: null }),
-  // A comment set aside shows on its item's badge, and pressing that takes it up again.
+  // A comment set aside shows as a pin on its item, and pressing that takes it up again.
   parksDrafts: true,
+});
+
+// The page marks go on is chosen by their first press, and chosen again once they are posted or dropped.
+const marksStore = systemComments.annotate!.store;
+watchWaitingMarks(() => marksStore.getState().history.present.length > 0);
+marksStore.subscribe((state, previous) => {
+  if (state.history.present.length === 0 && previous.history.present.length > 0) forgetChoice();
 });
 
 /** The comments store. */
@@ -81,16 +98,8 @@ export const useComments = systemComments.store;
 /** True when this viewer may write comments (commenters and up). */
 export const canComment = systemComments.canComment;
 
-/** True when this viewer may hand threads to the agent (the owner, with an agent connected). */
+/** True when this viewer may hand threads to the agent. */
 export const canSendToAgent = systemComments.canSendToAgent;
-
-/** The item whose cards show beside its badge (`null`: the whole system); `undefined`: none. */
-export const useCommentScope = create<{ scope: SystemAnchor | undefined }>()(() => ({ scope: undefined }));
-
-// The panel's composer closes the item's cards; a comment begun there waits on its badge.
-useComments.subscribe((state, previous) => {
-  if (state.draft !== previous.draft && state.draft !== null && systemComments.isWholeAnchor(state.draft)) useCommentScope.setState({ scope: undefined });
-});
 
 /** Loads the threads and keeps them current; `?comment=<id>` (the protocol's `SHELL_PARAMS.comment`) opens one. */
 export async function startComments(): Promise<void> {
@@ -103,8 +112,8 @@ export async function startComments(): Promise<void> {
 /* -------------------------------------------------------------------------- */
 
 /**
- * Shows an item's threads beside its badge, with a composer for a new one for those who may comment (`undefined`:
- * opens the "All comments" panel instead; `null`, the whole system: the panel, with its composer).
+ * Opens the composer at an item's pin, for those who may comment (`undefined`: opens the "All comments" panel
+ * instead; `null`, the whole system: the panel, with its composer).
  */
 export function openComments(target?: SystemAnchor): void {
   const comments = useComments.getState();
@@ -113,13 +122,11 @@ export function openComments(target?: SystemAnchor): void {
     if (target === null && canComment()) systemComments.composeWhole();
     return;
   }
-  useCommentScope.setState({ scope: target });
-  comments.setDraft(canComment() ? { anchor: target } : null);
+  if (canComment()) comments.setDraft({ anchor: target });
 }
 
-/** Closes an item's cards. */
+/** Closes the open card and the composer. */
 export function closeComments(): void {
-  useCommentScope.setState({ scope: undefined });
   const comments = useComments.getState();
   comments.setDraft(null);
   comments.setActive(null);
@@ -131,8 +138,8 @@ export function revealThread(thread: CommentThread): void {
 }
 
 /** Moves a thread to another item (its token was renamed). */
-export function moveThread(id: string, anchor: SystemAnchor): Promise<void> {
-  return systemComments.move(id, { anchor });
+export async function moveThread(id: string, anchor: SystemAnchor): Promise<void> {
+  await systemComments.move(id, { anchor });
 }
 
 /** Hands every open thread not yet sent to the agent. */

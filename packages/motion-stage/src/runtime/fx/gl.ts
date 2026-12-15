@@ -1,4 +1,6 @@
-import { FILM_SIZE_UNIFORM, VERTEX_SOURCE, fragmentSource, shapeOf, uniformNumbers } from './glsl.ts';
+import { tables, sampler } from './tables.ts';
+import { sendUniform } from './uniform.ts';
+import { FILM_SIZE_UNIFORM, MOST_SHADER_PICTURES, VERTEX_SOURCE, fragmentSource, isPictureValue, shapeOf, uniformNumbers } from './glsl.ts';
 import type { UniformShape, UniformValue } from './glsl.ts';
 
 /** What the computer's WebGL can do for shaders. */
@@ -79,6 +81,12 @@ interface Program {
   uniforms: Map<string, Uniform>;
 }
 
+/** A picture's size in pixels, as a key. */
+function pixelSize(picture: TexImageSource): string {
+  const p = picture as { width?: unknown; height?: unknown; naturalWidth?: unknown; naturalHeight?: unknown; videoWidth?: unknown; videoHeight?: unknown };
+  return String(p.naturalWidth ?? p.videoWidth ?? p.width) + 'x' + String(p.naturalHeight ?? p.videoHeight ?? p.height);
+}
+
 /** The fault in a shader, its lines as the film wrote them. */
 const faultOf = (gl: WebGL2RenderingContext, shader: WebGLShader): string => (gl.getShaderInfoLog(shader) ?? '').trim().split('\n').slice(0, 8).join('\n');
 
@@ -87,10 +95,15 @@ export class GlPainter {
   private surface: Surface | null = null;
   private gl: WebGL2RenderingContext | null = null;
   private programs = new Map<string, Program>();
+  private textures: WebGLTexture[] = [];
+  /** Pictures marked `still`, uploaded once per size. */
+  private stills = new WeakMap<object, { texture: WebGLTexture; size: string }>();
 
   private context(): WebGL2RenderingContext {
     if (this.gl && !this.gl.isContextLost()) return this.gl;
     this.programs.clear();
+    this.textures = [];
+    this.stills = new WeakMap();
     this.surface = newSurface();
     this.gl = contextOf(this.surface);
     if (!this.gl) throw new Error('WebGL2 is not available');
@@ -159,11 +172,20 @@ export class GlPainter {
     if (surface.height !== ph) surface.height = ph;
     gl.viewport(0, 0, pw, ph);
     gl.useProgram(made.program);
+    tables(gl, made.program, Object.fromEntries(values));
+    let unit = 0;
     for (const [name, uniform] of made.uniforms) {
       const value = name === 'R' ? [pw, ph] : name === FILM_SIZE_UNIFORM ? [W, H] : values.get(name);
+      if (sampler(value)) continue;
+      if (uniform.shape.send === 'picture') {
+        if (value !== undefined && !isPictureValue(value)) throw new Error('uniform "' + name + '" is a sampler2D: give it a canvas or an image');
+        if (unit >= MOST_SHADER_PICTURES) throw new Error('a shader reads ' + MOST_SHADER_PICTURES + ' pictures at most');
+        this.bindPicture(gl, uniform.at, unit++, value?.picture);
+        continue;
+      }
       if (uniform.shape.send === 'none') continue;
       const numbers = value === undefined ? new Array<number>(uniform.shape.count * uniform.size).fill(0) : uniformNumbers(name, value, uniform.shape, uniform.size);
-      this.send(gl, uniform, numbers);
+      sendUniform(gl, uniform, numbers);
     }
     gl.disable(gl.BLEND);
     gl.clearColor(0, 0, 0, 0);
@@ -172,32 +194,34 @@ export class GlPainter {
     return surface;
   }
 
-  private send(gl: WebGL2RenderingContext, u: Uniform, n: number[]): void {
-    const at = u.at;
-    if (u.shape.send === 'float') {
-      const list = new Float32Array(n);
-      if (u.shape.count === 1) gl.uniform1fv(at, list);
-      else if (u.shape.count === 2) gl.uniform2fv(at, list);
-      else if (u.shape.count === 3) gl.uniform3fv(at, list);
-      else gl.uniform4fv(at, list);
-    } else if (u.shape.send === 'int') {
-      const list = new Int32Array(n.map(Math.round));
-      if (u.shape.count === 1) gl.uniform1iv(at, list);
-      else if (u.shape.count === 2) gl.uniform2iv(at, list);
-      else if (u.shape.count === 3) gl.uniform3iv(at, list);
-      else gl.uniform4iv(at, list);
-    } else if (u.shape.send === 'uint') {
-      const list = new Uint32Array(n.map((v) => Math.max(0, Math.round(v))));
-      if (u.shape.count === 1) gl.uniform1uiv(at, list);
-      else if (u.shape.count === 2) gl.uniform2uiv(at, list);
-      else if (u.shape.count === 3) gl.uniform3uiv(at, list);
-      else gl.uniform4uiv(at, list);
-    } else if (u.shape.send === 'matrix') {
-      const list = new Float32Array(n);
-      if (u.shape.count === 4) gl.uniformMatrix2fv(at, false, list);
-      else if (u.shape.count === 9) gl.uniformMatrix3fv(at, false, list);
-      else gl.uniformMatrix4fv(at, false, list);
+  /**
+   * A picture on texture unit `unit`, laid the way `uv` runs (its top at uv.y 1), its colors not times their alpha. A
+   * picture marked `still` is uploaded once for each size. No picture: one see-through pixel.
+   */
+  private bindPicture(gl: WebGL2RenderingContext, at: WebGLUniformLocation, unit: number, picture: TexImageSource | undefined): void {
+    gl.activeTexture(gl.TEXTURE0 + unit);
+    gl.uniform1i(at, unit);
+    const still = picture !== undefined && (picture as { still?: unknown }).still === true;
+    const size = picture === undefined ? '' : pixelSize(picture);
+    if (still && picture !== undefined) {
+      const kept = this.stills.get(picture);
+      if (kept && kept.size === size) {
+        gl.bindTexture(gl.TEXTURE_2D, kept.texture);
+        return;
+      }
     }
+    const texture = still ? (this.stills.get(picture as object)?.texture ?? gl.createTexture()) : (this.textures[unit] ??= gl.createTexture());
+    if (!texture) throw new Error('the shader could not be given its picture');
+    if (still) this.stills.set(picture as object, { texture, size });
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    if (picture === undefined) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+    else gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, picture);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
   }
 
   /** Lets the browser have its WebGL context back: it keeps only a few. */
@@ -206,5 +230,7 @@ export class GlPainter {
     this.gl = null;
     this.surface = null;
     this.programs.clear();
+    this.textures = [];
+    this.stills = new WeakMap();
   }
 }

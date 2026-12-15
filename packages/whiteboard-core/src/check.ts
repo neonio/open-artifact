@@ -8,11 +8,14 @@
  * on its own; info notes are harmless oddities.
  */
 
+import { MEETING_INPUT, MEETING_PATH } from './meeting.ts';
 import { anchoredIds } from './anchors.ts';
 import {
   BOARD_CLAIM_PREFIX,
+  BOARD_GRID_PATH,
   BOARD_INKS_PATH,
   BOARD_META_PATH,
+  BOARD_STYLE_PATH,
   BOARD_TIMER_PATH,
   ELEMENTS_COLLECTION,
   MAX_SYNC_BOARD_BYTES,
@@ -22,19 +25,27 @@ import {
   type DocumentValue,
 } from './codec.ts';
 import { UNKNOWN_SVG_PART, unknownSvgParts } from './drawn-svg/vetting.ts';
-import { savedIdeaPath, VERSION_OPTION_LIMITS } from './ideas.ts';
 import { MAX_SVG_DATA_URL_CHARS, MAX_SVG_SOURCE_CHARS, UPLOADED_BLOB_PATH_PATTERN, normalizeImageSource } from './image-source.ts';
+import { SCREEN_SKETCH_LIMITS } from './screen-sketch/limits.ts';
 import { escapedJsonByteLength } from './json.ts';
 import { normalizeClaimedAreas, normalizeElement } from './normalize.ts';
+import { paintPlaceOfPath } from './paint-docs.ts';
+import { normalizeStrokeReplay } from './stroke-replay.ts';
+import { BOARD_PAGES_PATH, FIRST_PAGE_ID, isPageId } from './pages.ts';
 import {
   DRAWING_STYLES,
+  TEXT_ALIGNMENTS,
+  MAX_ARROW_BOW,
   ELEMENT_ID_PATTERN,
   MAX_BOARD_ELEMENTS,
-  NOTE_COLORS,
+  FILL_COLOR_NAMES,
+  STROKE_BRUSHES,
   TEXT_SIZE_PIXEL_RANGE,
   TEXT_SIZES,
   arrowEndIds,
+  brushKeepsReplay,
   isBoxElement,
+  isStrokeBrush,
   normalizeBoardTextSize,
   type BoardElement,
   type ElementId,
@@ -124,6 +135,19 @@ function drawingSizeFindings(src: string, svg: string, base64: boolean): Array<[
 }
 
 /**
+ * What keeps a screen sketch from being drawn: markup the board cannot take,
+ * or no width.
+ */
+function screenSketchFindings(stored: { [field: string]: unknown }): string[] {
+  const findings: string[] = [];
+  const markup = stored.sketch as string;
+  const most = SCREEN_SKETCH_LIMITS.chars;
+  if (markup.trim() === '' || markup.length > most) findings.push(`A screen sketch needs markup of 1 to ${most} characters; the board shows a grey box.`);
+  if (typeof stored.w !== 'number' || !Number.isFinite(stored.w)) findings.push('A screen sketch needs a numeric width "w" to be drawn; the board shows a grey box.');
+  return findings;
+}
+
+/**
  * Findings about an image's SVG drawing (`data:image/svg+xml…`): a raw `#`,
  * a URI that does not decode or holds no `<svg>`, a drawing over the size
  * limits (saying by how much), and what makes the page
@@ -159,66 +183,7 @@ export function drawingFindings(src: unknown): Array<[BoardCheckLevel, string]> 
   return findings;
 }
 
-/* -------------------------------------------------------------------------- */
-/* Ideas                                                                      */
-/* -------------------------------------------------------------------------- */
-
-/** A saved idea's document path (`data/users/<id>/idea`). */
-export const IDEA_DOCUMENT_PATTERN = /^data\/users\/[^/]+\/idea$/;
-/** Largest saved idea the agent writes, bytes of JSON. */
-export const MAX_IDEA_DOCUMENT_BYTES = 64 * 1024;
-/** Fields of a saved idea and of each option. */
-const IDEA_FIELDS = new Set(['says', 'about', 'read', 'options']);
-const IDEA_OPTION_FIELDS = new Set(['label', 'why', 'edits']);
-
-/** Why a write is refused: a code for programs and a sentence for the agent. */
-export interface DocumentRefusal {
-  code: string;
-  message: string;
-}
-
-const jsonBytes = (value: unknown): number => new TextEncoder().encode(JSON.stringify(value) ?? '').length;
 const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
-
-/**
- * What is wrong with a saved idea (reference/ideas.md), or `undefined`.
- * Only the document's shape is checked: the page itself drops an option
- * holding a bad edit.
- */
-export function ideaDocumentProblem(data: unknown, path = savedIdeaPath('<id>')): DocumentRefusal | undefined {
-  const refuse = (code: string, message: string): DocumentRefusal => ({ code, message: `${path}: ${message}` });
-  if (!isPlainObject(data)) return refuse('INVALID_IDEA', 'an idea is a JSON object {says, about?, read?, options}.');
-  const extra = Object.keys(data).filter((key) => !IDEA_FIELDS.has(key));
-  if (extra.length) return refuse('INVALID_IDEA', `an idea holds says, about, read and options only (not ${extra.join(', ')}).`);
-  if (typeof data.says !== 'string' || !data.says.trim() || data.says.length > 160) return refuse('INVALID_IDEA', 'says is one plain sentence, at most 160 characters.');
-  if (data.about !== undefined && !(Array.isArray(data.about) && data.about.every((id) => typeof id === 'string'))) return refuse('INVALID_IDEA', 'about is [elementId, …].');
-  if (data.read !== undefined && !(Array.isArray(data.read) && data.read.every((doc) => isPlainObject(doc) && typeof doc.id === 'string'))) {
-    return refuse('INVALID_IDEA', 'read is [the whole document of each element an edit changes or removes, with its id, …].');
-  }
-  const options = data.options;
-  if (!Array.isArray(options) || options.length < 2 || options.length > VERSION_OPTION_LIMITS.versions) {
-    return refuse('IDEA_OPTIONS', `options is 2 to ${VERSION_OPTION_LIMITS.versions} options (it has ${Array.isArray(options) ? options.length : 'none'}).`);
-  }
-  const labels = new Set<string>();
-  for (const [n, option] of options.entries()) {
-    if (!isPlainObject(option)) return refuse('INVALID_IDEA', `options[${n}] is {label, why?, edits}.`);
-    const extraOption = Object.keys(option).filter((key) => !IDEA_OPTION_FIELDS.has(key));
-    if (extraOption.length) return refuse('INVALID_IDEA', `options[${n}] holds label, why and edits only (not ${extraOption.join(', ')}).`);
-    if (typeof option.label !== 'string' || !option.label.trim() || option.label.length > 60) return refuse('INVALID_IDEA', `options[${n}].label is at most 60 characters.`);
-    if (labels.has(option.label.trim())) return refuse('INVALID_IDEA', `options[${n}].label repeats another option's label; each is different.`);
-    labels.add(option.label.trim());
-    if (option.why !== undefined && (typeof option.why !== 'string' || option.why.length > 160)) return refuse('INVALID_IDEA', `options[${n}].why is at most 160 characters.`);
-    const edits = option.edits;
-    if (!Array.isArray(edits) || edits.length === 0 || edits.length > VERSION_OPTION_LIMITS.edits || !edits.every((edit) => isPlainObject(edit) && typeof edit.id === 'string')) {
-      return refuse('IDEA_EDITS', `options[${n}].edits is 1 to ${VERSION_OPTION_LIMITS.edits} edits, each with an id.`);
-    }
-    const bytes = jsonBytes(edits);
-    if (bytes > VERSION_OPTION_LIMITS.bytes) return refuse('IDEA_EDITS_TOO_LARGE', `options[${n}].edits is ${Math.ceil(bytes / 1024)} KB; at most ${VERSION_OPTION_LIMITS.bytes / 1024} KB per option.`);
-  }
-  const bytes = jsonBytes(data);
-  if (bytes > MAX_IDEA_DOCUMENT_BYTES) return refuse('IDEA_TOO_LARGE', `the idea is ${Math.ceil(bytes / 1024)} KB; it stays under ${MAX_IDEA_DOCUMENT_BYTES / 1024} KB.`);
-  return undefined;
-}
 
 /** Hex keys of the inks document. */
 const INK_KEY_PATTERN = /^[0-9a-f]{6}$/;
@@ -261,7 +226,7 @@ export function tableTintFindings(fills: unknown, heat: unknown, table: TableDat
   const look = (where: string, value: unknown, known: boolean): void => {
     if (!known) findings.push(['warning', `${where} names a row or column the table does not have: the board ignores it.`]);
     else if (value !== '' && tableTintColor(value) === undefined) {
-      findings.push(['warning', `${where} is ${JSON.stringify(value)}, not a table color (${NOTE_COLORS.join(', ')} or #rrggbb): the board ignores it.`]);
+      findings.push(['warning', `${where} is ${JSON.stringify(value)}, not a table color (${FILL_COLOR_NAMES} or #rrggbb): the board ignores it.`]);
     }
   };
   for (const [rowId, cells] of isPlainObject(fills) ? Object.entries(fills) : []) {
@@ -306,15 +271,68 @@ export function arrowFlowFindings(arrow: Record<string, unknown>): Array<[BoardC
   return [];
 }
 
+/** Findings about a stroke's brush and replay recipe, read with its paint documents. */
+export function strokeBrushFindings(stroke: { brush?: unknown; wet?: unknown; widths?: unknown }): Array<[BoardCheckLevel, string]> {
+  const findings: Array<[BoardCheckLevel, string]> = [];
+  const { brush, wet } = stroke;
+  const known = isStrokeBrush(brush);
+  if (brush !== undefined && !known) {
+    findings.push(['warning', `"brush" is ${JSON.stringify(brush)}; a stroke's brush is one of ${STROKE_BRUSHES.join(', ')}, or left out. The board drops it and draws a plain pen line.`]);
+  }
+  if (known && stroke.widths !== undefined) findings.push(['warning', `"widths" is for plain pen lines: the board drops it on a ${brush} stroke.`]);
+  if (wet !== undefined) {
+    if (!brushKeepsReplay(known ? brush : undefined)) findings.push(['warning', '"wet" is kept only on pencil, marker and watercolor strokes: the board drops it.']);
+    else if (normalizeStrokeReplay(wet) === undefined) findings.push(['warning', '"wet" is not a replay recipe the board reads: the board drops it and draws the stroke without it.']);
+  }
+  return findings;
+}
+
+const PAGE_SHAPE = '{"pages": {<id>: {"name", "at", "parent"}}}';
+
+/** Findings about `board/pages`: its shape, its ids, and each page's fields. */
+export function pagesFindings(record: Record<string, unknown>): Array<[BoardCheckLevel, string]> {
+  const findings: Array<[BoardCheckLevel, string]> = [];
+  const extra = Object.keys(record).filter((key) => key !== 'pages');
+  if (extra.length > 0) findings.push(['warning', `It is ${PAGE_SHAPE}; the board ignores ${extra.map((key) => JSON.stringify(key)).join(', ')}.`]);
+  if (!isPlainObject(record.pages)) {
+    findings.push(['error', `"pages" is {<id>: {"name", "at", "parent"}}: the board lists no pages.`]);
+    return findings;
+  }
+  const ids = new Set(Object.keys(record.pages));
+  for (const [id, page] of Object.entries(record.pages)) {
+    if (!isPageId(id)) {
+      findings.push(['error', `${JSON.stringify(id)} is not a page id: a lowercase letter, then up to 23 lowercase letters or digits (p and a number). The board drops it.`]);
+      continue;
+    }
+    if (!isPlainObject(page)) {
+      findings.push(['error', `pages.${id} is {"name", "at", "parent"}: the board drops it.`]);
+      continue;
+    }
+    if (page.name !== undefined && typeof page.name !== 'string') findings.push(['warning', `pages.${id}.name is the page's name, a string: the board shows it unnamed.`]);
+    if (page.at !== undefined && (typeof page.at !== 'number' || !Number.isFinite(page.at))) findings.push(['warning', `pages.${id}.at is a number that sorts the list: the board puts it after the page before it.`]);
+    if (page.parent !== undefined && page.parent !== null && !(isPageId(page.parent) && ids.has(page.parent) && page.parent !== id)) {
+      findings.push(['warning', `pages.${id}.parent is the id of another page here, or null: the board lists it at the top level.`]);
+    }
+    if (page.gone !== undefined && typeof page.gone !== 'boolean') findings.push(['warning', `pages.${id}.gone is true for a deleted page: the board ignores it.`]);
+  }
+  return findings;
+}
+
 /** True for paths the board reads. */
 function isKnownPath(path: string): boolean {
   return (
     path === BOARD_META_PATH ||
+    path === BOARD_STYLE_PATH ||
+    path === MEETING_PATH ||
+    MEETING_INPUT.test(path) ||
+    path.startsWith('looks/') ||
     path === BOARD_TIMER_PATH ||
     path === BOARD_INKS_PATH ||
+    path === BOARD_GRID_PATH ||
+    path === BOARD_PAGES_PATH ||
     path.startsWith(BOARD_CLAIM_PREFIX) ||
     path.startsWith(`${ELEMENTS_COLLECTION}/`) ||
-    IDEA_DOCUMENT_PATTERN.test(path)
+    paintPlaceOfPath(path) !== undefined
   );
 }
 
@@ -332,6 +350,9 @@ export function checkBoardDocuments(
   const add = (path: string, level: BoardCheckLevel, message: string): void => void findings.push({ path, level, message });
 
   // The meta document: title and drawing order.
+  const pin = documents.get(BOARD_STYLE_PATH)?.pinnedStyle;
+  if (pin !== undefined && pin !== false && !(DRAWING_STYLES as readonly unknown[]).includes(pin))
+    add(BOARD_STYLE_PATH, 'warning', 'The drawing style is unknown. Choose one of ' + DRAWING_STYLES.join(', ') + '.');
   const meta = documents.get(BOARD_META_PATH);
   const order: unknown[] = Array.isArray(meta?.order) ? meta.order : [];
   if (meta === undefined) {
@@ -362,7 +383,7 @@ export function checkBoardDocuments(
     add(
       `${ELEMENTS_COLLECTION}/`,
       'warning',
-      `The board is ${Math.ceil(boardBytes / 1024)} KB, over the ${MAX_SYNC_BOARD_BYTES / 1024 / 1024} MB live-sync budget: pages stop saving. Remove inline images or embeds, or split the board.`,
+      `The board is ${Math.ceil(boardBytes / 1024)} KB, over the 3.5 MB a board holds: pages stop saving. Remove inline images or embeds (an image is an upload, not a data: URI), or split the board.`,
     );
   }
 
@@ -377,7 +398,9 @@ export function checkBoardDocuments(
   for (const raw of composed.content.elements) {
     const path = `${ELEMENTS_COLLECTION}/${raw.id}`;
     const stored = documents.get(path);
-    if (stored?.type === 'image') {
+    if (stored?.type === 'image' && typeof stored.sketch === 'string') {
+      for (const message of screenSketchFindings(stored)) add(path, 'error', message);
+    } else if (stored?.type === 'image') {
       const drawing = drawingFindings(stored.src);
       for (const [level, message] of drawing) add(path, level, message);
       if (!drawing.some(([level]) => level === 'error') && normalizeImageSource(stored.src) === undefined) {
@@ -396,7 +419,15 @@ export function checkBoardDocuments(
       }
     }
     if (stored?.type === 'arrow') {
+      if (stored.bowAt !== undefined && (typeof stored.bowAt !== 'number' || Math.abs(stored.bowAt - 0.5) > MAX_ARROW_BOW / 2))
+        add(path, 'warning', 'The curve position bowAt should be a number between -0.25 and 1.25.');
       for (const [level, message] of arrowFlowFindings(stored)) add(path, level, message);
+    }
+    if (raw.type === 'stroke') {
+      for (const [level, message] of strokeBrushFindings(raw)) add(path, level, message);
+    }
+    if (stored?.page !== undefined && !isPageId(stored.page)) {
+      add(path, 'error', '"page" is the id of the page it is on (from board/pages, or the page in the view context), or left out for the first page, p1. The board puts it on p1.');
     }
     const element = normalizeElement(raw, taken);
     if (element === undefined) {
@@ -406,7 +437,27 @@ export function checkBoardDocuments(
     if (element.id !== raw.id) add(path, 'warning', `The id ${raw.id} is taken: the board gives this element the id ${element.id}.`);
     const size = textSizeFinding(stored?.size, element);
     if (size !== undefined) add(path, 'error', size);
+    if (element.type === 'sticker' && stored?.cell !== undefined) {
+      if (!element.cell) add(path, 'warning', 'The sticker needs a table id and a row id to follow a cell.');
+      else {
+        const [id, row] = element.cell;
+        const table = documents.get(`elements/${id}`);
+        if (table?.type !== 'table' || !table.rows || !Object.hasOwn(table.rows, row))
+          add(path, 'warning', 'The referenced table row is missing. The sticker keeps its last location.');
+      }
+    }
     if (element.type === 'table') {
+      const aligns = stored?.aligns;
+      if (aligns !== undefined) {
+        if (!aligns || typeof aligns !== 'object' || Array.isArray(aligns))
+          add(path, 'warning', 'Set aligns to a map of column ids and alignments.');
+        else for (const [col, side] of Object.entries(aligns)) {
+          if (side === '') continue;
+          if (!Object.hasOwn(element.cols, col)) add(path, 'warning', `The column "${col}" in aligns is missing.`);
+          else if (!(TEXT_ALIGNMENTS as readonly unknown[]).includes(side))
+            add(path, 'warning', `Choose left, center, right or an empty string for the alignment of column "${col}".`);
+        }
+      }
       for (const [level, message] of [...tableColumnFindings(stored?.cols, element), ...tableTintFindings(stored?.fills, stored?.heat, element)]) add(path, level, message);
     }
     taken.add(element.id);
@@ -422,7 +473,7 @@ export function checkBoardDocuments(
     }
   }
   if (kept.length > MAX_BOARD_ELEMENTS) {
-    add(`${ELEMENTS_COLLECTION}/`, 'warning', `${kept.length} elements; a board shows at most ${MAX_BOARD_ELEMENTS}.`);
+    add(`${ELEMENTS_COLLECTION}/`, 'warning', `${kept.length} elements; a board shows at most ${MAX_BOARD_ELEMENTS.toLocaleString('en-US')}, across all its pages, and drops the rest.`);
   }
 
   // Arrow ends attach to boxes that exist.
@@ -436,6 +487,30 @@ export function checkBoardDocuments(
     }
   }
 
+  // An arrow shows only when both its ends are on one page.
+  const storedPage = (id: ElementId): string => {
+    const page = documents.get(`${ELEMENTS_COLLECTION}/${id}`)?.page;
+    return isPageId(page) ? page : FIRST_PAGE_ID;
+  };
+  for (const element of kept) {
+    if (element.type !== 'arrow') continue;
+    const [from, to] = arrowEndIds(element);
+    if (from === undefined || to === undefined || storedPage(from) === storedPage(to)) continue;
+    add(
+      `${ELEMENTS_COLLECTION}/${element.id}`,
+      'warning',
+      `It joins ${from} (page ${storedPage(from)}) and ${to} (page ${storedPage(to)}): an arrow joins two things on one page, so it shows on neither. Move one end's element to the other's page, or remove the arrow.`,
+    );
+  }
+
+  // Pages.
+  const pagesDocument = documents.get(BOARD_PAGES_PATH);
+  if (pagesDocument !== undefined) for (const [level, message] of pagesFindings(pagesDocument)) add(BOARD_PAGES_PATH, level, message);
+
+  // Snap to grid, set from the page for everyone.
+  const grid = documents.get(BOARD_GRID_PATH);
+  if (grid !== undefined && 'snap' in grid && typeof grid.snap !== 'boolean') add(BOARD_GRID_PATH, 'warning', '"snap" must be true or false: the board ignores it.');
+
   // Custom inks.
   const colors = documents.get(BOARD_INKS_PATH)?.colors;
   if (colors !== undefined) {
@@ -448,13 +523,6 @@ export function checkBoardDocuments(
         }
       }
     }
-  }
-
-  // Saved ideas.
-  for (const [path, value] of documents) {
-    if (!IDEA_DOCUMENT_PATTERN.test(path)) continue;
-    const problem = ideaDocumentProblem(value, path);
-    if (problem) add(path, 'error', `${problem.message.slice(path.length + 2)} The page drops the idea.`);
   }
 
   // Agent claims: `{}` ends one; one that still frames something should end once the work is written.

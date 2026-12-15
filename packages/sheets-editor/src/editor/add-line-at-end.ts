@@ -106,7 +106,6 @@ export function lineEditAfterEntry(
       select: 'placeChanged',
       done: ifQueuedRest.done ?? lineDone,
       entryBeforeLine: edit,
-      dropsWhatIsHeld: 'ifRefused',
     },
   };
 }

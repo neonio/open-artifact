@@ -16,6 +16,12 @@ export type KeyShortcutGroupName =
 /** The act of a row of the list of keys. */
 export type KeyShortcutAct =
   | 'listKeys'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'zoomToFullSize'
+  | 'askAgent'
+  | 'biggerText'
+  | 'smallerText'
   | 'find'
   | 'findNext'
   | 'findPrevious'
@@ -26,7 +32,6 @@ export type KeyShortcutAct =
   | 'copyLinkToSheet'
   | 'comment'
   | 'openMenu'
-  | 'searchMenu'
   | 'goToNextPart'
   | 'goToPartBefore'
   | 'closeWhatIsOpen'
@@ -128,6 +133,12 @@ export interface KeyShortcutRow {
   /** The keys mean nothing on a touch screen. */
   isNotForAFinger?: boolean;
   isOnlyWithComments?: boolean;
+  /** Shown only where the page zooms with keys of its own. */
+  isOnlyWithZoomKeys?: boolean;
+  /** Shown only where the agent can be asked from the page. */
+  isOnlyWithAskAgent?: boolean;
+  /** Shown only with the page's newer behaviour on. */
+  isOnlyWithPolish?: boolean;
 }
 export interface KeyShortcutGroup {
   group: KeyShortcutGroupName;
@@ -181,6 +192,24 @@ export const KEYS_LISTED: KeyShortcutGroup[] = [
         isForViewersToo: true,
       },
       {
+        does: 'zoomIn',
+        keys: ['cmd+plus'],
+        isForViewersToo: true,
+        isOnlyWithZoomKeys: true,
+      },
+      {
+        does: 'zoomOut',
+        keys: ['cmd+-'],
+        isForViewersToo: true,
+        isOnlyWithZoomKeys: true,
+      },
+      {
+        does: 'zoomToFullSize',
+        keys: ['cmd+0'],
+        isForViewersToo: true,
+        isOnlyWithZoomKeys: true,
+      },
+      {
         does: 'copyLinkToSheet',
         keys: ['alt+cmd+l'],
         isForViewersToo: true,
@@ -197,14 +226,15 @@ export const KEYS_LISTED: KeyShortcutGroup[] = [
         isForViewersToo: true,
       },
       {
+        does: 'askAgent',
+        keys: ["cmd+'"],
+        isForViewersToo: true,
+        isOnlyWithAskAgent: true,
+      },
+      {
         does: 'openMenu',
         keys: ['shift+f10'],
         isForViewersToo: true,
-      },
-      {
-        does: 'searchMenu',
-        keys: ['alt+/'],
-        isNotForAFinger: true,
       },
       {
         does: 'goToNextPart',
@@ -304,7 +334,6 @@ export const KEYS_LISTED: KeyShortcutGroup[] = [
       {
         does: 'goToCell',
         keys: ['ctrl+g'],
-        isNotForAFinger: true,
       },
       {
         does: 'showNextSheet',
@@ -604,6 +633,16 @@ export const KEYS_LISTED: KeyShortcutGroup[] = [
       {
         does: 'alignRight',
         keys: ['shift+cmd+r'],
+      },
+      {
+        does: 'biggerText',
+        keys: ['shift+cmd+.'],
+        isOnlyWithPolish: true,
+      },
+      {
+        does: 'smallerText',
+        keys: ['shift+cmd+,'],
+        isOnlyWithPolish: true,
       },
       {
         does: 'outerBorders',

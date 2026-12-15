@@ -10,18 +10,29 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { it } from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
+import { captureRecipe, areaScript } from '../packages/library-page/src/library/capture.ts';
 import { createTypeServer } from '../packages/type-server/src/server.ts';
-import { buttonNamed, checkFoldCard, clickOn, editorSuite, middleOf, publish, safariPinch, startWait, textIn, typeInto } from './lib/editor.mjs';
+import { buttonNamed, checkCanvasPinch, checkFoldCard, clickOn, editorSuite, middleOf, pinchOver, publish, safariPinch, startWait, textIn, typeInto } from './lib/editor.mjs';
 import { blockFont } from './lib/font.mjs';
-import { zipNames } from './lib/downloads.mjs';
+import { screenshots } from './lib/browser.mjs';
+import { readZip } from '../packages/server-sdk/src/zip.ts';
+import { filesIn, nextDownload, zipNames } from './lib/downloads.mjs';
 import { png, until } from './lib/http.mjs';
 import { copyFixture, fixtures, repoRoot, tmpDir } from './lib/target.mjs';
+import { assertMarkInHeader, drawnAt } from './lib/annotate-drawing.mjs';
+import { walkAnnotateKeys } from './lib/annotate-keys.mjs';
 
 const T = { timeout: 90000 };
+const shots = screenshots();
 // The cases in Chrome run in three parts side by side: this file is part 1, and design-2.test.mjs and
 // design-3.test.mjs import it as `design.test.mjs?part=2` and `?part=3` (see editorSuite in lib/editor.mjs).
 const PART = { index: Number(new URL(import.meta.url).searchParams.get('part') ?? 1), of: 3 };
 const BOARD = 'project/Main.dc.html';
+// The Shell's comments button (over a Design it reads "Comment or mark").
+const COMMENTS_BUTTON = "document.querySelector('[data-comments-button] button')";
+// Comment mode is off: said in the Shell, since a frame without the capture layer would say so of any frame.
+const COMMENTS_OFF = "document.querySelector('[data-comments-button] button')?.getAttribute('aria-pressed') === 'false'";
 const canvasOf = root => JSON.parse(fs.readFileSync(path.join(root, 'project', 'canvas.json'), 'utf8'));
 /**
  * Ctrl+wheel from zoom `from` to `to` at (x, y): one wheel event zooms by exp(-deltaY × 0.01), at most 1.25× (zooming
@@ -37,12 +48,11 @@ async function ctrlWheelZoom(page, from, to, x = 720, y = 450) {
 const titleAction = (file, action) => `document.querySelector('[data-board-title="${file}"] [data-board-action="${action}"]')`;
 /** The artboard's EDIT (or STOP) control: shown while it plays. */
 const playingShown = file => `(${titleAction(file, 'play')})?.textContent.trim().match(/^(Edit|Stop)$/) != null`;
-/** Opens the artboard title's PLAY menu and picks `item` ('Play on canvas' or 'Play full screen'). */
+/** Plays the artboard from its title: `item` 'Play on canvas' (the play button) or 'Play full screen' (the expand button). */
 async function playFromTitle(page, file, item = 'Play on canvas') {
-  await page.evaluate(`${titleAction(file, 'play')}.click()`);
-  const row = `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === ${JSON.stringify(item)})`;
-  assert.ok(await page.waitFor(row), `the PLAY menu offers ${item}`);
-  await page.evaluate(`${row}.click()`);
+  const button = titleAction(file, item === 'Play full screen' ? 'expand' : 'play');
+  assert.ok(await page.waitFor(button), `the title offers ${item}`);
+  await page.evaluate(`${button}.click()`);
 }
 
 // In the page: `__record(w, h, name)` makes a one-second webm; `__clip` is a 160 × 90 one; `__drop(files, x, y)` drops
@@ -94,7 +104,7 @@ const VIDEO_KIT = `(async () => {
 })()`;
 
 // Run the real frame shell and its daemon with the installed type under test.
-async function withDesignShell(ctx, root, ready, check) {
+async function withDesignShell(ctx, root, ready, check, { before } = {}) {
   const home = tmpDir('design-frame-shell');
   const env = {
     ...process.env, HOME: ctx.userHome, OPEN_ARTIFACTS_HOME: home, OPEN_ARTIFACTS_PORT: '0',
@@ -105,13 +115,14 @@ async function withDesignShell(ctx, root, ready, check) {
   const bin = path.join(repoRoot, 'packages/daemon/src/bin/open-artifacts.ts');
   const run = (...args) => promisify(execFile)(process.execPath, [bin, ...args], { cwd: repoRoot, env, timeout: 30000 });
   try {
+    await before?.(run);
     const { stdout } = await run('artifact', JSON.stringify({ action: 'publish', type_url: 'open-artifacts://type/design', folder: root, title: 'Design test' }), '--workspace', path.dirname(root));
     const browser = await ctx.browser();
     await browser.downloadsTo(ctx.downloads);
     const page = await browser.load(JSON.parse(stdout).view_url, { ready });
     try {
       assert.ok(await page.waitFor(ready), 'Design loaded in the frame shell');
-      await check(page);
+      await check(page, { browser, url: JSON.parse(stdout).view_url });
     } finally { await page.close(); }
   } finally { await run('daemon', 'stop'); }
 }
@@ -203,7 +214,7 @@ async function refuseLongComment(shell, root) {
 
 async function postShellComment(shell, root) {
   assert.ok(await shell.waitFor("document.querySelector('[data-comments-button]')"));
-  await clickOn(shell, buttonNamed('Comments'));
+  await clickOn(shell, COMMENTS_BUTTON);
   assert.ok(await shell.waitFor("document.querySelector('[data-comment-capture]')"));
   const point = await shell.evaluate(`(() => {
     const r = document.querySelector('iframe').getBoundingClientRect();
@@ -234,7 +245,7 @@ async function postShellComment(shell, root) {
     assert.equal(after.height, before.height);
     if (deltaY === -24) assert.ok(Math.abs(after.left - before.left) > 0.5 || Math.abs(after.top - before.top) > 0.5, 'the pin follows the anchor during zoom');
   }
-  await clickOn(shell, buttonNamed('Comment options'));
+  await clickOn(shell, buttonNamed('More comment options'));
   await clickOn(shell, "[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.includes('Show all comments'))");
   assert.ok(await shell.waitFor("document.querySelector('[data-comments-panel-layer]')?.shadowRoot?.querySelector('[data-comments-panel]')?.innerText.includes('Frame shell review')"));
 }
@@ -259,6 +270,24 @@ editorSuite({
   },
 
   offline(ctx) {
+    it('multi-screen guide matches its working project, and check warns on each reversed import', T, async () => {
+      const guide = fs.readFileSync(path.join(ctx.typeDir, 'reference/prototypes.md'), 'utf8');
+      const blocks = [...guide.matchAll(/^`([\w.]+)`\r?\n\r?\n```(?:json|html)\r?\n([\s\S]*?)^```/gm)];
+      const dir = path.join(fixtures, 'design-prototype/project');
+      assert.deepEqual(blocks.map(([, file]) => file).sort(), fs.readdirSync(dir).sort());
+      for (const [, file, body] of blocks) assert.equal(body, fs.readFileSync(path.join(dir, file), 'utf8'), file);
+      const clean = await ctx.cli.run(['check', path.join(fixtures, 'design-prototype'), '--json']);
+      assert.equal(clean.code, 0, clean.stdout);
+      assert.deepEqual(clean.json.findings, []);
+      const wrapped = await ctx.cli.run(['check', path.join(fixtures, 'design-wrappers'), '--json']);
+      assert.equal(wrapped.code, 0, wrapped.stdout);
+      assert.deepEqual(wrapped.json.findings.map(f => f.file).sort(), ['Cart.dc.html', 'Detail.dc.html', 'Home.dc.html']);
+      for (const finding of wrapped.json.findings) {
+        assert.equal(finding.level, 'warning');
+        assert.match(finding.message, /Main\.dc\.html.*reference\/prototypes\.md/);
+      }
+    });
+
     it('check names the support.js line a board leaves out', T, async () => {
       const bad = path.join(tmpDir('design-nosupport'), 'artifact');
       ctx.spec.broken(ctx, bad);
@@ -371,6 +400,171 @@ editorSuite({
       });
     });
 
+    // A link card is titled by what it opens, as the host says; its stored title is not kept.
+    it('a link card shows the title and kind of the artifact it opens, looked up through the Shell', T, async () => {
+      const { root } = await ctx.openNew('linked');
+      const deck = tmpDir('linked-deck');
+      copyFixture('design', deck);
+      fs.writeFileSync(path.join(deck, BOARD), fs.readFileSync(path.join(deck, BOARD), 'utf8').replaceAll('Smoke canvas', 'Spring menu'));
+      await withDesignShell(ctx, root, `document.querySelector('[data-note="deck"] [data-link-title]')?.textContent === 'Spring menu deck'`, async page => {
+        // The editor is a frame of the Shell: ask every frame.
+        const read = async (expression) => (await page.evaluateAll(`(() => { try { return ${expression}; } catch { return null; } })()`)).find((value) => value !== null && value !== undefined);
+        assert.equal(await read(`document.querySelector('[data-note="deck"] [data-link-subtitle]').textContent`), 'Design');
+        assert.equal(await read(`document.querySelector('[data-note="deck"] [data-link-kind]').dataset.linkKind`), 'design');
+        assert.equal(await read(`document.querySelector('[data-note="deck"] a').getAttribute('aria-label')`), 'Open Spring menu deck');
+        assert.equal(await read(`document.querySelector('[data-note="lost"] [data-link-title]').textContent`), 'Doc');
+        const top = await page.evaluate(`document.querySelector('iframe[name="open-artifacts-shell"]').getBoundingClientRect().top`);
+        const [left, y] = await read(`(r => [r.left + 14, r.top + 20])(document.querySelector('[data-note="deck"]').getBoundingClientRect())`);
+        await page.click(left, y + top);
+        const toggle = async label => {
+          const control = `[...document.querySelectorAll('[data-note-bar=deck] button')].find(b => b.textContent.trim() === '${label}')`;
+          assert.ok(await page.waitFor(`!!${control}`, 4500), label);
+          await page.evaluateAll(`${control}?.click()`);
+        };
+        await toggle('Show in page');
+        const live = `document.querySelector('[data-note="deck"] iframe')`;
+        assert.ok(await page.waitFor(`${live}?.inert === true`), 'show the linked page in view-only mode');
+        assert.ok(await page.waitFor(`document.querySelector('h1')?.textContent === 'Spring menu'`, 10000), 'the linked page loaded');
+        await toggle('Allow edits');
+        assert.ok(await page.waitFor(`${live}?.inert === false`));
+        await shots(page, 'linked.png');
+        await toggle('Show as card');
+        assert.ok(await page.waitFor(`document.querySelector('[data-note="deck"] [data-link-title]')?.textContent === 'Spring menu deck'`));
+        assert.ok(await until(() => !canvasOf(root).notes.deck.live && canvasOf(root).notes.deck.h === 112, 6000));
+        // A pasted local artifact starts as a card. Only the explicit offer opens the preview.
+        await page.press('Escape');
+        const paste = async href => page.evaluateAll(`(() => {
+          if (!document.querySelector('[data-note="deck"]')) return;
+          const data = new DataTransfer();
+          data.setData('text/plain', ${JSON.stringify(href)});
+          document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
+        })()`);
+        const { href } = canvasOf(root).notes.deck;
+        await paste(href);
+        const offer = `[...document.querySelectorAll('[data-toast] button')].find(b => b.textContent === 'Show in page')`;
+        assert.ok(await page.waitFor(`!!${offer}`, 5500), 'the editor offers a live view after paste');
+        const pasted = () => Object.keys(canvasOf(root).notes).find(id => id !== 'deck' && canvasOf(root).notes[id].href === href);
+        assert.ok(await until(pasted, 6000));
+        const copy = pasted();
+        assert.equal(canvasOf(root).notes[copy].live, undefined);
+        await page.evaluateAll(`${offer}?.click()`);
+        assert.ok(await page.waitFor(`document.querySelector('[data-note="${copy}"] iframe')?.inert === true`, 5500), 'pasted link starts read-only');
+        assert.ok(await until(() => canvasOf(root).notes[copy]?.live?.editable === false, 6000));
+        await page.press('Escape');
+        await paste('https://example.org/articles/notes');
+        assert.ok(await until(() => Object.values(canvasOf(root).notes).some(n => n.kind === 'title1' && n.text === 'https://example.org/articles/notes'), 6000), 'other addresses still paste as text');
+        assert.deepEqual(page.problems, []);
+      }, {
+        before: async run => {
+          const { stdout } = await run('artifact', JSON.stringify({ action: 'publish', type_url: 'open-artifacts://type/design', folder: deck, title: 'Spring menu deck' }), '--workspace', path.dirname(deck));
+          const canvas = canvasOf(root);
+          canvas.notes.deck = { x: 0, y: 660, kind: 'link', href: JSON.parse(stdout).view_url, linkKind: 'slides', title: 'Old name' };
+          canvas.notes.lost = { x: 980, y: 660, kind: 'link', href: 'http://localhost:1/a/art_gone000000001', linkKind: 'doc' };
+          fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+        },
+      });
+    });
+
+    // Cursor chat: `/` opens a line at the pointer that another viewer sees beside this viewer's cursor; left alone, it closes and says so.
+    it('cursor chat: / opens a line another viewer sees by the pointer; left alone it fades, closes and says so', T, async () => {
+      const root = tmpDir('design-cursor-chat');
+      copyFixture('design', root);
+      const board = `document.querySelector('[data-board-title="Main.dc.html"]')`;
+      await withDesignShell(ctx, root, board, async (page, { browser, url }) => {
+        const other = await browser.load(url, { ready: board });
+        try {
+          const shellTop = async tab => tab.evaluate(`document.querySelector('iframe[name="open-artifacts-shell"]').getBoundingClientRect().top`);
+          // The editors are inside the Shell's frame: read them in every frame.
+          const read = async (tab, expression) => (await tab.evaluateAll(`(() => { try { return ${expression}; } catch { return null; } })()`)).find(v => v !== null && v !== undefined && v !== false);
+          assert.ok(await until(async () => Boolean(await read(page, `document.querySelector('[data-collab-card]') && document.querySelectorAll('[data-collab-card] .rounded-full').length > 0`)), 15000), 'the first tab sees the other viewer');
+          const top = await shellTop(page);
+          await page.cdp('Page.bringToFront', {});
+          await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 500, y: top + 420 });
+          await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 520, y: top + 440 });
+          // The keys go where the focus is: put it on the canvas first (a click on bare canvas).
+          await page.click(520, top + 440);
+          await page.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 520, y: top + 440 });
+          await page.type('/');
+          assert.ok(await until(async () => Boolean(await read(page, `document.activeElement?.getAttribute('aria-label') === 'Cursor chat'`)), 5000), 'the line opened with the focus in it');
+          await page.cdp('Input.insertText', { text: 'Look at this' });
+          assert.ok(await until(async () => Boolean(await read(other, `[...document.querySelectorAll('[data-peer-line]')].some(e => e.textContent === 'Look at this')`)), 8000), 'the other viewer sees the line by the pointer');
+          await page.press('Enter');
+          assert.equal(await read(page, `document.querySelector('[data-cursor-chat] input')?.value === ''`), true, 'Enter clears the field');
+          assert.ok(await read(other, `[...document.querySelectorAll('[data-peer-line]')].some(e => e.textContent === 'Look at this')`), 'the sent line stays up');
+          // Left alone: it fades, closes, says so, and the others see the name again.
+          assert.ok(await until(async () => Boolean(await read(page, `[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes('Cursor chat closed'))`)), 9000), 'it said the chat closed');
+          assert.ok(await until(async () => !(await read(page, `!!document.querySelector('[data-cursor-chat]')`)), 3000), 'the line closed');
+          assert.ok(await until(async () => !(await read(other, `!!document.querySelector('[data-peer-line]')`)), 8000), 'the other viewer no longer sees the line');
+          // Escape with words clears them; with none, it closes at once.
+          await page.type('/');
+          assert.ok(await until(async () => Boolean(await read(page, `document.activeElement?.getAttribute('aria-label') === 'Cursor chat'`)), 5000), 'the line opened again');
+          await page.cdp('Input.insertText', { text: 'Hi' });
+          await page.press('Escape');
+          assert.equal(await read(page, `document.querySelector('[data-cursor-chat] input')?.value === ''`), true, 'Escape cleared the words');
+          await page.press('Escape');
+          assert.ok(await until(async () => !(await read(page, `!!document.querySelector('[data-cursor-chat]')`)), 3000), 'a second Escape closed it');
+        } finally { await other.close(); }
+      });
+    });
+
+    // The Theme tab: the artboards' colors by role, a status row per meaning and part, and a design system's themes as
+    // looks; picking one recolors every use, takes the system's type weights and is remembered, all as one undo step.
+    it('Theme tab: status rows by meaning and part; picking a dark theme recolors, keeps text readable and is one undo step', T, async () => {
+      const PILLS = '<div style="display: flex; gap: 8px"><span style="background: #dcfce7; color: #166534; padding: 2px 6px">Saved</span><span style="background: #fee2e2; color: #991b1b; padding: 2px 6px">Failed</span><span style="background: #16a34a; color: #ffffff; padding: 2px 6px">OK</span></div>';
+      const { root, url } = await ctx.openNew('theme-looks', (_ctx, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8').replace('</p>', `</p>${PILLS}`));
+        const tokens = (name, light, dark) => ({ name, value: { light, dark } });
+        fs.mkdirSync(path.join(root, 'project/ds/harbor'), { recursive: true });
+        fs.writeFileSync(path.join(root, 'project/ds/harbor/tokens.json'), JSON.stringify({
+          color: {
+            themes: [{ id: 'light', name: 'Light' }, { id: 'dark', name: 'Dark' }],
+            tokens: [
+              tokens('bg', '#fbfbf8', '#14161a'), tokens('ink', '#000000', '#f2f2f2'), tokens('primary', '#1f6feb', '#58a6ff'),
+              tokens('success', '#16a34a', '#3fb950'), tokens('success-soft', '#dcfce7', '#0f2d1a'), tokens('success-text', '#166534', '#7ee2a0'),
+              tokens('danger', '#dc2626', '#f85149'), tokens('danger-soft', '#fee2e2', '#3a1212'), tokens('danger-text', '#991b1b', '#ffa198'),
+            ],
+          },
+          type: { families: { sans: 'system-ui, sans-serif' }, groups: [{ name: 'Text', family: 'sans', styles: [{ name: 'body', fontSize: '15px', lineHeight: '22px', fontWeight: 400 }] }] },
+        }));
+        fs.writeFileSync(path.join(root, 'project/ds/harbor/README.md'), '# Harbor\n');
+        const canvas = canvasOf(root);
+        canvas.designSystems = [{ title: 'Harbor - design system', namespace: 'harbor', artifact: 'designs/harbor', version: null, copiedAt: '2026-12-01T00:00:00Z' }];
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const row = label => `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(label + ': ')}))?.getAttribute('aria-label')`;
+      try {
+        await page.evaluate(`document.querySelector('button[aria-label="Show the properties panel"]')?.click()`);
+        await clickOn(page, `[...document.querySelectorAll('[role=tab]')].find(t => t.textContent.trim() === 'Theme')`, 'the Theme tab');
+        // Colors starts closed.
+        assert.ok(await page.waitFor(`!!${buttonNamed('Expand Colors')}`, 8000), 'the Colors section starts closed');
+        await clickOn(page, buttonNamed('Expand Colors'));
+        assert.ok(await page.waitFor(`${row('Error tint')} === 'Error tint: danger-soft'`, 8000), 'a status tint reads as its token');
+        assert.equal(await page.evaluate(row('Success text')), 'Success text: success-text');
+        assert.equal(await page.evaluate(row('Background')), 'Background: bg');
+        assert.ok(await page.evaluate(`!!${buttonNamed('Design system: Harbor, Light')}`), 'the artboard reads as the Light theme of Harbor');
+        const before = boardText();
+        await clickOn(page, buttonNamed('Design system: Harbor, Light'));
+        await clickOn(page, buttonNamed('Harbor, Dark'));
+        assert.ok(await until(() => /background: #14161a/.test(boardText()), 10000), 'the background took the dark color');
+        const dark = boardText();
+        assert.match(dark, /background: #0f2d1a; color: #7ee2a0/, 'a status tint and its text took theirs');
+        assert.match(dark, /background: #3fb950; color: #14161a/, 'white on the new green, which the theme gives no color, was made readable');
+        assert.match(dark, /<h1[^>]*font-weight: 400/, 'the heading took the system’s weight');
+        assert.match(dark, /<!--dc-theme \[\{"look":"harbor\/dark"/, 'the look is remembered');
+        const swatch = label => `[...document.querySelectorAll('button')].find(b => (b.getAttribute('aria-label') ?? '').startsWith(${JSON.stringify(label + ': ')}))?.querySelector('[style*="background"]')?.style.background ?? ''`;
+        assert.ok(await page.waitFor(`${swatch('Error tint')}.includes('rgb(58, 18, 18)')`, 8000), 'the rows show the new colors');
+        assert.equal(await page.evaluate(row('Error tint')), 'Error tint: #3A1212', 'a color no swatch has shows as its hex');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes('Theme changed on one artboard.'))`, 5000), 'it says what it did');
+        await page.press('z', mod);
+        assert.ok(await until(() => boardText() === before, 10000), 'one undo takes the whole look back');
+      } finally { await page.close(); }
+    });
+
     for (const renderer of ['default', 'dom']) {
       it(`link cards and prototype navigation in the ${renderer} canvas`, T, async () => {
         const { root, url } = await ctx.openNew('prototype', (_ctx, root) => {
@@ -380,7 +574,7 @@ editorSuite({
           Object.assign(entry, { is_interactive: true, guides: [{ kind: 'columns', count: 3 }, { kind: 'rows', hidden: true }] });
           canvas.boards['Next.dc.html'] = { ...entry, title: 'Next', x: 960, guides: [] };
           canvas.order.push('Next.dc.html');
-          canvas.notes.deck = { x: 0, y: 660, kind: 'link', title: 'Menu deck', href: 'https://example.com/menu' };
+          canvas.notes.deck = { x: 0, y: 660, kind: 'link', title: 'Menu deck', href: 'https://example.com/menu?k=1', linkKind: 'slides' };
           fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
           const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
           fs.writeFileSync(path.join(root, BOARD), source.replace('</p>', '</p><a href="Next.dc.html">Continue</a>'));
@@ -391,8 +585,16 @@ editorSuite({
         if (renderer === 'dom') address.searchParams.set('open_artifacts_engine', 'off');
         const page = await browser.load(address.href, { ready: textIn('Smoke canvas') });
         try {
-          assert.ok(await page.waitFor(textIn('Menu deck')));
+          // A card is titled by what it opens: no host here says, so its kind, with the address under it.
+          assert.ok(await page.waitFor(textIn('Slide deck')));
+          assert.equal(await page.evaluate(`document.querySelector('[data-note="deck"]').textContent.includes('Menu deck')`), false);
+          assert.ok(await page.waitFor(textIn('https://example.com/menu') + ` && !document.querySelector('[data-note="deck"]').textContent.includes('k=1')`));
           assert.equal(await page.evaluate("document.querySelectorAll('[data-layout-guide]').length"), 1);
+          await page.press('g', { shift: true });
+          assert.ok(await page.waitFor(`!document.querySelector('[data-layout-guide]')`), 'the global setting hides every guide');
+          assert.equal(canvasOf(root).boards['Main.dc.html'].guides[0].hidden, undefined);
+          await page.press('g', { shift: true });
+          assert.ok(await page.waitFor(`document.querySelectorAll('[data-layout-guide]').length === 1`));
           await playFromTitle(page, 'Main.dc.html');
           assert.ok(await page.waitFor(`${playingShown('Main.dc.html')} && !document.querySelector('[data-layout-guide]')`));
           const at = await page.evaluate(`(() => {
@@ -410,14 +612,28 @@ editorSuite({
           await clickOn(page, buttonNamed('Properties'));
           await clickOn(page, buttonNamed('Hide guide'));
           assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].guides[0].hidden, 10000));
+          assert.ok(await page.waitFor(textIn('Columns guide hidden'), 3000));
+          await page.press('g', { shift: true });
+          assert.ok(await page.waitFor(textIn('Layout guides hidden'), 3000));
+          await page.press('g', { shift: true });
+          assert.ok(await page.waitFor(textIn('Layout guides shown'), 3000));
+          assert.equal(await page.evaluate("document.querySelectorAll('[data-layout-guide]').length"), 0);
+          await clickOn(page, buttonNamed('Show guide'));
+          assert.ok(await until(() => !canvasOf(root).boards['Main.dc.html'].guides[0].hidden, 10000));
           await page.evaluate(`(${buttonNamed('Add guide')}).scrollIntoView({ block: 'center' })`);
           await clickOn(page, buttonNamed('Add guide'));
           assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].guides.length === 3, 10000));
+          assert.ok(await page.waitFor(textIn('Columns guide added'), 3000));
+          await page.evaluate(`(${buttonNamed('Remove guide')}).scrollIntoView({ block: 'center' })`);
+          await clickOn(page, buttonNamed('Remove guide'));
+          assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].guides[0]?.kind === 'rows', 10000));
+          assert.ok(await page.waitFor(textIn('Columns guide removed'), 3000));
           await clickOn(page, buttonNamed('Close panel'));
           if (renderer === 'dom') return;
-          // Exports and comments are the Shell's; the foot toolbar's own Comment is the only one.
-          assert.equal(await page.evaluate(`document.querySelector('[aria-label="Export"],[aria-label="Export canvas"]') !== null || [...document.querySelectorAll('[aria-label="Comment"]')].some((b) => !b.closest('[aria-label="Canvas tools"]'))`), false);
-          await withDesignShell(ctx, root, textIn('Menu deck'), async shell => {
+          // The editor only offers comments in Canvas tools and on the selected artboard.
+          assert.ok(await page.waitFor(`document.querySelector('[data-selection-bar] [data-comment-selection]')`, 3000));
+          assert.equal(await page.evaluate(`document.querySelector('[aria-label="Export"],[aria-label="Export canvas"]') !== null || [...document.querySelectorAll('[aria-label="Comment"]')].some((b) => !b.closest('[aria-label="Canvas tools"], [data-selection-bar]'))`), false);
+          await withDesignShell(ctx, root, textIn('Slide deck'), async shell => {
             const dir = ctx.downloads;
             await shellExport(shell, 'HTML · Standalone web page (all artboards on this page)');
             const file = path.join(dir, 'Smoke canvas.html');
@@ -458,6 +674,109 @@ editorSuite({
         } finally { await page.close(); }
       });
     }
+
+    const shopFrame = name => `document.querySelector('iframe[data-board="${name}.dc.html"]')`;
+    const shopDoc = name => `${shopFrame(name)}?.contentDocument`;
+    const shopText = (name, text) => `${shopDoc(name)}?.body?.textContent.includes(${JSON.stringify(text)})`;
+    const shopPoint = (page, name, selector) => page.evaluate(`(() => {
+      const frame = ${shopFrame(name)};
+      const bounds = frame.getBoundingClientRect();
+      const box = frame.contentDocument.querySelector('${selector}').getBoundingClientRect();
+      const scale = bounds.width / frame.offsetWidth;
+      return [bounds.left + (box.left + box.width / 2) * scale, bounds.top + (box.top + box.height / 2) * scale];
+    })()`);
+    const main = shopDoc('Main');
+    const secondPrint = `${main}?.querySelectorAll('button')[1]`;
+
+    it('multi-screen shop previews each board, passes the chosen print back and forth and retains a draft', T, async () => {
+      const { url } = await ctx.openNew('print-shop', (_, root) => copyFixture('design-prototype', root));
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: shopText('Main', 'After Rain') });
+      try {
+        assert.ok(await page.waitFor(shopText('List', 'After Rain')), 'List previews both prints');
+        assert.ok(await page.waitFor(shopText('Detail', 'High Tide')), 'Detail previews its own sample');
+        await playFromTitle(page, 'Main.dc.html');
+        assert.ok(await page.waitFor(playingShown('Main.dc.html')));
+        const openSecond = async () => {
+          assert.ok(await page.waitFor(`${secondPrint}?.textContent.includes("After Rain")`));
+          await page.evaluate(`${secondPrint}.click()`);
+          assert.ok(await page.waitFor(`${main}?.querySelector("input") && ${shopText('Main', 'After Rain')}`), 'the chosen object reached Detail');
+        };
+        await openSecond();
+        await page.click(...await shopPoint(page, 'Main', 'input'));
+        await page.type('For Mia');
+        const draft = `${main}?.querySelector('input')?.value === 'For Mia'`;
+        assert.ok(await page.waitFor(draft));
+        await page.evaluate(`${main}.querySelector('button').click()`);
+        await openSecond();
+        assert.ok(await page.waitFor(draft), 'Main kept the note when Detail unmounted');
+        await page.evaluate(`${main}.querySelector('button:last-child').click()`);
+        assert.ok(await page.waitFor(shopText('Main', 'Bag (1)')), 'the callback updated the bag and returned to List');
+        assert.ok(await page.waitFor(shopText('List', 'Bag (0)')), 'the independent List preview is unchanged');
+        await page.evaluate(`${titleAction('Main.dc.html', 'play')}.click()`);
+        await clickOn(page, `document.querySelector('button[aria-label^="Pages:"]')`);
+        await clickOn(page, `document.querySelector('[data-page-row] > button[aria-label^="Components,"]')`);
+        assert.ok(await page.waitFor(shopText('Card', 'Quiet Shore')), 'the shared card renders on its own page');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('multi-screen shop fills a missing screen at hint-size without reloading Main', T, async () => {
+      const write = (root, file) => fs.copyFileSync(path.join(fixtures, 'design-prototype/project', file), path.join(root, 'project', file));
+      const { root, url } = await ctx.openNew('shop-arriving', (_, root) => {
+        fs.mkdirSync(path.join(root, 'project'));
+        write(root, 'canvas.json');
+        write(root, 'Main.dc.html');
+      });
+      const placeholder = name => `(() => {
+        const box = ${main}?.querySelector('[data-dc-placeholder="${name}"]');
+        return box?.offsetWidth === 390 && box.offsetHeight === 844;
+      })()`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: placeholder('List') });
+      try {
+        assert.ok(await page.waitFor(placeholder('List')), 'Main can be written first');
+        assert.equal(await page.evaluate(`${main}.querySelector('[data-dc-errors]')?.textContent`), undefined);
+        write(root, 'List.dc.html');
+        write(root, 'Card.dc.html');
+        assert.ok(await page.waitFor(shopText('Main', 'After Rain')));
+        await playFromTitle(page, 'Main.dc.html');
+        assert.ok(await page.waitFor(playingShown('Main.dc.html')));
+        await page.evaluate(`window.shopDocument = ${main}; ${secondPrint}.click()`);
+        assert.ok(await page.waitFor(placeholder('Detail')), 'the missing detail reserves the full screen');
+        write(root, 'Detail.dc.html');
+        assert.ok(await page.waitFor(`${main}?.querySelector("input") && ${shopText('Main', 'After Rain')}`), 'the screen arrived with its selection');
+        assert.equal(await page.evaluate(`window.shopDocument === ${main}`), true);
+        assert.equal(await page.evaluate(`${main}.querySelector('[data-dc-errors]')?.textContent`), undefined);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('multi-screen shop fills a picture slot on Detail and shows the same picture inside Main', T, async () => {
+      const { root, url } = await ctx.openNew('shop-picture', (_, root) => copyFixture('design-prototype', root));
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: shopText('Detail', 'Studio photo') });
+      try {
+        const [x, y] = await shopPoint(page, 'Detail', '[data-picture-slot]');
+        await page.evaluate(`(() => {
+          const dataTransfer = new DataTransfer();
+          dataTransfer.items.add(new File([new Uint8Array(${JSON.stringify([...png([24, 64, 42])])})], 'studio.png', { type: 'image/png' }));
+          document.querySelector('[data-canvas-surface]').dispatchEvent(new DragEvent('drop', {
+            dataTransfer, bubbles: true, cancelable: true,
+            clientX: ${x}, clientY: ${y},
+          }));
+        })()`);
+        const detail = () => fs.readFileSync(path.join(root, 'project/Detail.dc.html'), 'utf8');
+        const src = () => /<img [^>]*src="(\/_blob\/[0-9a-f]{32})"/.exec(detail())?.[1];
+        assert.ok(await until(src, 15000), detail());
+        assert.doesNotMatch(detail(), /data-picture-slot/);
+        await playFromTitle(page, 'Main.dc.html');
+        assert.ok(await page.waitFor(playingShown('Main.dc.html')));
+        assert.ok(await page.waitFor(secondPrint));
+        await page.evaluate(`${secondPrint}.click()`);
+        const img = `${main}?.querySelector('img')`;
+        assert.ok(await page.waitFor(`${img}?.naturalWidth > 0`), 'Main loaded the uploaded picture');
+        assert.equal(await page.evaluate(`${img}.getAttribute('src')`), src());
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
 
     // 2026-11-28 (#56): playing a board again kept the state of the last run (a counter stayed at 3).
     it('Play on canvas starts a prototype over, also when a link comes back to it', T, async () => {
@@ -543,14 +862,15 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       try {
         const inFrame = (file, code) => `(() => { const doc = document.querySelector('iframe[data-board="${file}"]')?.contentDocument; return doc ? ${code} : undefined; })()`;
         const shown = `[...document.querySelectorAll('[data-board-title]')].map((e) => e.getAttribute('data-board-title')).sort().join()`;
-        const view = (value) => page.evaluate(`document.querySelector('[data-testid="dc-view"] [data-view="${value}"]').click()`);
+        const play = `document.querySelector('button[aria-label="Play"]')`;
+        const back = `document.querySelector('button[aria-label="Back to canvas"]')`;
         const screenIs = (title) => `!!document.querySelector('button[aria-label^="Screen: ${title}."]')`;
         const tools = `!!document.querySelector('[role=toolbar][aria-label="Canvas tools"]')`;
         const fit = (label) => page.evaluate(`[...document.querySelectorAll('[role=radiogroup][aria-label="Artboard size"] [role=radio]')].find((b) => b.textContent.trim() === '${label}').click()`);
 
         assert.ok(await page.waitFor(tools), 'the tools sit in the foot toolbar');
-        assert.ok(await page.waitFor(`document.querySelector('[data-testid="dc-view"] [data-view="canvas"]').getAttribute('aria-checked') === 'true'`), 'the canvas view is on');
-        await view('prototype');
+        assert.ok(await page.waitFor(`!!${play} && !${back}`), 'the canvas offers Play');
+        await page.evaluate(`${play}.focus(); ${play}.click()`);
         assert.ok(await page.waitFor(screenIs('Start')), 'Prototype view starts on the first screen');
         assert.ok(await page.waitFor(`${shown} === 'Main.dc.html'`), 'only the screen shows');
         assert.ok(await page.waitFor(inFrame('Main.dc.html', `!!doc.getElementById('bump')`)), 'the screen runs');
@@ -561,10 +881,21 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(screenIs('Next')), 'a link shows the screen it goes to');
         assert.ok(await page.waitFor(`${shown} === 'Next.dc.html'`), 'and only that screen');
 
+        const reset = `document.querySelector('button[aria-label="Reset prototype"]')`;
+        assert.ok(await page.waitFor(`!!${reset}`), 'Prototype view offers Reset prototype');
+        assert.ok(await page.waitFor(inFrame('Next.dc.html', `!!doc.getElementById('bump')`)), 'the second screen runs');
+        await page.evaluate(inFrame('Next.dc.html', `doc.getElementById('bump').click()`));
+        assert.ok(await page.waitFor(inFrame('Next.dc.html', `doc.getElementById('count').textContent === 'Clicks: 1'`)), 'the second screen plays');
+        await page.evaluate(`${reset}.click()`);
+        assert.ok(await page.waitFor(screenIs('Start')), 'Reset prototype goes back to the screen the run started on');
+        assert.ok(await page.waitFor(inFrame('Main.dc.html', `doc.getElementById('count')?.textContent === 'Clicks: 0'`)), 'which starts over');
+        await page.evaluate(inFrame('Main.dc.html', `doc.getElementById('go').click()`));
+        assert.ok(await page.waitFor(screenIs('Next')), 'a link shows the next screen again');
+
         await page.evaluate(`document.querySelector('button[aria-label^="Screen: Next."]').click()`);
         assert.ok(await page.waitFor(`document.querySelectorAll('[role=menuitemcheckbox], [role=menuitemradio], [role=menuitem]').length > 0`), 'the screens menu opened');
         const items = await page.evaluate(`[...document.querySelectorAll('[role=menuitemcheckbox], [role=menuitemradio], [role=menuitem]')].map((e) => e.textContent.trim())`);
-        assert.deepEqual(items, ['Start', 'Next'], 'the menu lists the interactive artboards, not the static one');
+        assert.deepEqual(items, ['Start', 'Next', 'Static'], 'static and interactive screens share the picker');
         await page.press('Escape');
 
         await fit('Fill');
@@ -576,7 +907,8 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
 
         await page.evaluate(`document.querySelector('button[aria-label="Show the properties panel"]').click()`);
         assert.ok(await page.waitFor(`!document.querySelector('[role=radiogroup][aria-label="Artboard size"]')`), 'opening the panel stops the screen to edit it');
-        await view('canvas');
+        assert.ok(await page.waitFor(`!!document.querySelector('button[aria-label^="Zoom "]')`));
+        await page.evaluate(`${back}.click()`);
         assert.ok(await page.waitFor(`${shown} === 'Main.dc.html,Next.dc.html,Static.dc.html'`), 'Canvas shows every artboard of the page again');
         assert.ok(await page.waitFor(`!!document.querySelector('button[aria-label^="Pages:"]')`), 'with the page switcher');
         assert.deepEqual(page.problems, []);
@@ -598,26 +930,27 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: titleAction('Static.dc.html', 'export') });
       try {
         const actions = file => page.evaluate(`[...document.querySelectorAll('[data-board-title="${file}"] [data-board-action]')].map(b => b.dataset.boardAction).join()`);
-        assert.equal(await actions('Main.dc.html'), 'tweaks,export,play', 'an interactive artboard offers Tweaks, Export and PLAY');
+        assert.equal(await actions('Main.dc.html'), 'tweaks,expand,export,reset,play', 'an interactive artboard offers Tweaks, Play full screen, Export, Reset prototype and Play on canvas');
+        assert.equal(await page.evaluate(`${titleAction('Main.dc.html', 'reset')}.getAttribute('aria-label')`), 'Reset prototype Start');
+        assert.equal(await page.evaluate(`${titleAction('Main.dc.html', 'expand')}.getAttribute('aria-label')`), 'Play Start full screen');
+        assert.equal(await page.evaluate(`${titleAction('Main.dc.html', 'play')}.getAttribute('aria-label')`), 'Play Start on canvas');
         assert.equal(await actions('Static.dc.html'), 'tweaks,expand,export', 'a still one opens full window instead of playing');
-        assert.equal(await page.evaluate(`${titleAction('Main.dc.html', 'play')}.textContent.trim()`), 'Play');
-
-        await page.evaluate(`${titleAction('Main.dc.html', 'play')}.click()`);
+        assert.equal(await page.evaluate(`${titleAction('Static.dc.html', 'expand')}.getAttribute('aria-label')`), 'Open artboard Static full window');
         const rows = `[...document.querySelectorAll('[role=menuitem]')].map(el => el.textContent.trim())`;
-        assert.ok(await page.waitFor(`${rows}.length === 2`), 'the PLAY menu opened');
-        assert.deepEqual(await page.evaluate(rows), ['Play on canvas', 'Play full screen']);
-        await page.press('Escape');
 
         await playFromTitle(page, 'Main.dc.html');
         assert.ok(await page.waitFor(playingShown('Main.dc.html')), 'playing turns PLAY into EDIT');
+        assert.equal(await actions('Main.dc.html'), 'tweaks,export,reset,play', 'Reset prototype stays while it plays');
+        await page.evaluate(`${titleAction('Main.dc.html', 'reset')}.click()`);
+        assert.ok(await page.waitFor(playingShown('Main.dc.html')), 'Reset prototype starts it over and it keeps playing');
         assert.equal(await actions('Static.dc.html'), 'tweaks,expand,export', 'the other artboard keeps its controls');
         await clickOn(page, titleAction('Main.dc.html', 'play'), 'Edit');
         assert.ok(await page.waitFor(`!(${playingShown('Main.dc.html')}) && !!document.querySelector('[data-board-title="Main.dc.html"]').closest('[data-gesture-bound]')`), 'EDIT stops it and selects the artboard');
 
         await page.evaluate(`${titleAction('Static.dc.html', 'export')}.click()`);
-        assert.ok(await page.waitFor(`${rows}.length === 8`), 'the Export menu opened');
-        assert.deepEqual((await page.evaluate(rows)).map(row => row.replace(/(\.\w+\))[\s\S]*$/, '$1').replace(/(PNG \d×)[\s\S]*$/, '$1')),
-          ['PNG 1×', 'PNG 2×', 'PDF (.pdf)', 'HTML (.zip)', 'All artboards (.pdf)', 'All artboards (.png)', 'Selected artboards (.pdf)', 'Entire project (.zip)']);
+        assert.ok(await page.waitFor(`${rows}.length === 7`), 'the Export menu opened');
+        assert.deepEqual((await page.evaluate(rows)).map(row => row.replace(/^(PNG \d×|PDF|HTML|All artboards|Entire project)[\s\S]*?(\(\.[\w .]+\))?$/, (_, name, format) => format ? `${name} ${format}` : name)),
+          ['PNG 1×', 'PNG 2×', 'PDF (.pdf)', 'HTML (.zip)', 'All artboards (.pdf)', 'All artboards (.png in a .zip)', 'Entire project (.zip)']);
         await page.press('Escape');
 
         await clickOn(page, titleAction('Static.dc.html', 'expand'), 'Open full window');
@@ -626,8 +959,9 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(titleAction('Main.dc.html', 'play')));
 
         await playFromTitle(page, 'Main.dc.html', 'Play full screen');
-        assert.ok(await page.waitFor(`document.querySelector('[data-testid="dc-view"] [data-view="prototype"]')?.getAttribute('aria-checked') === 'true'`), 'Play full screen opens Prototype view');
+        assert.ok(await page.waitFor(`!!document.querySelector('button[aria-label="Back to canvas"]')`), 'Play full screen opens Prototype view');
         assert.ok(await page.waitFor(`!!document.querySelector('button[aria-label^="Screen: Start."]')`), 'on this artboard');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=status][aria-live]')].some(el => el.textContent.includes('The editor is hidden and the prototype is playing.'))`, 5000), 'it says the editor is hidden');
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -663,7 +997,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await shell.waitFor("window === top && location.hash === '#page=first'"));
         await shell.cdp('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
         await clickOn(shell, buttonNamed('Share'));
-        await clickOn(shell, buttonNamed('Copy link'));
+        await clickOn(shell, buttonNamed('Copy artifact address'));
         assert.ok(await shell.waitFor(buttonNamed('Copied')));
         const link = await shell.evaluate('navigator.clipboard.readText()');
         assert.equal(link, url + '#page=first');
@@ -685,8 +1019,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       });
       const browser = await ctx.browser();
       const onPage = name => `document.querySelector('button[aria-label^="Pages:"]')?.innerText.includes(${JSON.stringify(name)})`;
-      // The Shell's page names no icon: the first page of a browser at this server asks /favicon.ico, which it lacks.
-      const shell = await browser.load(url + '#artboard-main', { ready: onPage('Review page'), ignore: [/favicon\.ico/] });
+      const shell = await browser.load(url + '#artboard-main', { ready: onPage('Review page') });
       try {
         assert.ok(await shell.waitFor(onPage('Review page')), 'opened the artboard\'s page');
         assert.ok(await shell.waitFor("window === top && location.hash === '#page=review'"), 'the address names the page');
@@ -727,13 +1060,22 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
             assert.ok(await page.waitFor("document.querySelector('header [data-comments-button]')"));
             assert.ok(await page.waitFor("document.querySelector('button[aria-label^=Pages]')?.innerText.includes('Review page')"), 'invite retains the page through sign-in');
             await clickOn(page, buttonNamed('Share'));
-            assert.ok(await page.waitFor(buttonNamed('Copy link')));
+            await page.evaluate(`navigator.clipboard.writeText = async value => { window.copiedAddress = value }`);
+            const pageAddress = await page.evaluate("location.origin + location.pathname + '#page=review'");
+            const invitation = new URL(new URL(links[role].url).pathname + '#page=review', pageAddress).href;
+            assert.notEqual(pageAddress, invitation);
+            await clickOn(page, buttonNamed('Copy artifact address'));
+            assert.ok(await page.waitFor(`window.copiedAddress === ${JSON.stringify(pageAddress)}`, 5000), 'the artifact address keeps the selected page');
+            const otherRole = role === 'viewer' ? 'commenter' : 'viewer';
+            assert.equal(await page.evaluate(`Boolean(${buttonNamed(`Copy ${otherRole} invitation`)})`), false);
+            await clickOn(page, buttonNamed(`Copy ${role} invitation`));
+            assert.ok(await page.waitFor(`window.copiedAddress === ${JSON.stringify(invitation)}`, 5000), 'the invitation keeps the role and selected page');
             assert.equal(await page.evaluate("Boolean(document.querySelector('[data-share-link=viewer]'))"), false);
             assert.equal(await page.evaluate(`Boolean(${buttonNamed('Export')})`), false);
             await page.press('Escape');
             if (role === 'commenter') await postShellComment(page, root);
             else {
-              await clickOn(page, buttonNamed('Comments'));
+              await clickOn(page, COMMENTS_BUTTON);
               assert.ok(await page.waitFor("document.querySelector('[data-comments-panel-layer]')?.shadowRoot?.querySelector('[data-comments-panel]')?.innerText.includes('Frame shell review')"));
             }
           } finally { await page.close(); }
@@ -863,6 +1205,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(WEB_FONT_LOADED, 20000), 'the artboard loaded its web font');
         await clickOn(page, titleAction('Main.dc.html', 'expand'), 'Open full window');
         assert.ok(await page.waitFor(buttonNamed('Back to canvas')), 'the focused view opened');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=status][aria-live]')].some(el => el.textContent.includes('Use the left and right arrow keys to move between artboards.'))`, 5000), 'it says the editor is hidden');
         return page;
       };
 
@@ -1163,11 +1506,393 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`[...document.querySelectorAll('[data-toast]')].some(el => el.innerText.includes('px taller than its content'))`, 10000), `no blank-space notice: ${await toastText(page)}`);
         const px = Number(notice.exec(await toastText(page))[1]);
         assert.ok(px % 10 === 0 && px >= 700 && px <= 800, `about 780 px of blank space, said ${px}`);
+        assert.match(await toastText(page), /Export notes: “Tall page”’s frame/, 'the notes come in one Export notes toast');
+        await page.evaluate(`[...document.querySelectorAll('[data-toast]')].find(el => el.innerText.includes('Export notes:')).querySelector('button:not([aria-label="Dismiss"])').click()`);
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=dialog]:not([data-toast])')].some(el => el.innerText.includes('Export notes') && el.querySelector('[data-export-notes] li')?.innerText.includes('px taller than its content'))`, 5000), 'Details lists every note in the Export notes dialog');
+        await page.evaluate(`[...document.querySelectorAll('[role=dialog]:not([data-toast]) button')].find(el => el.innerText === 'Done').click()`);
+        assert.ok(await page.waitFor(`!document.querySelector('[data-export-notes]')`, 5000), 'Done closes it');
 
         const zip = await exported(page, 'Entire project (.zip)', /\.zip$/);
         const names = zipNames(fs.readFileSync(zip));
         for (const name of ['canvas.json', 'Main.dc.html', 'look.css', 'css/hero.css', 'img/dot.png', 'support.js', 'index.html', 'README.md']) assert.ok(names.includes(name), `the zip holds ${name}: ${names}`);
         assert.ok(!names.some(name => name.split('/').some(part => part.startsWith('.'))), `no hidden files: ${names}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    // An empty canvas offers a first artboard by size. Typed over, the agent hears `editedFirst`; left as it
+    // was, the agent starting work takes it back off so it starts from a blank canvas.
+    it('the start card adds a first artboard by size: edited, the view context says so; untouched, the agent starting takes it back', T, async () => {
+      const empty = (_ctx, root) => {
+        copyFixture('design', root);
+        const index = canvasOf(root);
+        index.boards = {};
+        index.order = [];
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(index));
+        fs.rmSync(path.join(root, BOARD));
+      };
+      const card = `document.querySelector('[data-start-card]')`;
+      const size = id => `document.querySelector('[data-first-size="${id}"]')`;
+      const context = root => {
+        try {
+          return JSON.parse(fs.readFileSync(path.join(root, '_agent/view-context.json'), 'utf8')).context;
+        } catch {
+          return null;
+        }
+      };
+      const browser = await ctx.browser();
+
+      const edited = await ctx.openNew('first-artboard', empty);
+      let page = await browser.load(new URL('index.html', edited.url).href, { ready: card, settle: 400 });
+      try {
+        assert.match(await page.evaluate(`${card}.innerText`), /Nothing here yet[\s\S]*Choose a first artboard\.[\s\S]*Desktop[\s\S]*Phone[\s\S]*Square[\s\S]*Letter/);
+        assert.match(await page.evaluate(`${card}.innerText`), /Drag in an image from your computer\./);
+        await clickOn(page, size('desktop'), 'Desktop');
+        assert.ok(await until(() => Object.values(canvasOf(edited.root).boards).some(entry => entry.title === 'Desktop' && entry.w === 1440 && entry.h === 1024), 10000), 'a 1440 × 1024 Desktop artboard was added');
+        assert.ok(await page.waitFor(`!${card}`, 5000), 'the card went');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes('Desktop artboard added'))`, 5000), 'it says what it added');
+        // The heading takes the typing at once.
+        const heading = `document.querySelector('iframe[data-board]')?.contentDocument`;
+        assert.ok(await page.waitFor(`${heading}?.activeElement?.tagName === 'H1' && ${heading}.activeElement.isContentEditable && ${heading}.getSelection().toString() === 'Heading'`, 10000), `the heading is open for typing, its words selected: ${await page.evaluate(`(d => d && JSON.stringify({ tag: d.activeElement?.tagName, editable: d.activeElement?.isContentEditable, sel: d.getSelection().toString(), h1: d.querySelector('h1')?.outerHTML.slice(0, 200), focus: document.activeElement?.tagName, live: [...document.querySelectorAll('[aria-live]')].map(e => e.textContent).join('|') }))(${heading})`)}`);
+        await page.type('Hello');
+        await page.press('Escape');
+        const file = () => fs.readdirSync(path.join(edited.root, 'project')).find(name => name.endsWith('.dc.html'));
+        assert.ok(await until(() => file() && /<h1[^>]*>Hello<\/h1>/.test(fs.readFileSync(path.join(edited.root, 'project', file()), 'utf8')), 10000), 'the heading was typed over');
+        assert.ok(await until(() => context(edited.root)?.editedFirst === true, 10000), `the view context says editedFirst: ${JSON.stringify(context(edited.root))}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+
+      const chosen = await ctx.openNew('first-artboard-blank', empty);
+      const waiting = await startWait(ctx, chosen.root, 60);
+      page = await browser.load(new URL('index.html', chosen.url).href, { ready: card, settle: 350 });
+      try {
+        assert.ok(await page.waitFor(`${card}?.innerText.includes("Pick a size, or ask the agent.")`, 6000));
+        await clickOn(page, size('desktop'), 'Desktop');
+        // The canvas entry can reach disk before the file it names.
+        let source = '';
+        assert.ok(await until(() => {
+          const { boards, order: [file] } = canvasOf(chosen.root);
+          if (boards[file]?.w !== 1440 || boards[file].h !== 900) return false;
+          const board = path.join(chosen.root, 'project', file);
+          if (!fs.existsSync(board)) return false;
+          source = fs.readFileSync(board, 'utf8');
+          return source.includes('</x-dc>');
+        }, 5000), 'the connected starter saves a 1440 by 900 desktop and its template');
+        assert.doesNotMatch(source, /<h1\b/, 'the connected starter is blank');
+        assert.ok(await until(() => context(chosen.root)?.editedFirst === true, 5000), 'picking an empty artboard is an intentional choice');
+        await shots(page, 'first-blank.png');
+      } finally {
+        waiting.child.kill('SIGTERM');
+        await page.close();
+      }
+
+      const selected = await ctx.openNew('first-artboard-select', empty);
+      page = await browser.load(new URL('index.html', selected.url).href, { ready: card, settle: 350 });
+      try {
+        await clickOn(page, size('desktop'), 'Desktop');
+        const frame = `document.querySelector('iframe[data-board]')`;
+        assert.ok(await page.waitFor(`${frame}?.contentDocument?.querySelector('h1[contenteditable]')`, 8000));
+        await page.press('Escape');
+        assert.ok(await until(() => canvasOf(selected.root).order.length === 1, 6000));
+        const file = canvasOf(selected.root).order[0];
+        assert.ok(await until(() => !!context(selected.root), 5000));
+        const point = await page.evaluate(middleIn(file, 'h1 + div'));
+        await page.click(...point);
+        assert.ok(await until(() => context(selected.root)?.editedFirst === true, 5000), 'a press keeps the starter even before the wording changes');
+        fs.writeFileSync(path.join(selected.root, 'project/Agent.dc.html'), fs.readFileSync(path.join(fixtures, 'design', BOARD), 'utf8'));
+        assert.ok(await until(() => !!context(selected.root) && !context(selected.root).editedFirst, 10000), 'another writer ends the first-edit signal');
+        assert.ok(canvasOf(selected.root).boards[file], 'the chosen board stays in the project');
+      } finally { await page.close(); }
+
+      const untouched = await ctx.openNew('first-artboard-back', empty);
+      page = await browser.load(new URL('index.html', untouched.url).href, { ready: card, settle: 400 });
+      try {
+        await clickOn(page, size('phone'), 'Phone');
+        assert.ok(await until(() => Object.values(canvasOf(untouched.root).boards).some(entry => entry.title === 'Phone' && entry.w === 390), 10000), 'a Phone artboard was added');
+        assert.ok(await page.waitFor(`document.querySelector('iframe[data-board]')?.contentDocument?.querySelector('h1[contenteditable]')`, 10000));
+        await page.press('Escape');
+        await page.press('Escape');
+        assert.equal(context(untouched.root)?.editedFirst, undefined, 'nothing was changed yet');
+        // The agent starts: it writes a file of its own.
+        fs.writeFileSync(path.join(untouched.root, 'project/Agent.dc.html'), fs.readFileSync(path.join(fixtures, 'design', BOARD), 'utf8'));
+        assert.ok(await until(() => Object.keys(canvasOf(untouched.root).boards).length === 0, 15000), `the untouched starter was taken back: ${JSON.stringify(canvasOf(untouched.root).boards)}`);
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[aria-live]')].some(e => /Artboard removed so that .+ can start fresh/.test(e.textContent))`, 5000), 'it says why');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    // ⌘/ or Keyboard shortcuts in the zoom menu lists the keys; single-key shortcuts can be turned off there, and ⌥⌘M still comments.
+    it('the keyboard shortcuts sheet lists the keys, and its switch turns single-key shortcuts off', T, async () => {
+      const { url } = await ctx.openNew('shortcut-sheet');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('[data-board-title="Main.dc.html"]')`, settle: 400 });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const sheet = `document.querySelector('[data-shortcuts-sheet]')`;
+      const tool = name => `document.querySelector('[aria-label="Canvas tools"] button[aria-label^="${name}"]')?.getAttribute('aria-pressed') === 'true'`;
+      try {
+        await page.press('/', mod);
+        assert.ok(await page.waitFor(sheet, 5000), '⌘/ opens the sheet');
+        const titles = await page.evaluate(`[...${sheet}.querySelectorAll('h3')].map(h => h.textContent)`);
+        assert.deepEqual(titles, ['General', 'Tools', 'Text', 'Objects', 'View']);
+        assert.match(await page.evaluate(`${sheet}.innerText`), /Rectangle[\s\S]*R/);
+        await page.evaluate(`document.querySelector('[data-single-keys-switch] [role=switch], [data-single-keys-switch] input').click()`);
+        assert.ok(await page.waitFor(`![...${sheet}.querySelectorAll('h3')].some(h => h.textContent === 'Tools')`, 5000), 'with single keys off, the letter-only Tools rows go');
+        const chord = process.platform === 'darwin' ? '⌥⌘M' : 'Ctrl+Alt+M';
+        assert.ok(await page.evaluate(`[...${sheet}.querySelectorAll('*')].some(el => el.children.length === 0 && el.textContent.trim() === ${JSON.stringify(chord)})`), 'Comment keeps its chord');
+        await page.press('/', mod);
+        assert.ok(await page.waitFor(`!${sheet}`, 5000), '⌘/ closes it');
+        await page.press('h');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(await page.evaluate(tool('Hand')), false, 'H does nothing while single keys are off');
+        const capture = `document.querySelector('[data-comment-capture]')`;
+        await page.press('c');
+        await new Promise(resolve => setTimeout(resolve, 300));
+        assert.equal(await page.evaluate(`Boolean(${capture})`), false, 'C does nothing while single keys are off');
+        await page.press('m', { ...mod, alt: true });
+        assert.ok(await page.waitFor(capture, 5000), '⌥⌘M turns comment mode on');
+        await page.press('m', { ...mod, alt: true });
+        assert.ok(await page.waitFor(`!${capture}`, 5000), '⌥⌘M again turns it off');
+        // From the zoom menu, and back on.
+        await clickOn(page, `document.querySelector('button[aria-label^="Zoom "]')`, 'the zoom menu');
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes('Keyboard shortcuts'))`, 'Keyboard shortcuts');
+        assert.ok(await page.waitFor(sheet, 5000), 'the zoom menu opens it');
+        await page.evaluate(`document.querySelector('[data-single-keys-switch] [role=switch], [data-single-keys-switch] input').click()`);
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!${sheet}`, 5000));
+        await page.press('h');
+        assert.ok(await until(() => page.evaluate(tool('Hand')), 3000), 'H picks the Hand again');
+        assert.deepEqual(page.problems, []);
+      } finally {
+        // The switch is remembered by the browser, which the next cases share.
+        await page.evaluate(`localStorage.removeItem('open-artifacts:design:single-keys')`).catch(() => undefined);
+        await page.close();
+      }
+    });
+
+    it('opening one artboard on a large page leaves distant boards alone until zoom to fit', T, async () => {
+      const { url } = await ctx.openNew('large-detail', (_ctx, root) => {
+        copyFixture('design', root);
+        const index = canvasOf(root);
+        index.order = Array.from({ length: 28 }, (_, i) => i === 0 ? 'Main.dc.html' : `Board${i}.dc.html`);
+        for (const [i, file] of index.order.entries()) {
+          index.boards[file] = { x: (i % 7) * 1200, y: Math.floor(i / 7) * 900, w: 880, h: 560 };
+          if (i) fs.copyFileSync(path.join(root, BOARD), path.join(root, 'project', file));
+        }
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(index));
+      });
+      const live = 'window.__openArtifactsLive()';
+      const page = await (await ctx.browser()).load(new URL('index.html#artboard-main', url).href, { ready: 'window.__openArtifactsLive' });
+      try {
+        assert.ok(await page.waitFor(`(s => s.live.length === 10 && !s.booting && !s.pending)(${live})`, 10000));
+        // Give the snapshot queue a chance to run after the last frame settles.
+        await new Promise(resolve => setTimeout(resolve, 750));
+        const state = await page.evaluate(live);
+        assert.deepEqual([state.captures, state.capturing, state.warming.length], [0, false, 0]);
+        for (const type of ['rawKeyDown', 'keyUp']) {
+          await page.cdp('Input.dispatchKeyEvent', { type, key: '!', code: 'Digit1', windowsVirtualKeyCode: 49, modifiers: 8 });
+        }
+        assert.ok(await page.waitFor(`(s => s.live.length === 28 && !s.booting && !s.pending)(${live})`, 15000));
+        assert.equal(await page.evaluate(`${live}.captures`), 0, 'all 28 fit in live frames');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    for (const renderer of ['webgl', 'dom']) {
+      it(`canvas FPS measures redraws during right-drag and zoom, then idles in ${renderer}`, T, async () => {
+        const { url } = await ctx.openNew('canvas-fps');
+        const address = new URL('index.html', url);
+        if (renderer === 'dom') address.searchParams.set('open_artifacts_engine', 'off');
+        const browser = await ctx.browser();
+        const load = () => browser.load(address.href, { ready: textIn('Smoke canvas'), settle: 500 });
+        let page = await load();
+        const meter = `document.querySelector('[data-canvas-fps]')`;
+        const fps = `parseInt(${meter}?.textContent)`;
+        const toggle = async () => {
+          await clickOn(page, `document.querySelector('button[aria-label^="Zoom "]')`, 'the zoom menu');
+          await clickOn(page, `[...document.querySelectorAll('[role^=menuitem]')].find(item => item.textContent.includes('Canvas FPS'))`, 'canvas FPS');
+        };
+        try {
+          assert.equal(await page.evaluate(`Boolean(${meter})`), false);
+          await toggle();
+          assert.ok(await page.waitFor(meter));
+          assert.equal(await page.evaluate(`getComputedStyle(${meter}).pointerEvents`), 'none');
+          // An unrelated animation keeps running, even when the canvas has no work.
+          await page.evaluate(`(() => {
+            window.pageFrames = 0;
+            requestAnimationFrame(function animate() { window.pageFrames++; requestAnimationFrame(animate); });
+          })()`);
+          await page.dragMouse([270, 240], [420, 300], { button: 'right', steps: 16 });
+          assert.ok(await page.waitFor(`${fps} >= 2 && /[1-9][0-9]* ms/.test(${meter}.textContent)`, 5000), 'a drag registers draws and a frame gap');
+          assert.ok(await page.waitFor(`${fps} === 0 && window.pageFrames >= 20`, 5000), 'the page animation does not count');
+          const zoom = await page.evaluate('window.__openArtifactsLive().camera.zoom');
+          await ctrlWheelZoom(page, zoom, zoom * 1.8);
+          assert.ok(await page.waitFor(`${fps} > 0`, 5000), 'zooming draws again');
+          assert.deepEqual(page.problems, []);
+          await page.close();
+          page = await load();
+          assert.ok(await page.waitFor(meter), 'the browser remembers the choice');
+          await toggle();
+          assert.ok(await page.waitFor(`!${meter}`));
+          assert.deepEqual(page.problems, []);
+        } finally {
+          await page.evaluate(`localStorage.removeItem('design/canvas-fps')`).catch(() => undefined);
+          await page.close();
+        }
+      });
+
+      it(`shows all 45 boards without mounting more than 40 and promotes a clicked preview in ${renderer}`, T, async () => {
+        const files = Array.from({ length: 45 }, (_, i) => i === 0 ? 'Main.dc.html' : `Board${i}.dc.html`);
+        const { url } = await ctx.openNew('large-overview', (_ctx, root) => {
+          copyFixture('design', root);
+          const index = canvasOf(root);
+          const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
+          for (const [i, file] of files.entries()) {
+            index.boards[file] = { x: (i % 9) * 1000, y: Math.floor(i / 9) * 840, w: 880, h: 560 };
+            fs.writeFileSync(path.join(root, 'project', file), source.replace('Smoke canvas</h1>', `Overview ${i}</h1>`));
+          }
+          index.order = files;
+          fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(index));
+        });
+        const address = new URL('index.html', url);
+        if (renderer === 'dom') address.searchParams.set('open_artifacts_engine', 'off');
+        const page = await (await ctx.browser()).load(address.href, { ready: 'window.__openArtifactsLive', settle: 0 });
+        const live = 'window.__openArtifactsLive()';
+        const painted = renderer === 'webgl' ? 'window.__openArtifactsCanvas?.().shown'
+          : `[...document.querySelectorAll('div[data-board]')].filter(board =>
+              board.querySelector('img[data-board-snapshot]')?.naturalWidth || board.querySelector('iframe')?.contentWindow?.__dc).length`;
+        const settled = `(s => !s.pending && !s.booting && !s.capturing && !s.warming.length && s.live.length === 40)(${live}) && ${painted} === 45`;
+        try {
+          await page.evaluate(`(() => {
+            window.peakFrames = 0;
+            window.lostPreview = false;
+            let shown = 0;
+            // Leave several frames between publishing a URL and the texture being ready.
+            if (${renderer === 'webgl'}) {
+              const decode = window.createImageBitmap.bind(window);
+              window.createImageBitmap = async (...args) => {
+                await new Promise(resolve => setTimeout(resolve, 80));
+                return decode(...args);
+              };
+            }
+            requestAnimationFrame(function sample() {
+              window.peakFrames = Math.max(window.peakFrames, document.querySelectorAll('iframe[data-board]').length);
+              const next = window.__openArtifactsCanvas?.().shown ?? 0;
+              if (shown >= 40 && next < shown) window.lostPreview = true;
+              shown = next;
+              requestAnimationFrame(sample);
+            });
+          })()`);
+          assert.ok(await page.waitFor(settled, 30000), 'the overflow artboards have pictures');
+          if (renderer === 'webgl') assert.equal(await page.evaluate('window.lostPreview'), false, 'a frame vanished before its texture was ready');
+          const state = await page.evaluate(live);
+          assert.ok(state.fast >= 5 && state.captures <= 8 && state.failed === 0, 'only the overflow and up to three temporary replacements need pictures');
+          const next = files.find(file => !state.live.includes(file));
+          const rect = await page.evaluate(`document.querySelector('[data-board-chrome="${next}"]').getBoundingClientRect().toJSON()`);
+          await page.click(rect.x + rect.width / 2, rect.y + rect.height / 2);
+          assert.ok(await page.waitFor(`document.querySelector('iframe[data-board="${next}"]')?.contentDocument?.querySelector('h1')?.textContent.includes('Overview')`));
+          assert.ok(await page.waitFor(settled, 15000), 'the displaced frame stays covered');
+          assert.equal(await page.evaluate('window.peakFrames'), 40);
+          if (renderer === 'webgl') {
+            const right = (type, x, buttons) => page.cdp('Input.dispatchMouseEvent', { type, x, y: 320, button: 'right', buttons, clickCount: 1 });
+            const outside = `document.querySelectorAll('[data-live-board]:not([data-live-visible])')`;
+            await right('mousePressed', 260, 2);
+            await right('mouseMoved', 840, 2);
+            assert.ok(await page.waitFor(`[...${outside}].some(el => el.hasAttribute('data-live-small'))`), 'a row moved out of view');
+            assert.ok(await page.evaluate(`[...${outside}].every(el =>
+              el.inert && (getComputedStyle(el).visibility === 'hidden' || el.getBoundingClientRect().right < 0))`), 'retained frames are clipped and inert');
+            await right('mouseReleased', 840, 0);
+            assert.ok(await page.waitFor(`!${live}.moving && [...${outside}].every(el =>
+              getComputedStyle(el).visibility === 'hidden' && getComputedStyle(el).willChange === 'auto')`), 'offscreen layers are released after the gesture');
+            await page.dragMouse([840, 320], [260, 320], { button: 'right' });
+            assert.ok(await page.waitFor(`!${live}.moving && [...document.querySelectorAll('[data-live-visible]')].every(el => !el.inert)`));
+          }
+          assert.deepEqual(page.problems, []);
+        } finally { await page.close(); }
+      });
+    }
+
+    it('paints scoped CSS, local images and pseudo-elements in previews and falls back for canvas', T, async () => {
+      const { url } = await ctx.openNew('css-preview', (_ctx, root) => {
+        copyFixture('design', root);
+        const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        fs.writeFileSync(path.join(root, 'project/tile.png'), png([24, 144, 56], { width: 2560, height: 80, level: 0 }));
+        const template = `<x-dc><helmet><style>
+          :root { --swatch: rgb(208, 50, 60); font-size: 20px }
+          body { margin: 0 }
+          div { box-sizing: border-box }
+          svg { display: block }
+          .row { display:flex; height:60px }
+          .tile, .row::before { width: 3rem; height: 60px }
+          @media (min-width: 860px) { .row::before { content:""; background:var(--swatch) } }
+          .picture { background: url("tile.png") center/cover }
+        </style></helmet><div class="row">
+          <img class="tile" src="tile.png"/>
+          <div class="tile picture"></div>
+          <svg class="tile" viewBox="0 0 10 10" style="color:var(--swatch)"><rect fill="currentColor" width="10" height="10"/></svg>
+          <div class="tile" style="background:url('tile.png') -2000px 0 no-repeat"></div>
+        </div></x-dc>`;
+        fs.writeFileSync(path.join(root, BOARD), source.replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html?open_artifacts_engine=off', url).href, { ready: 'window.__openArtifactsLive', settle: 0 });
+      const live = 'window.__openArtifactsLive()';
+      const image = `document.querySelector('img[data-board-snapshot]')`;
+      try {
+        // Catch a gesture starting after the preview has already begun loading a picture.
+        await page.evaluate(`(() => {
+          const fetch = window.fetch.bind(window);
+          const encode = window.encodeURIComponent;
+          window.embedded = [];
+          window.encodeURIComponent = value => {
+            if (typeof value === 'string' && value.startsWith('<svg') && value.includes('<foreignObject')) {
+              const images = value.match(/data:image\\/(?:png|webp);base64,/g)?.length ?? 0;
+              window.embedded.push({ images, size: value.length, stamps: value.includes('data-dc-tpl=') });
+            }
+            return encode(value);
+          };
+          window.fetch = async (...args) => {
+            if (String(args[0]).endsWith('/tile.png')) {
+              window.fetch = fetch;
+              await new Promise(resolve => { window.releaseTile = resolve; });
+            }
+            return fetch(...args);
+          };
+        })()`);
+        await ctrlWheelZoom(page, await page.evaluate(`${live}.camera.zoom`), 0.2);
+        assert.ok(await page.waitFor('window.releaseTile !== undefined', 10000));
+        const right = (type, x, buttons) => page.cdp('Input.dispatchMouseEvent', { type, x, y: 260, button: 'right', buttons, clickCount: 1 });
+        await right('mousePressed', 220, 2);
+        await right('mouseMoved', 280, 2);
+        await page.evaluate('window.releaseTile()');
+        await new Promise(resolve => setTimeout(resolve, 400));
+        assert.equal(await page.evaluate(`${live}.pointerDown && ${live}.capturing && window.embedded.length === 0`), true, 'painting waits for the drag to end');
+        await right('mouseReleased', 280, 0);
+        assert.ok(await page.waitFor(`${image}?.naturalWidth && ${live}.fast === 1`, 15000), 'the CSS preview is ready');
+        assert.deepEqual(await page.evaluate('window.embedded.map(e => e.images)'), [1], 'one image shared by an img, a rule and an inline background');
+        assert.equal(await page.evaluate('window.embedded[0].stamps'), false, 'the picture leaves out editor IDs');
+        const { pixels } = await pixelsOf(page, image, [[30, 30], [90, 30], [150, 30], [210, 30], [270, 30]]);
+        const red = [208, 50, 60], green = [24, 144, 56];
+        assert.ok([red, green, green, red, green].every((color, i) => near(pixels[i], color)), JSON.stringify(pixels));
+        const before = await page.evaluate(`${image}.src`);
+        const changed = `<x-dc><helmet><style>body{margin:0}</style></helmet>
+          <div style="display:flex;background:#2553bb;height:60px">
+            <canvas width="60" height="60"></canvas>
+            <img src="tile.png" style="width:60px;height:60px"/>
+            <div style="width:60px;background:url(tile.png) -2000px 0 no-repeat"></div>
+          </div></x-dc>`;
+        const file = fs.readFileSync(path.join(fixtures, 'design', BOARD), 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, changed);
+        assert.equal((await publish(url, { [BOARD]: file })).status, 200);
+        assert.ok(await page.waitFor(`${image}?.naturalWidth && ${image}.src !== ${JSON.stringify(before)}`, 15000));
+        assert.equal(await page.evaluate(`${live}.fast`), 1);
+        const fallback = await pixelsOf(page, image, [[30, 30], [90, 30], [150, 30]]);
+        assert.ok([[37, 83, 187], green, green].every((color, i) => near(fallback.pixels[i], color)), JSON.stringify(fallback.pixels));
+        assert.deepEqual(await page.evaluate('window.embedded.map(e => e.images)'), [1, 2], 'the computed preview embeds the canvas and one shared image');
+        assert.ok(await page.evaluate('window.embedded.every(e => e.size < 200000)'), 'both previews shrink the 600 KiB sprite');
+        const styled = file.replace(changed, `<x-dc><helmet><style>
+          body { margin:0 } .tile[data-dc-tpl] { background:rgb(208, 50, 60) }
+        </style></helmet><div class="tile" style="width:60px;height:60px"></div></x-dc>`);
+        const fallbackUrl = await page.evaluate(`${image}.src`);
+        assert.equal((await publish(url, { [BOARD]: styled })).status, 200);
+        assert.ok(await page.waitFor(`${image}?.naturalWidth && ${image}.src !== ${JSON.stringify(fallbackUrl)} && ${live}.fast === 2`, 15000));
+        assert.ok(near((await pixelsOf(page, image, [[30, 30]])).pixels[0], red), 'a selector using the editor ID still matches');
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -1339,9 +2064,13 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       try {
         await page.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/html', '<span data-appifact-object="${encoded}">Boards</span>'); window.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data })); })()`);
         await clickOn(page, buttonNamed('Paste with code'));
-        assert.ok(await until(() => canvasOf(root).boards['Wrap.dc.html'], 10000));
+        // The canvas entry can reach disk before either artboard in the same save.
+        const hero = path.join(root, 'project/Hero-2.dc.html');
+        const wrapper = path.join(root, 'project/Wrap.dc.html');
+        assert.ok(await until(() => canvasOf(root).boards['Wrap.dc.html'] && fs.existsSync(hero) && fs.existsSync(wrapper), 10000), 'the pasted boards were saved');
         assert.equal(canvasOf(root).boards['Hero-2.dc.html'].title, 'Hero 2');
-        assert.match(fs.readFileSync(path.join(root, 'project/Wrap.dc.html'), 'utf8'), /<dc-import name="Hero-2">/);
+        assert.match(fs.readFileSync(hero, 'utf8'), />Smoke canvas<\/h1>/);
+        assert.match(fs.readFileSync(wrapper, 'utf8'), /<dc-import name="Hero-2">/);
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -1494,6 +2223,36 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       }
     });
 
+    it('opens an artboard that leaves out </x-dc>, and an edit writes </x-dc> back', T, async () => {
+      const { root, url } = await ctx.openNew('unclosed', (ctx_, dir) => {
+        copyFixture('design', dir);
+        const board = path.join(dir, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8').replace('</x-dc>\n', ''));
+      });
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      assert.ok(!boardText().includes('</x-dc>'));
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${frame}?.contentDocument?.querySelector('h1')?.textContent === 'Smoke canvas'`, settle: 800 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      try {
+        assert.equal(await page.evaluate(`Boolean(document.querySelector('[data-error-notice], [data-error-mark]'))`), false, 'the artboard shows an error');
+        assert.equal(boardText().includes('</x-dc>'), false, 'opening the artboard rewrote it');
+        const at = await page.evaluate(`(() => {
+          const rect = ${frame}.getBoundingClientRect();
+          const box = ${frame}.contentDocument.querySelector('h1').getBoundingClientRect();
+          const zoom = rect.width / ${frame}.offsetWidth;
+          return [rect.left + (box.left + box.width / 2) * zoom, rect.top + (box.top + box.height / 2) * zoom];
+        })()`);
+        await page.click(...at);
+        assert.ok(await page.waitFor(buttonNamed('Lock')), 'the heading was not selected');
+        await page.press('l', mod);
+        assert.ok(await until(() => boardText().includes('data-locked'), 10000), 'the edit was not saved');
+        assert.match(boardText(), /<\/x-dc>\n<script type="text\/x-dc"/);
+        assert.equal(boardText().match(/<\/x-dc>/g).length, 1);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
     it('a pasted image becomes an image note, uploaded and saved in canvas.json', T, async () => {
       const { root, url } = await ctx.openNew('paste');
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
@@ -1512,6 +2271,16 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.match(note.src, /^\/_blob\/[0-9a-f]{32}$/, JSON.stringify(note));
         const served = await fetch(new URL(note.src, url));
         assert.equal(served.status, 200);
+        const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+        const image = () => Object.values(canvasOf(root).notes).find(n => n.kind === 'image');
+        await page.press('ArrowRight', { alt: true, shift: true });
+        assert.ok(await until(() => image()?.x === note.x + 10, 4000));
+        await page.press('z', mod);
+        assert.ok(await page.waitFor(textIn('Image move/resize undone.'), 3600));
+        assert.ok(await until(() => image()?.x === note.x, 4000));
+        await page.press('z', mod);
+        assert.ok(await page.waitFor(textIn('New image undone.'), 3600));
+        assert.ok(await until(() => !image(), 4000));
         assert.deepEqual(page.problems, []);
       } finally {
         await page.close();
@@ -1535,6 +2304,52 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.equal(Object.keys(canvasOf(root).notes).length, 0);
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
+    });
+
+    it('a picture pasted with a picture slot selected, or dropped on one, takes the slot\'s place', T, async () => {
+      const slot = (label) => `<div data-picture-slot style="width: 100%; aspect-ratio: 4 / 1; background: #e8e6e1">${label}</div>`;
+      const { root, url } = await ctx.openNew('picture-slot', (_ctx, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8').replace('</p>', `</p>${slot('Team photo')}${slot('Office photo')}`));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const pointAt = (label) => page.evaluate(`(() => {
+        const frame = document.querySelector('iframe[data-board="Main.dc.html"]');
+        const rect = frame.getBoundingClientRect();
+        const box = [...frame.contentDocument.querySelectorAll('[data-picture-slot]')].find((el) => el.textContent === ${JSON.stringify(label)}).getBoundingClientRect();
+        const zoom = rect.width / frame.offsetWidth;
+        return [rect.left + (box.left + box.width / 2) * zoom, rect.top + (box.top + box.height / 2) * zoom];
+      })()`);
+      const picture = (rgb, name) => `new File([new Uint8Array(${JSON.stringify([...png(rgb)])})], ${JSON.stringify(name)}, { type: 'image/png' })`;
+      try {
+        // Pasted while the slot is selected: the slot becomes the picture, the same size, and no note is made.
+        await page.click(...await pointAt('Team photo'));
+        await page.evaluate(`(() => {
+          const dt = new DataTransfer();
+          dt.items.add(${picture([1, 2, 3], 'team.png')});
+          document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+        })()`);
+        assert.ok(
+          await until(() => /<img style="width: 100%; aspect-ratio: 4 \/ 1; display: block; min-width: 0; object-fit: cover" src="\/_blob\/[0-9a-f]{32}">/.test(boardText()), 15000),
+          boardText(),
+        );
+        assert.doesNotMatch(boardText(), /Team photo/);
+        // Dropped on the other slot: it takes that one.
+        const [x, y] = await pointAt('Office photo');
+        await page.evaluate(`(() => {
+          const dt = new DataTransfer();
+          dt.items.add(${picture([4, 5, 6], 'office.png')});
+          document.querySelector('[data-canvas-surface]').dispatchEvent(new DragEvent('drop', { dataTransfer: dt, clientX: ${x}, clientY: ${y}, bubbles: true, cancelable: true }));
+        })()`);
+        assert.ok(await until(() => !/data-picture-slot/.test(boardText()), 15000), boardText());
+        assert.equal((boardText().match(/<img style="width: 100%; aspect-ratio: 4 \/ 1;/g) ?? []).length, 2);
+        assert.equal(Object.keys(canvasOf(root).notes).length, 0);
+        assert.deepEqual(page.problems, []);
+      } finally {
+        await page.close();
+      }
     });
 
     it('property fields: font search, Enter keeps focus, ⌘Z undoes; a linked element shows its link; menus fit a short window', T, async () => {
@@ -1580,6 +2395,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`document.activeElement === ${size}`), 'Enter keeps the field focused');
         await page.press('z', mod);
         assert.ok(await until(() => !/font-size: 40px/.test(boardText()), 10000), '⌘Z in the committed field undoes the edit');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes('Undid on Main'))`, 5000), 'it says which artboard the undo changed');
         assert.ok(await until(() => /font-family:[^;>]*Helvetica Neue/.test(boardText()), 2000), 'only the last edit is undone');
 
         await page.press('Escape');
@@ -1758,7 +2574,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await until(() => canvasOf(root).notes.r?.css?.['border-radius'] === '12px', 10000), 'the radius is written');
 
         await clickOn(page, row('Round shape'), 'the oval’s row');
-        assert.ok(await page.waitFor(`document.querySelector('[data-reason="radius"]')?.textContent === 'An oval is always round'`, 5000), 'an oval has no radius to set');
+        assert.ok(await page.waitFor(`document.querySelector('[data-reason="radius"]')?.textContent === 'An ellipse is always round'`, 5000), 'an oval has no radius to set');
 
         // A new rectangle takes the radius set last.
         const box = await noteBox(page, 'o');
@@ -1839,9 +2655,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.deepEqual(types, ['image/png']);
         const size = await shell.evaluate(`navigator.clipboard.read().then(items => items[0].getType('image/png')).then(blob => blob.size)`);
         assert.ok(size > 1000, `a real image (${size} bytes)`);
-        // The standalone type server has no favicon. Chrome may request it when it opens the Shell.
-        const missingIcon = `HTTP 404: ${new URL('/favicon.ico', url).href}`;
-        assert.deepEqual(shell.problems.filter(problem => problem !== missingIcon), []);
+        assert.deepEqual(shell.problems, []);
       } finally { await shell.close(); }
     });
 
@@ -1951,7 +2765,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       try {
         await clickOn(page, `document.querySelector('button[aria-label^="Pages:"]')`, 'the Pages menu');
         await clickOn(page, buttonNamed('Actions for Two'), 'the page’s actions');
-        await clickOn(page, buttonNamed('Delete'), 'Delete');
+        await clickOn(page, buttonNamed('Delete page'), 'Delete page');
         await page.press('Enter');
         assert.ok(await page.waitFor(textIn('Delete page “Two”?'), 3000), 'the dialog closed on the early Enter');
         await new Promise(resolve => setTimeout(resolve, 800));
@@ -1968,6 +2782,57 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await until(() => pages() === 'one,three', 10000), `a later Enter did not delete: ${pages()}`);
         await new Promise(resolve => setTimeout(resolve, 800));
         assert.equal(pages(), 'one,three', 'the held Enter went on to delete more');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Duplicate page copies the artboards and notes onto a new page after it, links between the copies follow, and one undo takes it all back', T, async () => {
+      const linked = (ctx_, root) => {
+        copyFixture('design', root);
+        const main = path.join(root, BOARD);
+        const source = fs.readFileSync(main, 'utf8');
+        fs.writeFileSync(path.join(root, 'project', 'Cart.dc.html'), source.replace(/<h1[^>]*>[^<]*<\/h1>/, '<h1>Cart</h1><a href="Main.dc.html">Back</a>'));
+        fs.writeFileSync(main, source.replace('</h1>', '</h1><a href="Cart.dc.html">View cart</a>'));
+        const file = path.join(root, 'project', 'canvas.json');
+        const canvas = JSON.parse(fs.readFileSync(file, 'utf8'));
+        canvas.pages = [{ id: 'one', name: 'One' }, { id: 'two', name: 'Two' }];
+        canvas.boards['Main.dc.html'].page = 'one';
+        canvas.boards['Cart.dc.html'] = { x: 960, y: 0, w: 880, h: 560, page: 'one' };
+        canvas.order = ['Main.dc.html', 'Cart.dc.html'];
+        canvas.notes = { n1: { x: 0, y: 640, text: 'Check the copy', page: 'one' } };
+        fs.writeFileSync(file, JSON.stringify(canvas));
+      };
+      const { root, url } = await ctx.openNew('page-duplicate', linked);
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const status = phrase => `[...document.querySelectorAll('[role=status][aria-live]')].some(el => el.textContent.includes(${JSON.stringify(phrase)}))`;
+      const pill = `document.querySelector('button[aria-label^="Pages:"]')`;
+      try {
+        await clickOn(page, pill, 'the Pages menu');
+        await clickOn(page, buttonNamed('Actions for One'), 'the page’s actions');
+        const items = `[...document.querySelectorAll('[role=menuitem]')].map(el => el.textContent.trim()).join()`;
+        assert.ok(await page.waitFor(`${items} === 'Copy link to page,Rename page,Duplicate page,Move down,Delete page'`, 5000), `the page menu: ${await page.evaluate(items)}`);
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === 'Duplicate page')`, 'Duplicate page');
+        assert.ok(await until(() => canvasOf(root).pages.length === 3, 10000), `a page was added: ${JSON.stringify(canvasOf(root).pages)}`);
+        const canvas = canvasOf(root);
+        const copy = canvas.pages[1];
+        assert.equal(copy.name, 'One copy', 'named after the source, right after it');
+        assert.equal(canvas.pages[2].id, 'two');
+        const copies = Object.entries(canvas.boards).filter(([, b]) => b.page === copy.id).map(([name]) => name).sort();
+        assert.equal(copies.length, 2, `both artboards were copied: ${copies}`);
+        const cartCopy = copies.find(name => name.startsWith('Cart'));
+        const mainCopy = copies.find(name => name.startsWith('Main'));
+        assert.ok(cartCopy !== 'Cart.dc.html' && mainCopy !== 'Main.dc.html', 'the copies are new files');
+        assert.match(fs.readFileSync(path.join(root, 'project', mainCopy), 'utf8'), new RegExp(`href="${cartCopy.replace('.', '\\.')}"`), 'the copied link points at the copied artboard');
+        assert.match(fs.readFileSync(path.join(root, 'project', cartCopy), 'utf8'), new RegExp(`href="${mainCopy.replace('.', '\\.')}"`), 'and back');
+        assert.equal(Object.values(canvas.notes).filter(n => n.page === copy.id).length, 1, 'the note was copied');
+        assert.ok(await page.waitFor(`${pill}?.textContent.trim().endsWith('One copy')`, 3000), 'the new page is shown');
+        assert.ok(await page.waitFor(status('Page “One” duplicated'), 5000), 'the copy is announced');
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => canvasOf(root).pages.map(p => p.id).join() === 'one,two', 10000), `one ⌘Z took the page away: ${canvasOf(root).pages.map(p => p.id)}`);
+        assert.deepEqual(Object.keys(canvasOf(root).boards).sort(), ['Cart.dc.html', 'Main.dc.html'], 'and its artboards');
+        assert.deepEqual(Object.keys(canvasOf(root).notes), ['n1'], 'and its note');
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -2034,6 +2899,48 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally { await page.close(); }
     });
 
+    it('a sticky whose words run past its height is a "Note, scrolls" region that takes focus; a short one is not', T, async () => {
+      const { url } = await ctx.openNew('note-scrolls', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, 'project', 'canvas.json');
+        const canvas = JSON.parse(fs.readFileSync(file, 'utf8'));
+        const long = Array.from({ length: 40 }, (_, i) => `Line ${i + 1} of a note that keeps going.`).join(' ');
+        canvas.notes = { ...canvas.notes, long: { x: 0, y: 900, w: 260, h: 120, text: long }, short: { x: 300, y: 900, w: 260, h: 120, text: 'Short' } };
+        fs.writeFileSync(file, JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const region = id => `[...document.querySelectorAll('[data-note="${id}"]')].some(el => el.getAttribute('role') === 'region' && el.getAttribute('aria-label') === 'Note, scrolls' && el.tabIndex === 0)`;
+      try {
+        assert.ok(await page.waitFor(region('long'), 5000), 'the long note is a region that takes focus');
+        assert.equal(await page.evaluate(region('short')), false, 'the short note is not');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Enter on the Note tool places a note in the middle of the view, and on the Text tool a text in the artboard there; each says so', T, async () => {
+      const { root, url } = await ctx.openNew('note-enter');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const status = phrase => `[...document.querySelectorAll('[role=status][aria-live]')].some(el => el.textContent.includes(${JSON.stringify(phrase)}))`;
+      try {
+        await page.evaluate(`(${buttonNamed('Note')}).focus()`);
+        await page.press('Enter');
+        assert.ok(await until(() => Object.keys(canvasOf(root).notes).length === 1, 10000), `no note added: ${JSON.stringify(canvasOf(root).notes)}`);
+        assert.ok(await page.waitFor(status('Note added. Type your text.'), 5000), 'the note is announced');
+        assert.ok(await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Edit note text'`, 5000), `the note takes the typing: ${await page.evaluate('document.activeElement?.outerHTML.slice(0, 120)')}`);
+        await page.type('Hi');
+        await page.press('Escape');
+        await page.press('Escape');
+        assert.ok(await until(() => Object.values(canvasOf(root).notes)[0]?.text === 'Hi', 10000), `typed into it: ${JSON.stringify(canvasOf(root).notes)}`);
+        const before = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        await page.evaluate(`(${buttonNamed('Text')}).focus()`);
+        await page.press('Enter');
+        assert.ok(await page.waitFor(status('Text added. Type your text.'), 5000), 'the text is announced');
+        assert.ok(await until(() => fs.readFileSync(path.join(root, BOARD), 'utf8') !== before, 10000), 'the text went into the artboard under the middle of the view');
+        assert.equal(Object.keys(canvasOf(root).notes).length, 1, 'not as a note on the canvas');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
     it('a ring marks the artboard under the mouse, and with Alt held the gap to the hovered element is measured', T, async () => {
       const { url } = await ctx.openNew('hover-measure');
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
@@ -2054,6 +2961,67 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally { await page.close(); }
     });
 
+    const selectionActions = page => page.evaluate(`[...document.querySelectorAll('[data-selection-bar] [role=toolbar] button')]
+      .filter(button => button.getClientRects().length).map(button => button.getAttribute('aria-label'))`);
+
+    async function openElementTweaks(page, properties = 'Properties', tweaks = 'Tweaks') {
+      const tab = name => `[...document.querySelectorAll('[data-properties-panel] [role=tab]')].find(t => t.textContent.trim() === ${JSON.stringify(name)})`;
+      await clickOn(page, `document.querySelector('[data-selection-bar] button[aria-label="${properties}"]')`, properties);
+      assert.ok(await page.waitFor(`${tab(properties)}?.getAttribute('aria-selected') === 'true'`, 5000), 'the strip opens the Properties tab');
+      await clickOn(page, tab(tweaks), tweaks);
+      assert.ok(await page.waitFor(`document.querySelector('[data-element-tweaks]')`, 5000), 'the Tweaks tab shows the selected element');
+    }
+
+    it('the text selection bar keeps formatting on the canvas and offers element tweaks in the panel', T, async () => {
+      const { root, url } = await ctx.openNew('element-tweaks');
+      const file = path.join(root, BOARD);
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const read = () => fs.readFileSync(file, 'utf8');
+      const template = text => text.match(/<x-dc>[\s\S]*<\/x-dc>/)[0];
+      const original = template(read());
+      const w = await startWait(ctx, root, 60);
+      try {
+        await page.click(...await elementAt(page, 'p'));
+        assert.ok(await page.waitFor(`document.querySelector('[data-selection-bar] [aria-label="Comment"]')`), 'the paragraph is selected and can be commented on');
+        assert.deepEqual(await selectionActions(page), [
+          'Text style', 'Bold', 'Italic', 'Underline or strikethrough', 'Text color',
+          'List', 'Alignment', 'Link the whole text', 'Lock', 'Comment', 'Properties',
+        ]);
+        await openElementTweaks(page);
+        await clickOn(page, `document.querySelector('[data-tweak-offer="Extrude"]')`, 'the Extrude suggestion');
+        assert.ok(await until(() => /data-tools=/.test(read()) && /text-shadow: /.test(read()), 10000), 'Extrude was written into the artboard');
+        const section = `document.querySelector('[data-tweak-tool="Extrude"]')`;
+        assert.ok(await page.waitFor(section, 5000), 'the Tweaks tab shows Extrude');
+        await page.evaluate(`(field => { field.focus(); field.select(); })(${section}.querySelector('input[aria-label="Depth value"]'))`);
+        await page.type('3');
+        await page.press('Enter');
+        assert.ok(await until(() => read().includes('0.6px 0.6px 0 #d97757'), 10000), `the depth went into the shadow: ${read().match(/text-shadow: [^;"]*/)?.[0]}`);
+        await clickOn(page, `${section}.querySelector('[aria-label="Remove tweak"]')`, 'Remove tweak');
+        assert.ok(await until(() => template(read()) === original, 10000), 'removing the tweak gave back the artboard as it was');
+
+        await clickOn(page, `document.querySelector('[data-tweak-ideas]')`, 'More ideas');
+        let mark = null;
+        assert.ok(await until(() => (mark = read().match(/data-tool-ask="([0-9a-f]{8})"/)?.[1]), 10000), 'the element carries the request mark');
+        const { code, stdout } = await w.done;
+        assert.equal(code, 0, stdout);
+        assert.ok(stdout.includes(`data-tool-ask="${mark}"`), 'the request names the mark');
+        assert.ok(stdout.includes('data-tool-new'), 'the request says where the answer goes');
+        assert.ok(await page.waitFor(`document.querySelector('[data-tweak-waiting]')`, 5000), 'the panel waits for the agent');
+        const idea = { name: 'Soft glow', why: 'A warm glow around the words.', controls: [{ id: 'size', label: 'Size', type: 'slider', min: 0, max: 30, step: 1, unit: 'px', default: 8 }], presets: [], self: { 'text-shadow': '0 0 {size}px #ffcc00' } };
+        fs.writeFileSync(file, read().replace(`data-tool-ask="${mark}"`, `data-tool-new='${JSON.stringify([idea]).replace(/'/g, '&#39;')}'`));
+        const offer = `document.querySelector('[data-tweak-offer="Soft glow"]')`;
+        assert.ok(await page.waitFor(offer, 10000), 'the agent’s idea is offered');
+        assert.ok(await page.waitFor(`!document.querySelector('[data-tweak-waiting]')`, 5000), 'the panel stopped waiting');
+        await clickOn(page, offer, 'the idea');
+        assert.ok(await until(() => read().includes('text-shadow: 0 0 8px #ffcc00'), 10000), 'the idea went on');
+        assert.ok(await until(() => !read().includes('data-tool-new'), 10000), 'the idea taken is no longer offered in the file');
+        assert.deepEqual(page.problems, []);
+      } finally {
+        w.child.kill('SIGTERM');
+        await page.close();
+      }
+    });
+
     it('folds the selection bar into More tools in a narrow view: the keyboard opens the card, Escape closes it and keeps the selection', T, async () => {
       const { url } = await ctx.openNew('fold-strip');
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
@@ -2065,6 +3033,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await page.cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 720, deviceScaleFactor: 1, mobile: false });
         assert.ok(await page.waitFor('innerWidth === 360'));
         assert.ok(await page.waitFor(`${bar}?.hasAttribute('data-folded')`, 5000), 'the bar did not fold');
+        assert.ok(await page.evaluate(`!!${bar}.querySelector('[data-fold-card] [aria-label="Properties"]')`), 'More tools keeps Properties accessible');
         await checkFoldCard(page, bar);
         assert.ok(await page.evaluate(`Boolean(${bar})`), 'Escape from the card kept the selection');
         assert.deepEqual(page.problems, []);
@@ -2103,7 +3072,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
 
     it('More tools: a click leads into the card; Tab or F6 out of it, or another selection, closes it', T, async () => {
       const { url } = await ctx.openNew('fold-close');
-      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
+      const page = await (await ctx.browser()).load(new URL('index.html?lang=zh-CN', url).href, { ready: textIn('Smoke canvas'), settle: 800 });
       const bar = `document.querySelector('[data-selection-bar] [role=toolbar]')`;
       const toggle = `(${bar})?.querySelector('[data-fold-toggle]')`;
       const card = `(${bar})?.querySelector('[data-fold-card]')`;
@@ -2123,6 +3092,8 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`${toggle}?.getClientRects().length > 0`, 5000), 'no More tools button');
         assert.equal(await page.evaluate(`${card}.getAttribute('role')`), 'group');
         assert.equal(await page.evaluate(`${toggle}.getAttribute('aria-controls') === ${card}.id`), true, 'More tools names its card');
+        assert.equal(await page.evaluate(`${toggle}.getAttribute('aria-label')`), '\u66f4\u591a\u5de5\u5177');
+        assert.equal(await page.evaluate(`${card}.getAttribute('aria-label')`), '\u66f4\u591a\u5de5\u5177');
         // The strip measures again for a moment after it folds; controls moving then would drop the focus.
         await new Promise(resolve => setTimeout(resolve, 400));
         await open();
@@ -2175,26 +3146,23 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await space();
         assert.ok(await page.waitFor(`(${italic})?.getAttribute('aria-pressed') === 'false'`, 3000), 'Space on Italic did not press it');
         await stayed(italic, 'Space on Italic');
-        // Narrowed, the bar folds: a button moved into the card answers the same keys.
-        await page.cdp('Emulation.setDeviceMetricsOverride', { width: 360, height: 720, deviceScaleFactor: 1, mobile: false });
-        assert.ok(await page.waitFor('innerWidth === 360'));
+        // Narrow enough for Italic itself to move into the card, where it answers the same keys.
+        await page.cdp('Emulation.setDeviceMetricsOverride', { width: 220, height: 720, deviceScaleFactor: 1, mobile: false });
+        assert.ok(await page.waitFor('innerWidth === 220'));
         assert.ok(await page.waitFor(`${bar}?.hasAttribute('data-folded')`, 5000), 'the bar did not fold');
         const toggle = `(${bar}).querySelector('[data-fold-toggle]')`;
         const card = `(${bar}).querySelector('[data-fold-card]')`;
         await page.evaluate(`(${toggle}).click(); 1`);
         assert.ok(await page.waitFor(`${card}?.hidden === false`, 3000), 'More tools did not open');
-        const pressed = `[...(${card}).querySelectorAll('button[aria-pressed]')].find(b => !b.disabled)`;
-        assert.ok(await page.evaluate(`Boolean(${pressed})`), `no button to press in the card: ${await page.evaluate(`(${card}).innerHTML.slice(0, 200)`)}`);
-        const name = await page.evaluate(`(${pressed}).getAttribute('aria-label')`);
-        const inCard = `[...(${card}).querySelectorAll('button')].find(b => b.getAttribute('aria-label') === ${JSON.stringify(name)})`;
-        const before = await page.evaluate(`(${inCard}).getAttribute('aria-pressed')`);
-        await focusOn(inCard, name);
+        const inCard = `(${card}).querySelector('button[aria-label="Italic"]')`;
+        assert.ok(await page.waitFor(`${inCard}?.getAttribute('aria-pressed') === 'false'`, 3000), 'Italic moved into More tools');
+        await focusOn(inCard, 'Italic');
         await page.press('Enter');
-        assert.ok(await page.waitFor(`(${inCard})?.getAttribute('aria-pressed') !== ${JSON.stringify(before)}`, 3000), `Enter on ${name} in the card did not press it`);
-        await stayed(inCard, `Enter on ${name} in the card`);
+        assert.ok(await page.waitFor(`${inCard}?.getAttribute('aria-pressed') === 'true'`, 3000), 'Enter pressed Italic in the card');
+        await stayed(inCard, 'Enter on Italic in the card');
         await space();
-        assert.ok(await page.waitFor(`(${inCard})?.getAttribute('aria-pressed') === ${JSON.stringify(before)}`, 3000), `Space on ${name} in the card did not press it`);
-        await stayed(inCard, `Space on ${name} in the card`);
+        assert.ok(await page.waitFor(`${inCard}?.getAttribute('aria-pressed') === 'false'`, 3000), 'Space released Italic in the card');
+        await stayed(inCard, 'Space on Italic in the card');
         assert.deepEqual(page.problems, []);
       } finally {
         await page.cdp('Emulation.clearDeviceMetricsOverride').catch(() => {});
@@ -2274,6 +3242,186 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally {
         await page.evaluate(`localStorage.removeItem('open-artifacts-canvas-wheel-zoom')`).catch(() => {});
         await page.close();
+      }
+    });
+
+    // Over a playing artboard, zoom and pan stopped at its frame. In full-window Fit the
+    // zoom keys moved the canvas behind the preview. Measure the frame people see, even when there is no canvas.
+    const gestureBoard = (second = false) => (_ctx, root) => {
+      copyFixture('design', root);
+      const canvas = canvasOf(root);
+      const entry = canvas.boards['Main.dc.html'];
+      Object.assign(entry, { w: 2200, h: 1400, is_interactive: true, title: 'First' });
+      const file = path.join(root, BOARD);
+      const source = fs.readFileSync(file, 'utf8').replace(/880/g, '2200').replace(/560/g, '1400').replace('</p>', `</p>
+        <div id="list" style="overflow:auto;width:480px;height:300px"><div style="width:900px;height:900px">More</div></div>
+        <input type="checkbox" style="width:80px;height:80px"/>`);
+      fs.writeFileSync(file, source);
+      if (second) {
+        canvas.boards['Next.dc.html'] = { ...entry, x: 2300, title: 'Second' };
+        canvas.order.push('Next.dc.html');
+        fs.writeFileSync(path.join(root, 'project/Next.dc.html'), source);
+      }
+      fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+    };
+    const frameBox = page => page.evaluate(`(() => {
+      const f = document.querySelector('iframe[data-board]'), r = f.getBoundingClientRect();
+      return { x: r.x, y: r.y, zoom: r.width / f.offsetWidth };
+    })()`);
+    const inspectBoard = async page => {
+      const before = await frameBox(page);
+      const x = Math.round(before.x + 1360 * before.zoom), y = Math.round(before.y + 620 * before.zoom);
+      assert.equal(await page.evaluate(`document.elementFromPoint(${x}, ${y})?.tagName`), 'IFRAME');
+      await page.hover(x, y);
+      await ctrlWheelZoom(page, 1, 1.2, x, y);
+      assert.ok(await until(async () => Math.abs((await frameBox(page)).zoom / before.zoom - 1.2) < 0.002), 'Ctrl+wheel did not zoom the playing frame');
+      const zoomed = await frameBox(page);
+      assert.ok(Math.abs(zoomed.x - x - (before.x - x) * 1.2) < 2 && Math.abs(zoomed.y - y - (before.y - y) * 1.2) < 2, 'the point under the pointer moved');
+      // The frame itself moves under the mouse. Each drag must move it by the full screen distance, just once.
+      const moved = (dx, dy) => until(async () => {
+        const box = await frameBox(page);
+        return Math.abs(box.x - zoomed.x - dx) < 2 && Math.abs(box.y - zoomed.y - dy) < 2;
+      });
+      await page.dragMouse([x, y], [x + 72, y + 30], { button: 'middle' });
+      assert.ok(await moved(72, 30), 'middle drag did not pan 72 by 30 pixels');
+      await page.click(x, y);
+      const space = type => page.cdp('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', windowsVirtualKeyCode: 32 });
+      await space('rawKeyDown');
+      try { await page.dragMouse([x, y], [x - 72, y - 30]); }
+      finally { await space('keyUp'); }
+      assert.ok(await moved(0, 0), 'Space drag with focus inside the frame did not pan back');
+      // A Safari trackpad pinch can send wheel events too. The frame should apply the scale only once.
+      assert.ok(await page.evaluate(`(() => {
+        const doc = document.querySelector('iframe[data-board]').contentDocument;
+        const win = doc.defaultView;
+        const target = doc.elementFromPoint(1360, 620);
+        const gesture = (type, scale) => {
+          const event = new win.Event(type, { bubbles: true, cancelable: true });
+          Object.assign(event, { clientX: 1360, clientY: 620, scale });
+          return !target.dispatchEvent(event);
+        };
+        const started = gesture('gesturestart', 1);
+        const changed = gesture('gesturechange', 1.15);
+        target.dispatchEvent(new win.WheelEvent('wheel', { bubbles: true, cancelable: true, ctrlKey: true, deltaY: -20 }));
+        return gesture('gestureend', 1.15) && started && changed;
+      })()`));
+      assert.ok(await until(async () => Math.abs((await frameBox(page)).zoom / zoomed.zoom - 1.15) < 0.002), 'Safari pinch applied the wrong scale');
+    };
+
+    for (const item of ['Play on canvas', 'Play full screen']) {
+      it(`playing artboard gestures in ${item} zoom and pan the canvas but leave the list and checkbox alone`, T, async () => {
+        const { url } = await ctx.openNew('play-gestures', gestureBoard());
+        const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas') });
+        try {
+          await playFromTitle(page, 'Main.dc.html', item);
+          const doc = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument`;
+          assert.ok(await page.waitFor(`${playingShown('Main.dc.html')} && ${doc}?.querySelector('#list')`));
+          if (item === 'Play full screen') assert.ok(await page.waitFor(`document.querySelector('[aria-label="Artboard size"] [aria-checked=true]')?.textContent === 'Fit'`));
+          const before = await frameBox(page);
+          const [x, y] = await elementAt(page, '#list');
+          for (const axis of ['Top', 'Left']) {
+            await page.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x, y, deltaX: axis === 'Left' ? 96 : 0, deltaY: axis === 'Top' ? 96 : 0 });
+            assert.ok(await page.waitFor(`${doc}?.querySelector('#list')?.scroll${axis} > 0`, 3000), `native scroll${axis}`);
+          }
+          await page.click(...await elementAt(page, 'input'));
+          assert.equal(await page.evaluate(`${doc}.querySelector('input').checked`), true);
+          await page.press(' ');
+          assert.equal(await page.evaluate(`${doc}.querySelector('input').checked`), false, 'Space toggles the checkbox');
+          assert.deepEqual(await frameBox(page), before, 'native controls moved the canvas');
+          await inspectBoard(page);
+          assert.deepEqual(page.problems, []);
+        } finally { await page.close(); }
+      });
+    }
+
+    it('focused Fit gestures inspect one artboard, reset on Fill and on switching, and leave the canvas where it was', T, async () => {
+      const { url } = await ctx.openNew('fit-gestures', gestureBoard(true));
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: buttonNamed('Play an artboard') });
+      const camera = () => page.evaluate('window.__openArtifactsLive().camera');
+      const choice = await page.evaluate("localStorage.getItem('mc-focused/fit')");
+      try {
+        const original = await camera();
+        await clickOn(page, buttonNamed('Play an artboard'));
+        await clickOn(page, buttonNamed('First'));
+        await clickOn(page, buttonNamed('Fit'));
+        assert.ok(await page.waitFor(`document.querySelector('header h1')?.textContent === 'First' && document.querySelector('iframe')?.contentDocument?.querySelector('#list')`));
+        const fit = await frameBox(page);
+        assert.ok(fit.zoom < 1);
+        for (const [modifier, next] of [[{ ctrl: true }, 'Second'], [{ meta: true }, 'First']]) {
+          await clickOn(page, "document.querySelector('header h1')");
+          await page.press('0', modifier);
+          assert.ok(await until(async () => (await frameBox(page)).zoom === 1), 'the preview shows the artboard at 100%');
+          await page.press('ArrowRight');
+          assert.ok(await page.waitFor(`document.querySelector('header h1')?.textContent === '${next}' && document.querySelector('iframe')?.contentDocument?.querySelector('#list')`));
+          assert.deepEqual(await frameBox(page), fit, 'the next artboard did not open at Fit');
+        }
+        await inspectBoard(page);
+        await page.press('0', { ctrl: true });
+        assert.ok(await until(async () => (await frameBox(page)).zoom === 1), 'zoom keys in the frame belong to the preview');
+        await clickOn(page, buttonNamed('Fill'));
+        assert.ok(await until(async () => (await frameBox(page)).zoom === 1));
+        await clickOn(page, buttonNamed('Fit'));
+        assert.deepEqual(await frameBox(page), fit, 'switching back from Fill did not clear the inspection');
+        await clickOn(page, buttonNamed('Back to canvas'));
+        assert.ok(await page.waitFor("document.querySelector('[data-canvas-surface]') && window.__openArtifactsLive?.()"));
+        assert.deepEqual(await camera(), original, 'the zoom keys changed the canvas while it was hidden');
+        assert.deepEqual(page.problems, []);
+      } finally {
+        await page.evaluate(choice === null ? "localStorage.removeItem('mc-focused/fit')" : `localStorage.setItem('mc-focused/fit', ${JSON.stringify(choice)})`);
+        await page.close();
+      }
+    });
+
+    // A trackpad pinch outside the canvas element used to zoom the whole page, even across reloads.
+    it('pinching the Design title bar leaves both page and canvas alone', T, async () => {
+      const { root } = await ctx.openNew('pinch-header');
+      await withDesignShell(ctx, root, '!!window.__openArtifactsLive?.()', async page => {
+        const camera = async () => (await page.evaluateAll('window.__openArtifactsLive?.().camera')).find(Boolean);
+        const before = await camera();
+        const { x, y } = await pinchOver(page, "document.querySelector('header')");
+        assert.equal(await page.evaluate('visualViewport.scale'), 1);
+        assert.ok(await safariPinch(page, x, y), 'Safari pinch escaped the title bar');
+        assert.deepEqual(await camera(), before);
+        assert.deepEqual(page.problems, []);
+      });
+    });
+
+    it('pinching the floating controls zooms only the canvas at the pointer', T, async () => {
+      const { url } = await ctx.openNew('pinch-tools');
+      for (const renderer of ['engine', 'dom']) {
+        const address = new URL('index.html', url);
+        if (renderer === 'dom') address.searchParams.set('open_artifacts_engine', 'off');
+        const page = await (await ctx.browser()).load(address.href, { ready: textIn('Smoke canvas') });
+        const camera = () => page.evaluate('window.__openArtifactsLive().camera');
+        try {
+          // Leave an ordinary scroll alone, and never zoom again if a control already took the pinch.
+          const beforeScroll = await camera();
+          assert.ok(await page.evaluate(`(() => {
+            const tools = document.querySelector('[data-focus-region="tools"]');
+            const { left: clientX, top: clientY } = tools.getBoundingClientRect();
+            const wheel = ctrlKey => new WheelEvent('wheel', { bubbles: true, cancelable: true, clientX, clientY, deltaY: -20, ctrlKey });
+            const scroll = tools.dispatchEvent(wheel(false));
+            tools.addEventListener('wheel', event => event.preventDefault(), { once: true });
+            return scroll && !tools.dispatchEvent(wheel(true));
+          })()`));
+          assert.deepEqual(await camera(), beforeScroll);
+          const checkPinch = async control => {
+            const { x, y, before, after } = await checkCanvasPinch(page, control, camera);
+            assert.ok(Math.abs(after.x - x - (before.x - x) * 1.2) < 1 && Math.abs(after.y - y - (before.y - y) * 1.2) < 1, `${renderer}: the pointer anchor moved`);
+          };
+          await checkPinch("document.querySelector('[data-focus-landing]')");
+          await checkPinch(`document.querySelector('button[aria-label^="Zoom "]')`);
+          await checkPinch(`document.querySelector('[data-focus-region="tools"] button')`);
+          await clickOn(page, buttonNamed('Comment'));
+          const tools = "document.querySelector('[data-annotate-toolbar]')?.shadowRoot";
+          const pen = `${tools}?.querySelector('button[aria-label="Pen"]')`;
+          assert.ok(await page.waitFor(pen), 'no marks toolbar');
+          await page.evaluate(`${pen}.click()`);
+          assert.ok(await page.waitFor(`${tools}?.querySelector('button[aria-label="Ink color"]')`));
+          await checkPinch(pen);
+          assert.equal(await page.evaluate(`${pen}.getAttribute('aria-pressed')`), 'true');
+          assert.deepEqual(page.problems, []);
+        } finally { await page.close(); }
       }
     });
 
@@ -2433,6 +3581,45 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const zoom = rect.width / frame.offsetWidth;
       return [rect.left + (box.left + box.width / 2) * zoom, rect.top + (box.top + box.height / 2) * zoom];
     })()`;
+
+    it('dc-props passes an object and a callback to a child that shows content from its parent', T, async () => {
+      const component = (body, logic) => `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<title>Reading list</title><script src="./support.js"></script></head><body><x-dc>${body}</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":880,"height":560}}'>
+class Component extends DCLogic { ${logic} }
+</script></body></html>`;
+      const { url } = await ctx.openNew('component-props', (_, root) => {
+        copyFixture('design', root);
+        const index = canvasOf(root);
+        index.boards['Main.dc.html'].is_interactive = true;
+        index.boards['Book.dc.html'] = { x: 960, y: 0, w: 880, h: 560 };
+        index.order.push('Book.dc.html');
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(index));
+        fs.writeFileSync(path.join(root, BOARD), component(
+          '<dc-import name="Book" dc-props="{{ more }}" hint-size="880px,560px"><b>{{ label }}</b></dc-import>',
+          `state = { saved: false };
+          renderVals() {
+            return { label: this.state.saved ? 'Saved' : 'Save', more: {
+              item: { title: 'Winter' }, onSave: () => this.setState({ saved: true })
+            }};
+          }`,
+        ));
+        fs.writeFileSync(path.join(root, 'project/Book.dc.html'), component(
+          '<button onClick="{{ save }}">{{ children }} {{ title }}</button>',
+          `renderVals() { return { title: this.props.item?.title ?? 'Sample', save: this.props.onSave }; }`,
+        ));
+      });
+      const button = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('button')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${button}?.textContent === "Save Winter"` });
+      try {
+        await playFromTitle(page, 'Main.dc.html');
+        assert.ok(await page.waitFor(playingShown('Main.dc.html')));
+        assert.ok(await page.waitFor(`${button}?.querySelector("b")?.textContent === "Save"`));
+        await page.evaluate(`${button}.click()`);
+        assert.ok(await page.waitFor(`${button}?.textContent === "Saved Winter"`));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
 
     it('Copy and Paste properties: a box’s fill and border land on a shape as fill and stroke, a component instance takes none, ⌘Z undoes a paste in one step', T, async () => {
       const { root, url } = await ctx.openNew('paste-properties', (_ctx, root) => {
@@ -2795,7 +3982,8 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       try {
         await page.cdp('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
         assert.ok(await page.waitFor(`document.querySelector('button[aria-label="Undo or redo"]')`, 5000), 'the page knows it is a touch screen');
-        await page.clickTimes(...await page.evaluate(boardMiddle('p')), 2);
+        await page.click(...await page.evaluate(boardMiddle('p')));
+        await clickOn(page, `document.querySelector('[data-selection-bar] button[aria-label="Edit text"]')`, 'Edit text on touch');
         assert.ok(await page.waitFor(`document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument.activeElement?.isContentEditable`, 5000), 'the text box opens');
         await page.press('End');
         await page.type(' kept');
@@ -3136,9 +4324,11 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       try {
         await selectAcross(page);
         await page.rightClick(...await page.evaluate(middleIn('Main.dc.html', '#box')));
-        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.includes('Flip horizontal'))`, 5000), 'the menu opened');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=menuitem]')].some(item => item.textContent.startsWith('Flip'))`, 5000), 'the menu opened');
         const items = await page.evaluate(`[...document.querySelectorAll('[role=menuitem]')].map(item => item.textContent.replace(/[⌘⌥⇧⌫].*$/, '').trim())`);
-        for (const want of ['Paste', 'Duplicate', 'Lock', 'Flip horizontal', 'Delete']) assert.ok(items.some(item => item.startsWith(want)), `the menu offers ${want}: ${items}`);
+        // Flip horizontal and vertical sit under one Flip row.
+        for (const want of ['Paste', 'Duplicate', 'Lock', 'Flip', 'Delete']) assert.ok(items.some(item => item.startsWith(want)), `the menu offers ${want}: ${items}`);
+        assert.ok(!items.some(item => item.startsWith('Flip horizontal')), `Flip horizontal is under Flip: ${items}`);
         assert.ok(!items.some(item => item.startsWith('Group')), `no element-only item: ${items}`);
         await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.startsWith('Delete'))`, 'Delete');
         assert.ok(await until(() => !fileText(root, 'Main.dc.html').includes('id="box"') && !fileText(root, 'Second.dc.html').includes('id="box"') && !canvasOf(root).notes.memo, 10000), 'Delete from the menu took every part');
@@ -3298,7 +4488,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#c2')`, settle: 800 });
       const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
       const mouse = pointer(page);
-      const rowOf = words => `[...document.querySelectorAll('[data-outline-row="Main.dc.html"]')].find(row => row.textContent.includes(${JSON.stringify(words)}))`;
+      const rowOf = words => `[...document.querySelectorAll('[data-outline-row="Main.dc.html"]')].findLast(row => row.textContent.includes(${JSON.stringify(words)}))`;
       const c1 = () => /id="c1" style="([^"]*)"/.exec(fileText(root, 'Main.dc.html'))?.[1] ?? '';
       try {
         await page.click(...await page.evaluate(middleIn('Main.dc.html', '#c1')));
@@ -3339,10 +4529,18 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`document.querySelector('[data-hover-box]')`, 3000), 'the focused element row marks its element on the canvas');
         assert.ok(await page.evaluate(`Boolean(document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument.querySelector('h1'))`), 'the arrows moved nothing on the canvas');
         await page.press('Enter');
-        assert.ok(await page.waitFor(`${rows}.find(row => row.textContent.includes('Paragraph'))?.getAttribute('aria-selected') === 'true'`, 3000), 'Enter selected the paragraph');
+        assert.ok(await page.waitFor(`${rows}.find(row => row.getAttribute('aria-selected') === 'true')?.textContent.includes('Paragraph')`, 3000), 'Enter selected the paragraph');
         await page.press('Home');
         assert.ok(await page.waitFor(`document.activeElement === ${rows}[0]`, 3000), 'Home went to the first row');
         assert.ok(await page.waitFor(`document.querySelector('[data-hover-ring]')`, 3000), 'the focused artboard row rings its artboard on the canvas');
+        const start = canvasOf(root).boards['Main.dc.html'].x;
+        await page.press('ArrowRight', { alt: true });
+        assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].x === start + 1, 4200), 'the newly focused row moves');
+        await page.press('ArrowLeft', { alt: true, shift: true });
+        assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].x === start - 9, 4200));
+        await page.evaluate(`${rows}.find(row => row.textContent.includes('Paragraph')).focus()`);
+        await page.press('Enter');
+        await page.press('Home');
         await page.press('ArrowLeft');
         assert.ok(await page.waitFor(`${rows}[0].getAttribute('aria-expanded') === 'false'`, 3000), '← closed the artboard’s row');
         await page.press('ArrowRight');
@@ -3798,6 +4996,11 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await pause(400);
         assert.equal(await page.evaluate(`Boolean(${points})`), false, 'a double-clicked rectangle shows no points');
 
+        const stroke = `document.querySelector('[data-selection-bar] [aria-label="Stroke"]')`;
+        await clickOn(page, stroke, 'the stroke of the selected rectangle');
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-label="A shape has one border all round"]')?.disabled`, 4000), 'a vector has one stroke for all sides');
+        await page.press('Escape');
+
         // A path drawn from the page's values is refused, with why.
         await page.clickTimes(...await page.evaluate(middleIn('Main.dc.html', '#held path')), 2);
         assert.ok(await page.waitFor(textIn('This path can’t be edited point by point'), 5000), 'it says the path can’t be edited point by point');
@@ -3891,6 +5094,54 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await page.press('a', { alt: true });
         assert.ok(await page.waitFor(textIn('Nothing moved. Set Position to Absolute on these elements to line them up.'), 5000), 'elements in the flow are refused');
         assert.equal(text(), before, 'and nothing changed');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Distribute vertically spaces three boxes evenly as one undo step; a second press says they are already aligned', T, async () => {
+      const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="position: relative; width: 880px; height: 560px">
+        <div id="a" style="position: absolute; left: 100px; top: 40px; width: 80px; height: 40px; background-color: rgb(200, 0, 0)"></div>
+        <div id="b" style="position: absolute; left: 300px; top: 100px; width: 80px; height: 60px; background-color: rgb(0, 160, 0)"></div>
+        <div id="c" style="position: absolute; left: 500px; top: 300px; width: 80px; height: 40px; background-color: rgb(0, 0, 200)"></div>
+      </div></x-dc>`;
+      const { root, url } = await ctx.openNew('distribute', (_ctx, root) => {
+        copyFixture('design', root);
+        fs.writeFileSync(path.join(root, BOARD), fs.readFileSync(path.join(root, BOARD), 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#c')`, settle: 800 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const text = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const top = id => Number(new RegExp(`id="${id}" style="[^"]*top: (-?[\\d.]+)px`).exec(text())?.[1]);
+      const status = phrase => `window === top && [...document.querySelectorAll('[role=status][aria-live]')].some(el => el.textContent.includes(${JSON.stringify(phrase)}))`;
+      const distribute = `document.querySelector('[role=group][aria-label="Align items"] [aria-label="Distribute vertically"]')`;
+      try {
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#a')));
+        assert.ok(await page.waitFor(buttonNamed('Lock')), 'the first box is selected');
+        await page.press('\\', mod);
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#b')), { shift: true });
+        assert.ok(await page.waitFor(`window === top && document.querySelector('[role=group][aria-label="Align items"]') && !(${distribute})`, 5000), 'two boxes offer no spacing');
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#c')), { shift: true });
+        assert.ok(await page.waitFor(`window === top && Boolean(${distribute})`, 5000), `three boxes offer it: ${await page.evaluate(`[...document.querySelectorAll('[role=group][aria-label="Align items"] [aria-label]')].map(b => b.getAttribute('aria-label')).join()`)}`);
+        await clickOn(page, distribute, 'Distribute vertically');
+        // Span 40..340, sizes 140: gap (300 - 140) / 2 = 80, so the middle box sits at 40 + 40 + 80.
+        assert.ok(await until(() => top('b') === 160, 10000), `the middle box moved to 160: ${top('b')}`);
+        assert.deepEqual([top('a'), top('c')], [40, 300], 'the ends stayed');
+        assert.ok(await page.waitFor(status('Distributed vertically'), 5000), 'the spacing is announced');
+        await clickOn(page, distribute, 'Distribute vertically');
+        assert.ok(await page.waitFor(status('Already aligned'), 5000), 'a second press changes nothing');
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => top('b') === 100, 10000), `one ⌘Z put it back: ${top('b')}`);
+
+        // The strip (shown with the panel closed) offers the same in a popup.
+        await page.press('\\', mod);
+        const popupGroup = `[...document.querySelectorAll('[role=group][aria-label="Align items"]')].find(g => g.closest('[role=dialog]'))`;
+        await clickOn(page, `document.querySelector('[data-selection-bar] button[aria-label="Align items"]')`, 'Align items on the strip');
+        assert.ok(await page.waitFor(`(${popupGroup})?.querySelectorAll('button').length === 8`, 5000), 'six align buttons and two spacing ones');
+        assert.equal(await page.evaluate(`(${popupGroup}).querySelector('[aria-label="Align top"]') !== null`), true);
+        await clickOn(page, `(${popupGroup}).querySelector('[aria-label="Align top"]')`, 'Align top');
+        assert.ok(await until(() => top('b') === 40 && top('c') === 40, 10000), `Align top lined them up: ${top('b')} ${top('c')}`);
+        assert.ok(await page.waitFor(`!(${popupGroup})`, 3000), 'the popup closed');
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -4176,6 +5427,282 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally { await page.close(); }
     });
 
+    // ⇧T places a table in an artboard with its first heading open; the Table menu adds and deletes rows and columns.
+    it('the Table tool places a table with its first heading open, and the Table menu adds and deletes rows and columns', T, async () => {
+      const { root, url } = await ctx.openNew('table-tool', paintBoard);
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#box')`, settle: 800 });
+      const mouse = pointer(page);
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const onBoard = (x, y) => page.evaluate(`(() => { const rect = ${frame}.getBoundingClientRect(); const zoom = rect.width / ${frame}.offsetWidth; return { x: rect.left + ${x} * zoom, y: rect.top + ${y} * zoom }; })()`);
+      // The table's rows as the file has them, cell by cell ("·" for an empty cell).
+      const rows = () => {
+        const table = boardText().match(/<table[\s\S]*?<\/table>/)?.[0] ?? '';
+        return [...table.matchAll(/<tr[^>]*>([\s\S]*?)<\/tr>/g)].map(row => [...row[1].matchAll(/<(t[hd])\b[^>]*>([\s\S]*?)<\/t[hd]>/g)].map(cell => `${cell[1]}:${cell[2] === '<br>' ? '·' : cell[2]}`).join(' '));
+      };
+      const menuItem = text => `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === ${JSON.stringify(text)})`;
+      const fromTableMenu = async text => {
+        await clickOn(page, `document.querySelector('button[aria-label="Table"]')`, 'the Table menu');
+        await clickOn(page, menuItem(text), text);
+      };
+      try {
+        // Outside an artboard, it says where a table goes.
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('t', { shift: true });
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-label^="Table"][aria-pressed="true"]')`, 5000), '⇧T picks the Table tool');
+        // A point of bare canvas beside the artboard (not under a toolbar or a panel).
+        const outside = await page.evaluate(`(() => {
+          const rect = ${frame}.getBoundingClientRect();
+          const tries = [[rect.left - 30, rect.top + rect.height / 2], [rect.right + 30, rect.top + rect.height / 2], [rect.left + rect.width / 2, rect.bottom + 30], [rect.left - 30, rect.bottom + 30]];
+          const bare = ([x, y]) => { const hit = document.elementFromPoint(x, y); return hit && hit.closest('[data-canvas-surface]') && !hit.closest('[data-board], button, [role=toolbar]'); };
+          const [x, y] = tries.find(bare) ?? tries[0];
+          return { x, y };
+        })()`);
+        await mouse.drag(outside, outside);
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[data-toast]')].some(el => el.innerText.includes('Click inside an artboard to add a table.'))`, 5000), 'it says a table goes in an artboard');
+
+        const at = await onBoard(420, 300);
+        await mouse.drag(at, at);
+        assert.ok(await until(() => rows().length === 3, 10000), `a table was written: ${boardText()}`);
+        assert.deepEqual(rows(), ['th:Column th:Column th:Column', 'td:· td:· td:·', 'td:· td:· td:·']);
+        assert.match(boardText(), /<table style="box-sizing: border-box; margin: 0; table-layout: fixed;[^"]*position: absolute; left: 420px; top: 300px; width: 300px/);
+        assert.ok(await page.waitFor(`${frame}.contentDocument.activeElement?.tagName === 'TH' && ${frame}.contentDocument.activeElement.isContentEditable && ${frame}.contentDocument.getSelection().toString() === 'Column'`, 10000), 'the first heading is open for typing, its words selected');
+        await page.type('Plan');
+        const editingCell = (r, c) => `${frame}.contentDocument.activeElement === ${frame}.contentDocument.querySelector('table').rows[${r}].cells[${c}] && ${frame}.contentDocument.activeElement.isContentEditable`;
+        await page.press('Tab');
+        assert.ok(await page.waitFor(editingCell(0, 1), 3500), 'Tab writes and opens the next heading');
+        await page.press('Tab');
+        assert.ok(await page.waitFor(editingCell(0, 2), 3500), 'Tab reaches the last heading');
+        await page.press('Tab');
+        assert.ok(await page.waitFor(editingCell(1, 0), 3500), 'Tab wraps to the following row');
+        await page.type('Ready');
+        for (const col of [2, 1, 0]) {
+          await page.press('Tab', { shift: true });
+          assert.ok(await page.waitFor(editingCell(0, col), 3500), 'Shift+Tab goes back across row boundaries');
+        }
+        assert.ok(await until(() => rows()[1] === 'td:Ready td:\u00b7 td:\u00b7', 7500), 'the data cell was written too');
+        await page.press('Escape');
+        assert.ok(await until(() => rows()[0] === 'th:Plan th:Column th:Column', 10000), `the heading was written: ${rows()}`);
+
+        // The first heading is selected: the Table menu works on its column and on the table.
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-label="Table"]')`, 5000), 'a selected cell shows the Table menu');
+        await clickOn(page, `document.querySelector('button[aria-label="Table"]')`, 'the Table menu');
+        assert.ok(await page.waitFor(`document.querySelectorAll('[role=menuitem]').length > 0`, 5000), 'the Table menu opened');
+        const items = await page.evaluate(`[...document.querySelectorAll('[role=menuitem], [role=menuitemcheckbox]')].map(item => item.textContent.trim() + (item.getAttribute('aria-checked') === 'true' ? ' ✓' : ''))`);
+        assert.deepEqual(items, ['Insert row below', 'Delete row', 'Insert column left', 'Insert column right', 'Delete column', 'Add a row', 'Add a column', 'Move', 'Header row'], 'no row goes above the header row');
+        await page.press('Escape');
+        await fromTableMenu('Add a column');
+        assert.ok(await until(() => rows()[0] === 'th:Plan th:Column th:Column th:·', 10000), `a column was added: ${rows()}`);
+        assert.equal((boardText().match(/width: 25%/g) ?? []).length, 4, 'the headings share the width again');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[role=status], [aria-live]')].some(el => el.textContent.includes('Column added'))`, 5000), 'it says so');
+        // The new column's heading is selected now: deleting it gives back three.
+        await fromTableMenu('Delete column');
+        assert.ok(await until(() => rows()[0] === 'th:Plan th:Column th:Column', 10000), `the column was deleted: ${rows()}`);
+        await fromTableMenu('Add a row');
+        assert.ok(await until(() => rows().length === 4, 10000), `a row was added: ${rows()}`);
+        await fromTableMenu('Insert row below');
+        assert.ok(await until(() => rows().length === 5, 10000), `a row was inserted: ${rows()}`);
+        await fromTableMenu('Delete row');
+        assert.ok(await until(() => rows().length === 4, 10000), `a row was deleted: ${rows()}`);
+        assert.deepEqual(rows().slice(1), ['td:Ready td:\u00b7 td:\u00b7', 'td:\u00b7 td:\u00b7 td:\u00b7', 'td:\u00b7 td:\u00b7 td:\u00b7'], 'the edited cell survives moving back to the header and changing the table');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    // Adjust on a picture writes its CSS filter; the handle beside a table row opens its options and moves the row.
+    // A header cell's selection bar would sit right on the column handles: it has to keep clear of them.
+    it('the selection bar of a table cell stands clear of the table’s row and column handles', T, async () => {
+      const { url } = await ctx.openNew('table-bar', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0} td,th{padding:8px 12px;border:1px solid #ccc}</style></helmet><div style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<table id="plans" style="margin-top: 160px; width: 400px; border-collapse: collapse"><tbody><tr><th id="plan">Plan</th><th>Seats</th></tr><tr><td>Team</td><td>10</td></tr></tbody></table>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#plan')`, settle: 800 });
+      try {
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#plan')));
+        assert.ok(await page.waitFor(`document.querySelectorAll('[data-table-line]').length === 4 && document.querySelector('[data-selection-bar]')?.getBoundingClientRect().width > 0`, 5000), 'the cell shows its bar and the table its handles');
+        const overlaps = await page.evaluate(`(() => {
+          const bar = document.querySelector('[data-selection-bar]').getBoundingClientRect();
+          return [...document.querySelectorAll('[data-table-line]')].map((handle) => handle.getBoundingClientRect())
+            .filter((r) => r.left < bar.right && bar.left < r.right && r.top < bar.bottom && bar.top < r.bottom)
+            .map((r) => [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)]);
+        })()`);
+        assert.deepEqual(overlaps, [], 'no handle lies under the bar');
+        await clickOn(page, `document.querySelectorAll('[data-table-line="col"]')[0]`, 'the first column’s handle');
+        assert.ok(await page.waitFor(`document.querySelector('[role=menu][aria-label="Column options"]')`, 5000), 'the column handle can be clicked');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('a tweak pointed at shows on the element without being written, and the tweak in use gets a handle on the canvas', T, async () => {
+      const { root, url } = await ctx.openNew('tweak-try-on', (_ctx, root) => {
+        copyFixture('design', root);
+        // A 2×2 grey PNG.
+        fs.writeFileSync(path.join(root, 'project/pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNoaGBoaAAABgYCASzBUNcAAAAASUVORK5CYII=', 'base64'));
+        const file = path.join(root, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<p id="words" style="font-size: 24px; margin: 0 0 60px">Some words here</p>
+<img id="pic" src="pic.png" alt="" style="display: block; width: 300px; height: 200px">
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const file = path.join(root, BOARD);
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#pic')`, settle: 800 });
+      const read = () => fs.readFileSync(file, 'utf8');
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument`;
+      const underlined = `getComputedStyle(${frame}.querySelector('#words')).textDecorationLine === 'underline'`;
+      // The picture's box on the page.
+      const picture = `(() => {
+        const frame = document.querySelector('iframe[data-board="Main.dc.html"]');
+        const rect = frame.getBoundingClientRect(), box = frame.contentDocument.querySelector('#pic').getBoundingClientRect();
+        const zoom = rect.width / frame.offsetWidth;
+        return [rect.left + box.left * zoom, rect.top + box.top * zoom, box.width * zoom, box.height * zoom];
+      })()`;
+      // The Light point of the Spotlight written on the picture.
+      const light = () => {
+        const found = read().match(/data-tools=(['"])([\s\S]*?)\1/);
+        try {
+          return found ? JSON.parse(found[2].replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&'))[0]?.values?.at : undefined;
+        } catch {
+          return undefined;
+        }
+      };
+      try {
+        const before = read();
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#words')));
+        await openElementTweaks(page);
+        const marker = `document.querySelector('[data-tweak-offer="Marker"]')`;
+        assert.ok(await page.waitFor(marker, 5000), 'the Tweaks tab offers Marker for text');
+        const at = await middleOf(page, marker);
+        // The mouse comes onto the suggestion and rests there.
+        await page.hover(at.x, at.y - 30);
+        await page.hover(at.x, at.y);
+        await page.hover(at.x + 1, at.y);
+        assert.ok(await page.waitFor(underlined, 3000), 'resting on Marker shows it on the words');
+        assert.equal(read(), before, 'trying a tweak on writes nothing');
+        await page.hover(at.x, at.y + 120);
+        assert.ok(await page.waitFor(`!(${underlined})`, 3000), 'the mouse leaving takes it off again');
+        assert.equal(read(), before);
+
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#pic')));
+        await clickOn(page, `document.querySelector('[data-tweak-offer="Spotlight"]')`, 'the Spotlight suggestion');
+        const section = `document.querySelector('[data-tweak-tool="Spotlight"]')`;
+        assert.ok(await page.waitFor(section, 5000), 'the Tweaks tab shows Spotlight');
+        assert.ok(await until(() => Array.isArray(light()), 10000), 'Spotlight was written with its light where it starts');
+        const handle = `document.querySelector('[data-tweak-handle]')`;
+        assert.ok(await page.waitFor(handle, 5000), 'applying Spotlight in the panel gives the light a handle on the canvas');
+        const [px, py, pw, ph] = await page.evaluate(picture);
+        const spot = await middleOf(page, handle);
+        assert.ok(Math.abs(spot.x - (px + pw * 0.5)) < 3 && Math.abs(spot.y - (py + ph * 0.4)) < 3, `the handle sits on the light: ${JSON.stringify(spot)} on ${[px, py, pw, ph]}`);
+        await page.dragMouse([spot.x, spot.y], [px + pw * 0.2, py + ph * 0.75], { steps: 8 });
+        assert.ok(await until(() => { const v = light(); return v && Math.abs(v[0] - 0.2) < 0.03 && Math.abs(v[1] - 0.75) < 0.03; }, 10000), `dragging the handle moved the light: ${JSON.stringify(light())}`);
+        assert.ok(await page.waitFor(`Math.round(Number(${section}.querySelector('input[aria-label="Across value"]').value)) === 20`, 5000), 'the panel shows where the light went');
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(() => { const v = light(); return v && v[0] === 0.5 && v[1] === 0.4; }, 10000), `one undo takes the whole drag back: ${JSON.stringify(light())}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Adjust writes a picture’s filter, and a table row’s handle moves the row', T, async () => {
+      const { root, url } = await ctx.openNew('picture-table', (_ctx, root) => {
+        copyFixture('design', root);
+        // A 2×2 grey PNG.
+        fs.writeFileSync(path.join(root, 'project/pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR4nGNoaGBoaAAABgYCASzBUNcAAAAASUVORK5CYII=', 'base64'));
+        const file = path.join(root, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0} td,th{padding:8px 12px;border:1px solid #ccc}</style></helmet><div style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<img id="pic" src="pic.png" alt="" style="display: block; width: 200px; height: 120px">
+<table id="plans" style="margin-top: 60px; width: 400px; border-collapse: collapse"><tbody><tr><th>Plan</th><th>Seats</th></tr><tr><td>Team</td><td>10</td></tr><tr><td id="business">Business</td><td>50</td></tr></tbody></table>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#business')`, settle: 800 });
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const cells = () => [...(boardText().match(/<table[\s\S]*?<\/table>/)?.[0] ?? '').matchAll(/<t[hd][^>]*>([^<]*)<\/t[hd]>/g)].map(cell => cell[1]);
+      try {
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#pic')));
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-label="Adjust"]')`, 5000), 'a selected picture has Adjust');
+        await clickOn(page, `document.querySelector('button[aria-label="Adjust"]')`, 'Adjust');
+        // The Contrast slider's thumb (a range input, or the element holding one).
+        const contrast = `(() => { const thumb = document.querySelector('[aria-label="Contrast"]'); return thumb?.matches('input') ? thumb : thumb?.querySelector('input') ?? thumb; })()`;
+        assert.ok(await page.waitFor(contrast, 5000), 'Adjust opened its sliders');
+        await page.evaluate(`${contrast}.focus()`);
+        await page.press('ArrowRight');
+        assert.ok(await until(() => /<img id="pic"[^>]*style="[^"]*filter: contrast\(1\.\d+\)/.test(boardText()), 10000), `the contrast went into the filter: ${boardText().match(/<img[^>]*>/)?.[0]}`);
+        await page.press('Escape');
+
+        await clickOn(page, `document.querySelector('button[aria-label="Crop"]')`, 'crop an image inside an artboard');
+        assert.ok(await page.waitFor(`document.querySelector('[aria-label="Crop image"]')`, 3000));
+        await page.press('=');
+        await page.press('ArrowLeft', { shift: true });
+        await page.press('Enter');
+        assert.ok(await until(() => /object-view-box: inset\(/.test(boardText()) && /object-position: (?:100|[6-9]\d)(?:\.\d+)?%/.test(boardText()), 7000), `crop and pan were written to the image: ${boardText().match(/<img[^>]+>/)}`);
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(() => !boardText().includes('object-view-box') && boardText().includes('contrast('), 5000), 'the crop keys undo together');
+        await clickOn(page, `document.querySelector('button[aria-label="Cut out"]')`, 'the image tools');
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim() === 'Erase')`, 'the brush');
+        const brush = `document.querySelector('[aria-label="Image brush"]')`;
+        assert.ok(await page.waitFor(brush, 4000), 'the brush opens');
+        const size = `Number(${brush}.querySelector('input[type=range]').value)`;
+        await page.press(']');
+        assert.ok(await page.waitFor(`${size} === 50`, 2000), 'the right bracket grows the brush');
+        await page.press('[');
+        assert.ok(await page.waitFor(`${size} === 40`, 2000), 'the left bracket shrinks it again');
+        await page.press('x');
+        assert.ok(await page.waitFor(`${brush}.querySelector('[aria-pressed=true]').textContent.trim() === 'Restore'`, 2000));
+        await page.press('x');
+        assert.ok(await page.waitFor(`${brush}.querySelector('[aria-pressed=true]').textContent.trim() === 'Erase'`, 2000));
+        const stroke = () => clickOn(page, `document.querySelector('canvas[aria-label="Image"]')`, 'the image');
+        const undo = `${brush}.querySelector('[aria-label="Undo stroke"]')`;
+        await stroke();
+        assert.ok(await page.waitFor(`!${undo}.disabled`, 3000));
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await page.waitFor(`${undo}.disabled`, 3000), 'Undo only took back the brush stroke');
+        await stroke();
+        await shots(page, 'brush.png');
+        await page.press('Enter');
+        assert.ok(await until(() => !boardText().includes('src="pic.png"') && boardText().includes('contrast('), 8000), 'Enter saves a separate upload with the filter kept');
+        await page.click(...await page.evaluate(middleIn('Main.dc.html', '#business')));
+        assert.ok(await page.waitFor(`document.querySelectorAll('[data-table-line="row"]').length === 3`, 5000), 'each row of the selected cell’s table has a handle');
+        await clickOn(page, `document.querySelectorAll('[data-table-line="row"]')[2]`, 'the last row’s handle');
+        assert.ok(await page.waitFor(`document.querySelector('[role=menu][aria-label="Row options"]')`, 5000), 'the handle opened Row options');
+        const items = await page.evaluate(`[...document.querySelectorAll('[role=menu][aria-label="Row options"] [role^=menuitem]')].map(item => item.textContent.trim())`);
+        assert.ok(items.includes('Move row up') && items.some(item => item.startsWith('Delete')), `the row's options: ${items}`);
+        await clickOn(page, `[...document.querySelectorAll('[role=menu][aria-label="Row options"] [role^=menuitem]')].find(item => item.textContent.trim() === 'Move row up')`, 'Move row up');
+        assert.ok(await until(() => cells().join(' ') === 'Plan Seats Business 50 Team 10', 10000), `Business moved up a row: ${cells()}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    // Common sizes beside the font-size field; a paste with nothing behind the other app's marker says so.
+    it('Common sizes sets a font size, and a paste with nothing behind the marker says so', T, async () => {
+      const { root, url } = await ctx.openNew('common-sizes', paintBoard);
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#box')`, settle: 800 });
+      const mouse = pointer(page);
+      const boardText = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const onBoard = (x, y) => page.evaluate(`(() => { const rect = ${frame}.getBoundingClientRect(); const zoom = rect.width / ${frame}.offsetWidth; return { x: rect.left + ${x} * zoom, y: rect.top + ${y} * zoom }; })()`);
+      try {
+        // A paste whose HTML is only another app's marker.
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/html', '<meta charset="utf-8"><div data-clipservice-type="note"></div>'); document.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[data-toast]')].some(el => el.innerText.includes('That app didn’t share anything to paste. Try a screenshot instead.'))`, 5000), 'it says the other app shared nothing');
+
+        const heading = await onBoard(120, 62);
+        await mouse.drag(heading, heading);
+        await page.evaluate(`document.querySelector('button[aria-label="Show the properties panel"]')?.click()`);
+        await clickOn(page, `document.querySelector('[data-font-sizes]')`, 'Common sizes');
+        assert.ok(await page.waitFor(`document.querySelectorAll('[role=menuitemcheckbox], [role=menuitemradio], [role=menuitem]').length > 0`, 5000), 'the Common sizes menu opened');
+        const sizes = await page.evaluate(`[...document.querySelectorAll('[role=menuitemcheckbox], [role=menuitemradio], [role=menuitem]')].map(item => item.textContent.trim())`);
+        assert.deepEqual(sizes, ['10', '12', '14', '16', '18', '20', '24', '28', '32', '40', '48', '64', '72', '96', '120', '160', '200'], 'the common sizes, the current 40 among them');
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitemcheckbox], [role=menuitemradio], [role=menuitem]')].find(item => item.textContent.trim() === '24')`, '24');
+        assert.ok(await until(() => /<h1 style="margin: 0; font-size: 24px">Heading<\/h1>/.test(boardText()), 10000), `the heading is 24px now: ${boardText()}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
     it('⌘G on elements in a flex column makes a group laid out like it', T, async () => {
       const { root, url } = await ctx.openNew('group-flex', paintBoard);
       const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#box')`, settle: 800 });
@@ -4272,7 +5799,491 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally { await page.close(); }
     });
 
-    it('V leaves comment mode, and a comment on a repeated row stays pinned to that row', T, async () => {
+    // Comment mode's annotation tools on the canvas (marksKit at the foot of this file), with real pointer and key
+    // events. Marks that start on an artboard are kept in its pixels; marks that start on the empty canvas, in the
+    // canvas's.
+    it('draws on an artboard with the comment tools, posts the marks in its pixels naming the title, and sends them to the agent', T, async () => {
+      const { root, url } = await ctx.openNew('marks', (_ctx, root) => marksDesign(root));
+      const shell = await (await ctx.browser()).load(url, { ready: `document.querySelector('[data-comments-button]') && document.querySelector('iframe[name="open-artifacts-shell"]')?.contentDocument?.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('h1')` });
+      const k = marksKit(shell, root);
+      const mac = await shell.evaluate("navigator.platform.includes('Mac')");
+      const undo = () => k.key('z', { meta: mac, ctrl: !mac });
+      const redo = () => k.key('z', { meta: mac, ctrl: !mac, shift: true });
+      try {
+        // At rest: a small toolbar where the canvas tools were.
+        await k.setComments(true);
+        await shots(shell, 'design-marks-toolbar-resting.png');
+        const names = await shell.evaluate(k.toolNames);
+        for (const name of ['Comment', 'Pen', 'Shapes', 'Text', 'Close']) assert.ok(names.includes(name), `${name} missing from ${names}`);
+        for (const name of ['Undo', 'Write comment']) assert.equal(names.includes(name), false, `${name} shows before anything is drawn`);
+        assert.equal(await shell.evaluate(k.toolPressed), 'Comment');
+        assert.equal(await shell.evaluate(`!!${k.DOC}.querySelector('[role="toolbar"][data-focus-region="tools"]')`), false, 'the canvas tools show beside the annotation tools');
+        const fits = `(() => { const bar = ${k.TOOLS}.querySelector('[data-annotate-tools]'); const r = bar.getBoundingClientRect(); const w = ${k.FRAME}.contentWindow; return r.left >= 0 && r.right <= w.innerWidth && r.bottom <= w.innerHeight && r.top > w.innerHeight / 2; })()`;
+        assert.ok(await shell.evaluate(fits), 'the toolbar is not at the foot of the canvas');
+        await k.clickOn(k.toolButton('Pen'));
+        assert.equal(await shell.evaluate(k.toolPressed), 'Pen');
+        await k.key('p');
+        assert.equal(await shell.evaluate(k.toolPressed), 'Comment', 'P again puts the pen down');
+        await k.key('r');
+        assert.equal(await shell.evaluate(k.toolPressed), 'Rectangle');
+        await k.key('a');
+        assert.equal(await shell.evaluate(k.toolPressed), 'Arrow');
+        // V picks the comment tool in comment mode (it no longer leaves it), and Escape with nothing drawn ends it.
+        await k.key('v');
+        assert.equal(await shell.evaluate(k.toolPressed), 'Comment');
+        assert.ok(await shell.evaluate(k.commentsOn), 'V left comment mode');
+        await k.key('Escape');
+        assert.ok(await shell.waitFor(k.commentsOff, 4000), 'Escape left comment mode on');
+        assert.ok(await shell.waitFor(`!!${k.DOC}.querySelector('[role="toolbar"][data-focus-region="tools"]')`, 4000), 'the canvas tools did not come back');
+
+        // A box round the title, undone and redone, moved 40 left and pulled 100 right and 30 down.
+        await k.setComments(true);
+        await k.clickOn(k.toolButton('Comment'));
+        const title = await k.wordsOf('Main.dc.html', 'h1');
+        const box = { x1: title.x - 20, y1: title.y - 20, x2: title.x + title.w + 20, y2: title.y + title.h + 20 };
+        const edgeY = box.y1 + (box.y2 - box.y1) / 4;
+        await k.key('r');
+        await k.dragOn('Main.dc.html', [box.x1, box.y1], [box.x2, box.y2]);
+        assert.equal(await shell.evaluate(k.toolPressed), 'Comment', 'the tool goes back to pick with the box selected');
+        const drawn = await shell.evaluate(k.toolNames);
+        for (const name of ['Ink color', 'Line width', 'Undo', 'Redo', 'Clear all', 'Write comment']) assert.ok(drawn.includes(name), `${name} missing from ${drawn}`);
+        await shots(shell, 'design-marks-toolbar-drawing.png');
+        assert.ok(await k.inkAt('Main.dc.html', box.x1, edgeY), 'no box drawn');
+        await undo();
+        assert.equal(await k.inkAt('Main.dc.html', box.x1, edgeY), false, 'undo left the box');
+        await redo();
+        assert.ok(await k.inkAt('Main.dc.html', box.x1, edgeY), 'redo did not bring the box back');
+        await shell.click(...await k.onBoard('Main.dc.html', box.x1, edgeY));
+        await k.dragOn('Main.dc.html', [box.x1, edgeY], [box.x1 - 40, edgeY]);
+        assert.ok(await k.inkAt('Main.dc.html', box.x1 - 40, edgeY), 'the box did not move');
+        assert.equal(await k.inkAt('Main.dc.html', box.x1, edgeY), false, 'the box stayed');
+        await k.dragOn('Main.dc.html', [box.x2 - 40, box.y2], [box.x2 + 60, box.y2 + 30]);
+        assert.ok(await k.inkAt('Main.dc.html', box.x2 + 60, box.y2 + 30 - (box.y2 - box.y1) / 4), 'the box did not grow');
+        await k.key('Escape');
+        assert.ok(await shell.evaluate(k.commentsOn), 'Escape with a mark selected ended comment mode');
+        // An arrow out of the title, held to 45°; a text label; steps A and B, then A deleted so B becomes A.
+        await k.key('a');
+        const from = [title.x + title.w - 40, title.y + title.h / 2];
+        await k.dragOn('Main.dc.html', from, [from[0] + 200, from[1] + 160], { shift: true });
+        assert.ok(await k.inkAt('Main.dc.html', from[0] + 80, from[1] + 80), 'no arrow at 45°');
+        await k.key('t');
+        await shell.click(...await k.onBoard('Main.dc.html', 600, 120));
+        assert.ok(await shell.waitFor(`${k.deep('[data-annotate-text-field]')}.length === 1`, 4000), 'no text field');
+        await shell.type('Bigger');
+        await k.key('Enter', { meta: mac, ctrl: !mac });
+        assert.ok(await shell.waitFor(`${k.deep('[data-annotate-text-field]')}.length === 0`, 4000), 'the label was not committed');
+        await k.clickOn(k.toolButton('Shapes'));
+        await k.clickOn(`${k.deep('[role="menuitemcheckbox"]')}.find(item => item.textContent.includes('Step'))`);
+        assert.ok(await shell.waitFor(`!${k.deep('[role="menu"]')}.some(menu => menu.getBoundingClientRect().height > 0)`, 3000), 'the shapes menu stayed open');
+        await shell.click(...await k.onBoard('Main.dc.html', 600, 480));
+        await shell.click(...await k.onBoard('Main.dc.html', 760, 480));
+        await k.key('v');
+        await shell.click(...await k.onBoard('Main.dc.html', 600, 480));
+        await k.key('Delete');
+
+        // Write comment: the composer counts the marks and keeps clear of them.
+        await k.clickOn(k.toolButton('Write comment'));
+        assert.ok(await shell.waitFor(`${k.markButton} === 'Marks · 4'`, 4000), `Mark button: ${await shell.evaluate(k.markButton)}`);
+        await k.apart('Main.dc.html', { x1: box.x1 - 40, y1: box.y1, x2: box.x2 + 60, y2: box.y2 + 30 }, 'composer');
+        await shots(shell, 'design-marks-composer.png');
+        await shell.type('Make the title bigger');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('Make the title bigger'), 10000), 'not posted');
+        const first = k.threadWith('Make the title bigger');
+        const message = first.messages[0];
+        const annotation = message.annotation;
+        assert.ok(annotation, 'no annotation');
+        assert.deepEqual(annotation.space, { kind: 'artboard', unit: 'px', width: 880, height: 560, at: { artboard: 'Main.dc.html' } });
+        assert.deepEqual(annotation.marks.map(m => m.kind), ['rect', 'arrow', 'text', 'step']);
+        const at = annotation.targets.findIndex(t => t.label === 'Saturday Press');
+        assert.ok(at >= 0, JSON.stringify(annotation.targets));
+        const target = annotation.targets[at];
+        assert.equal(target.kind, 'text');
+        assert.match(target.id, /^Main\.dc\.html#\d+:[\d/]+$/);
+        // The target is measured as shown: the words, not the heading's whole line.
+        const words = await k.wordsOf('Main.dc.html', 'h1');
+        k.near(target.bounds[2], words.w, 2);
+        const [rect, arrow, text, step] = annotation.marks;
+        assert.ok(rect.covers?.includes(at), JSON.stringify(rect));
+        assert.equal(arrow.from, at);
+        k.near(Math.abs(arrow.x2 - arrow.x1), Math.abs(arrow.y2 - arrow.y1), 2);
+        k.near(rect.x1, box.x1 - 40);
+        k.near(rect.x2, box.x2 + 60);
+        k.near(rect.y2, box.y2 + 30);
+        assert.equal(text.text, 'Bigger');
+        k.near(text.x, 600, 8);
+        assert.equal(step.value, '1');
+        k.near(step.x, 760, 8);
+        // Where the comment is, for the agent: marks spread over the artboard are on the artboard, in the same pixels.
+        assert.deepEqual(first.location.target, { id: 'Main.dc.html', kind: 'artboard', label: 'Main', bounds: [0, 0, 880, 560] });
+        assert.deepEqual(first.location.space, annotation.space);
+        // The picture: the artboard's content with the marks on it, the title inside the box, and its thumbnail.
+        const folder = path.join(root, '_comments', message.id);
+        const picture = readPng(fs.readFileSync(path.join(folder, annotation.picture.file)));
+        assert.deepEqual([picture.width, picture.height], [annotation.picture.width, annotation.picture.height]);
+        assert.ok(Math.max(picture.width, picture.height) <= 1600);
+        const red = pixelsLike(picture, [224, 49, 49]);
+        const ink = pixelsLike(picture, [18, 52, 86]);
+        assert.ok(red && red.n > 100, 'no marks in the picture');
+        assert.ok(ink && ink.n > 100, 'no title in the picture');
+        assert.ok(ink.x1 > red.x1 && ink.y1 > red.y1 && ink.y2 < red.y2, `the title (${JSON.stringify(ink)}) is not inside the box (${JSON.stringify(red)})`);
+        assert.equal(fs.readFileSync(path.join(folder, 'thumb.webp')).subarray(0, 4).toString(), 'RIFF');
+        if (shots.dir) fs.copyFileSync(path.join(folder, annotation.picture.file), path.join(shots.dir, 'design-marked-artboard.png'));
+
+        // The numbered pin; its card says #1 and draws the marks again while it is open.
+        assert.ok(await shell.waitFor(`!!${k.pin(first.n)}`, 4000), 'no numbered pin');
+        await k.closeCard();
+        const edge = [rect.x1, rect.y1 + (rect.y2 - rect.y1) / 4];
+        assert.ok(await until(async () => !(await k.inkAt('Main.dc.html', ...edge)), 4000), 'marks show with no thread open');
+        await k.clickOn(k.pin(first.n));
+        assert.ok(await until(() => k.inkAt('Main.dc.html', ...edge), 4000), 'the open thread shows no marks');
+        assert.ok(await shell.evaluate(`${k.deep('*')}.some(el => el.children.length === 0 && el.textContent.includes('#${first.n}'))`), 'the card does not say its number');
+        await k.closeCard();
+
+        // A plain comment on the line below stores its place too, and is numbered next.
+        const line = await k.wordsOf('Main.dc.html', 'p');
+        await shell.click(...await k.onBoard('Main.dc.html', line.x + line.w - 20, line.y + line.h / 2));
+        assert.ok(await shell.waitFor(`${k.markButton} === 'Add marks'`, 4000), 'no composer on the line');
+        await shell.type('Plain words');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('Plain words'), 10000), 'the plain comment was not posted');
+        const plain = k.threadWith('Plain words');
+        assert.equal(plain.n, first.n + 1);
+        assert.equal(plain.location.target.label, 'Prints for the weekend.');
+        assert.equal(plain.location.target.kind, 'text');
+        assert.equal(plain.location.space.at.artboard, 'Main.dc.html');
+        assert.equal(plain.messages[0].annotation, undefined);
+        await k.closeCard();
+
+        // Sent to the agent: the number, the box, the marks naming the element and the picture.
+        const waiter = await startWait(ctx, root);
+        try {
+          await k.key('r');
+          await k.dragOn('Main.dc.html', [words.x - 16, words.y - 16], [words.x + words.w + 16, words.y + words.h + 16]);
+          await k.clickOn(k.toolButton('Write comment'));
+          const send = `${k.deep('[role="checkbox"]')}[0]`;
+          assert.ok(await shell.waitFor(`!!${send}`, 6000), 'no Send to agent');
+          if ((await shell.evaluate(`${send}.getAttribute('aria-checked')`)) !== 'true') await k.clickOn(send);
+          await shell.type('Tighten the title');
+          await k.key('Enter');
+          const { code, stdout } = await Promise.race([waiter.done, new Promise(resolve => setTimeout(() => resolve({ code: 'timeout', stdout: '' }), 20000))]);
+          assert.equal(code, 0, stdout);
+          const thread = k.threadWith('Tighten the title');
+          assert.match(stdout, new RegExp(`Comment: #${thread.n}\\b`));
+          assert.match(stdout, /Target box: x [\d.]+, y [\d.]+, w [\d.]+, h [\d.]+, in artboard pixels 880×560/);
+          assert.match(stdout, /Marks \(1\)[^\n]*\n {2}1\. [^\n]*box[^\n]*around text "Saturday Press"/);
+          assert.match(stdout, /Main\.dc\.html#\d+:[\d/]+/);
+          const file = /Picture: (.+)/.exec(stdout)?.[1]?.trim();
+          assert.ok(file && fs.existsSync(file), `no picture file: ${file}`);
+        } finally {
+          waiter.child.kill();
+        }
+        await k.closeCard();
+
+        // The list numbers the threads and shows the marks' thumbnail.
+        await shell.evaluate("document.querySelector('[data-comments-button] button[aria-haspopup]').click()");
+        const all = "[...document.querySelectorAll('[role=menuitem],[role=menuitemcheckbox]')].find(el => el.textContent.trim().startsWith('Show all comments'))";
+        assert.ok(await shell.waitFor(all, 4000), 'no Show all comments');
+        await shell.evaluate(all + '.click()');
+        const numbers = `${k.deep('[data-comment-number]')}.filter(el => el.tagName === 'SPAN').map(el => el.textContent)`;
+        assert.ok(await shell.waitFor(`${numbers}.join('|') === '#3 · |#2 · |#1 · '`, 6000), `numbers: ${await shell.evaluate(numbers)}`);
+        assert.ok(await shell.waitFor(`${k.deep('[data-annotation-thumb] img')}.some(img => img.complete && img.naturalWidth > 0)`, 6000), 'no thumbnail in the list');
+        assert.equal(await shell.evaluate(`${k.deep('[data-annotation-thumb]')}.length`), 2, 'the plain comment has a thumbnail');
+        await shots(shell, 'design-marks-list.png');
+        assert.deepEqual(shell.problems, []);
+      } finally { await shell.close(); }
+    });
+
+    it('keeps marks with the box they are drawn round, adds marks to an element comment, and asks before dropping marks or the picture', T, async () => {
+      const { root, url } = await ctx.openNew('marks-follow', (_ctx, root) => marksDesign(root));
+      const shell = await (await ctx.browser()).load(url, { ready: `document.querySelector('[data-comments-button]') && document.querySelector('iframe[name="open-artifacts-shell"]')?.contentDocument?.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#box')` });
+      const k = marksKit(shell, root);
+      const file = path.join(root, BOARD);
+      try {
+        await k.setComments(true);
+        await k.clickOn(k.toolButton('Comment'));
+        // A box round the blue box, posted with no words.
+        await k.key('r');
+        await k.dragOn('Main.dc.html', [500, 280], [780, 480]);
+        await k.clickOn(k.toolButton('Write comment'));
+        assert.ok(await shell.waitFor(`${k.markButton} === 'Marks · 1'`, 4000));
+        await k.key('Enter');
+        assert.ok(await until(() => k.threads().length === 1, 10000), 'marks alone were not posted');
+        const [boxThread] = k.threads();
+        assert.equal(boxThread.messages[0].text, '');
+        assert.equal(boxThread.location.target.kind, 'shape', JSON.stringify(boxThread.location));
+        assert.match(boxThread.location.target.id, /^Main\.dc\.html#\d+:[\d/]+$/);
+        assert.equal(JSON.parse(boxThread.anchor).kind, 'element', 'the marks are not anchored on the box');
+        await k.closeCard();
+        // Where the pin sits from its box's top-right corner (520 + 240, 300).
+        const corner = await k.onBoard('Main.dc.html', 760, 300);
+        const pinNow = await k.centre(k.pin(boxThread.n));
+        const offset = [pinNow[0] - corner[0], pinNow[1] - corner[1]];
+        const pinFrom = async (x, y) => (await k.onBoard('Main.dc.html', x, y)).map((v, i) => v + offset[i]);
+        // The box moves 300 left on disk: opening the thread draws the marks round it there.
+        fs.writeFileSync(file, marksMain(220));
+        assert.ok(await shell.waitFor(`${k.board('Main.dc.html')}.contentDocument.querySelector('#box')?.getBoundingClientRect().left === 220`, 8000), 'the move did not reach the artboard');
+        // The pin follows the box once the editor has measured it again: pressed before, the press starts a new comment.
+        assert.ok(await shell.waitFor(k.pinAt(boxThread.n, await pinFrom(460, 300)), 8000), `the pin did not follow the box: ${JSON.stringify([await k.centre(k.pin(boxThread.n)), await pinFrom(460, 300)])}`);
+        await k.clickOn(k.pin(boxThread.n));
+        assert.ok(await shell.waitFor(k.cardOf(boxThread.n), 4000), 'the thread did not open');
+        assert.ok(await until(() => k.inkAt('Main.dc.html', 200, 380), 8000), `the marks did not follow the box (marks at the old place: ${await k.inkAt('Main.dc.html', 500, 380)})`);
+        assert.equal(await k.inkAt('Main.dc.html', 500, 380), false);
+        await shots(shell, 'design-marks-redrawn.png');
+        await k.closeCard();
+        // Gone: the card shows the picture as it was posted, and says so.
+        fs.writeFileSync(file, marksMain(null));
+        assert.ok(await shell.waitFor(`!${k.board('Main.dc.html')}.contentDocument.querySelector('#box')`, 8000));
+        // The pin stays where the box was last seen.
+        await k.clickOn(k.pin(boxThread.n));
+        assert.ok(await shell.waitFor(k.cardOf(boxThread.n), 4000), 'the thread did not open');
+        assert.ok(await shell.waitFor(`${k.deep('[data-annotation-picture] img')}.length === 1`, 6000), 'no picture in the card');
+        assert.match(await shell.evaluate(`${k.deep('[data-annotation-picture] figcaption')}[0].textContent`), /changed/);
+        await shots(shell, 'design-marks-fallback-picture.png');
+        await k.closeCard();
+
+        // A comment on the title, with marks added from its composer: its place stays the title.
+        const title = await k.wordsOf('Main.dc.html', 'h1');
+        await shell.click(...await k.onBoard('Main.dc.html', title.x + 10, title.y + title.h / 2));
+        assert.ok(await shell.waitFor(`${k.markButton} === 'Add marks'`, 4000), 'no Add marks button');
+        await assertMarkInHeader({ run: expr => shell.evaluate(expr), deep: k.deep });
+        await k.clickOn(k.named('Add marks'));
+        await k.key('o');
+        await k.dragOn('Main.dc.html', [560, 40], [820, 200]);
+        await k.clickOn(k.toolButton('Write comment'));
+        assert.ok(await shell.waitFor(`${k.markButton} === 'Marks · 1'`, 4000));
+        await shell.type('About the heading');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('About the heading'), 10000));
+        const heading = k.threadWith('About the heading');
+        assert.equal(heading.location.target.label, 'Saturday Press');
+        assert.equal(heading.messages[0].annotation.marks[0].kind, 'ellipse');
+        await k.closeCard();
+
+        // Leaving with marks not posted asks first.
+        await k.key('r');
+        await k.dragOn('Main.dc.html', [100, 300], [300, 500]);
+        await k.clickOn(k.toolButton('Close'));
+        const question = `${k.deep('[data-annotate-discard]')}[0]`;
+        assert.ok(await shell.waitFor(`!!${question}`, 4000), 'no question');
+        await k.clickOn(k.named('Keep editing'));
+        assert.ok(await shell.waitFor(`!${question} && ${k.commentsOn}`, 4000));
+        assert.ok(await k.inkAt('Main.dc.html', 100, 400), 'Keep editing lost the marks');
+        await k.clickOn(k.toolButton('Close'));
+        await k.clickOn(k.named('Discard'));
+        assert.ok(await shell.waitFor(k.commentsOff, 4000), 'Discard left comment mode on');
+        await k.setComments(true);
+        assert.equal((await shell.evaluate(k.toolNames)).includes('Write comment'), false, 'the marks came back');
+
+        // A picture that cannot be taken: Try again, then (once it never comes) Post without picture.
+        const encode = `${k.FRAME}.contentWindow.HTMLCanvasElement.prototype`;
+        await shell.evaluate(`${encode}.__toBlob = ${encode}.toBlob; ${encode}.toBlob = function (done) { setTimeout(() => done(null)); }`);
+        try {
+          await k.clickOn(k.toolButton('Comment'));
+          await k.key('r');
+          await k.dragOn('Main.dc.html', [100, 300], [300, 500]);
+          await k.clickOn(k.toolButton('Write comment'));
+          await shell.type('Picture refused');
+          await k.key('Enter');
+          assert.ok(await shell.waitFor(`!!${k.named('Try again')}`, 8000), 'no Try again');
+          await shell.evaluate(`${encode}.toBlob = ${encode}.__toBlob`);
+          await k.clickOn(k.named('Try again'));
+          assert.ok(await until(() => k.threadWith('Picture refused')?.messages[0].annotation?.picture, 10000), 'Try again did not post the picture');
+          await shell.evaluate(`${encode}.toBlob = function () {}`);
+          await k.closeCard();
+          await k.key('r');
+          await k.dragOn('Main.dc.html', [500, 300], [700, 500]);
+          await k.clickOn(k.toolButton('Write comment'));
+          await shell.type('Picture stuck');
+          await k.key('Enter');
+          assert.ok(await shell.waitFor(`!!${k.named('Post without picture')}`, 10000), 'no Post without picture after the wait');
+          await shots(shell, 'design-marks-picture-failed.png');
+          await k.clickOn(k.named('Post without picture'));
+          assert.ok(await until(() => k.threadWith('Picture stuck'), 10000));
+          const stuck = k.threadWith('Picture stuck').messages[0];
+          assert.equal(stuck.annotation?.marks.length, 1);
+          assert.equal(stuck.annotation.picture, undefined);
+          assert.equal(fs.existsSync(path.join(root, '_comments', stuck.id)), false);
+        } finally {
+          await shell.evaluate(`${encode}.toBlob = ${encode}.__toBlob ?? ${encode}.toBlob`);
+        }
+        await k.closeCard();
+        assert.deepEqual(shell.problems, []);
+      } finally { await shell.close(); }
+    });
+
+    it('keeps marks begun on the empty canvas in canvas pixels, and names screens and components of a prototype by their files', T, async () => {
+      const { root, url } = await ctx.openNew('marks-prototype', (_ctx, root) => copyFixture('design-prototype', root));
+      const shell = await (await ctx.browser()).load(url, { ready: `document.querySelector('[data-comments-button]') && document.querySelector('iframe[name="open-artifacts-shell"]')?.contentDocument?.querySelector('iframe[data-board="List.dc.html"]')?.contentDocument?.body?.textContent.includes('High Tide')` });
+      const k = marksKit(shell, root);
+      const main = fs.readFileSync(path.join(root, 'project', 'Main.dc.html'), 'utf8');
+      try {
+        await k.setComments(true);
+        await k.clickOn(k.toolButton('Comment'));
+        // On the Main screen, which shows List through an import: an arrow at a print names the import, which is what
+        // Main's file knows.
+        await k.key('a');
+        await k.dragOn('Main.dc.html', [330, 420], [200, 200]);
+        await k.clickOn(k.toolButton('Write comment'));
+        await shell.type('On the first screen');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('On the first screen'), 10000), 'not posted');
+        const screen = k.threadWith('On the first screen').messages[0].annotation;
+        assert.deepEqual(screen.space, { kind: 'artboard', unit: 'px', width: 390, height: 844, at: { artboard: 'Main.dc.html', page: 'shop' } });
+        const list = screen.targets.find(t => t.kind === 'component');
+        assert.ok(list, JSON.stringify(screen.targets));
+        assert.equal(list.label, 'List (List.dc.html)');
+        assert.match(list.id, /^Main\.dc\.html#\d+:[\d/]+$/);
+        assert.ok(main.includes('<dc-import name="List"'), 'the fixture changed');
+        assert.equal(screen.marks[0].to, screen.targets.indexOf(list), JSON.stringify(screen.marks[0]));
+        await k.closeCard();
+
+        // From the empty canvas between two screens onto List: the canvas's pixels, naming List and what it shows.
+        const listEntry = JSON.parse(fs.readFileSync(path.join(root, 'project', 'canvas.json'), 'utf8')).boards['List.dc.html'];
+        await k.key('a');
+        const start = await k.onBoard('List.dc.html', -45, 200);
+        const end = await k.onBoard('List.dc.html', 120, 300);
+        await k.drag(start, end);
+        await k.clickOn(k.toolButton('Write comment'));
+        await shell.type('Across the gap');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('Across the gap'), 10000), 'not posted');
+        const across = k.threadWith('Across the gap');
+        const gap = across.messages[0].annotation;
+        assert.deepEqual(gap.space, { kind: 'canvas', unit: 'px', at: { page: 'shop' } });
+        const [arrow] = gap.marks;
+        k.near(arrow.x1, listEntry.x - 45, 2);
+        k.near(arrow.y2, listEntry.y + 300, 2);
+        // The arrow ends on what List shows, named in List's own file.
+        assert.match(gap.targets[arrow.to]?.id ?? '', /^List\.dc\.html#\d+:[\d/]+$/, JSON.stringify(gap.targets));
+        // Its place, for the agent, is what the arrow points at, in that artboard's pixels.
+        assert.equal(across.location.space.at.artboard, 'List.dc.html');
+        // Its picture shows the canvas with the artboard on it, not a blank.
+        const picture = readPng(fs.readFileSync(path.join(root, '_comments', across.messages[0].id, gap.picture.file)));
+        const red = pixelsLike(picture, [224, 49, 49]);
+        assert.ok(red && red.n > 50, 'no arrow in the picture');
+        let drawnPixels = 0;
+        for (let y = 0; y < picture.height; y += 2) for (let x = 0; x < picture.width; x += 2) {
+          const [r, g, b] = picture.pixel(x, y);
+          if (Math.abs(r - g) + Math.abs(g - b) > 30 && !(r > 180 && g < 110 && b < 110)) drawnPixels++;
+        }
+        assert.ok(drawnPixels > 50, 'the picture of the canvas is blank');
+        if (shots.dir) fs.copyFileSync(path.join(root, '_comments', across.messages[0].id, gap.picture.file), path.join(shots.dir, 'design-marked-canvas.png'));
+        await k.closeCard();
+
+        // On the List screen itself, a card is the Card component List imports.
+        await k.key('r');
+        await k.dragOn('List.dc.html', [10, 100], [380, 260]);
+        await k.clickOn(k.toolButton('Write comment'));
+        await shell.type('On a card');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('On a card'), 10000), 'not posted');
+        const card = k.threadWith('On a card').messages[0].annotation;
+        assert.equal(card.space.at.artboard, 'List.dc.html');
+        assert.ok(card.targets.some(t => t.kind === 'component' && t.label === 'Card (Card.dc.html)' && /^List\.dc\.html#\d+:[\d/]+(@\d+)?$/.test(t.id)), JSON.stringify(card.targets));
+        await k.closeCard();
+        assert.deepEqual(shell.problems, []);
+      } finally { await shell.close(); }
+    });
+
+    it('keeps marks where the pointer was at 25%, 100% and 200%, after a pan, on a screen with twice the pixels', T, async () => {
+      const { root, url } = await ctx.openNew('marks-zoom', (_ctx, root) => marksDesign(root));
+      const shell = await (await ctx.browser()).load(url, { ready: `document.querySelector('[data-comments-button]') && document.querySelector('iframe[name="open-artifacts-shell"]')?.contentDocument?.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('h1')` });
+      const k = marksKit(shell, root);
+      await shell.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 2, mobile: false });
+      try {
+        assert.ok(await shell.waitFor(`devicePixelRatio === 2 && ${k.board('Main.dc.html')}?.contentDocument?.querySelector('h1')`, 8000), 'Main is not shown at 2×');
+        await k.setComments(true);
+        await k.clickOn(k.toolButton('Comment'));
+        const drawn = [];
+        /** A box drawn at window points; where the pointer was, in Main's pixels. */
+        const boxAt = async (from, to) => {
+          await k.key('r');
+          assert.ok(await shell.waitFor(`${k.toolPressed} === 'Rectangle'`, 3000), `R took ${await shell.evaluate(k.toolPressed)}, not the box`);
+          await k.drag(from, to);
+          // Drawn: Undo shows once there is a mark (each box is checked against the posted marks below).
+          assert.ok(await shell.waitFor(`${k.toolNames}.includes('Undo')`, 4000), 'the drag drew no box');
+          drawn.push({ from: await k.toBoard('Main.dc.html', from), to: await k.toBoard('Main.dc.html', to), zoom: await k.zoom('Main.dc.html') });
+        };
+        const mainZoom = `(() => { const f = ${k.board('Main.dc.html')}; return f.getBoundingClientRect().width / f.offsetWidth; })()`;
+        /** Ctrl+wheel at a window point until Main is drawn at `target` (wheel events can arrive together and count once). */
+        const zoomTo = async (target, [x, y]) => {
+          for (let n = 0; n < 12 && Math.abs(await k.zoom('Main.dc.html') / target - 1) > 0.01; n++) {
+            const was = await k.zoom('Main.dc.html');
+            await ctrlWheelZoom(shell, was, target, x, y);
+            // The zoom moves over a few frames: until it has moved, then until it rests.
+            await shell.waitFor(`${mainZoom} !== ${was}`, 1000);
+            for (let m = 0, now = await k.zoom('Main.dc.html'); m < 20 && await shell.waitFor(`${mainZoom} !== ${now}`, 150); m++) now = await k.zoom('Main.dc.html');
+          }
+          assert.ok(Math.abs(await k.zoom('Main.dc.html') / target - 1) <= 0.02, `not at ${target * 100}%: ${await k.zoom('Main.dc.html')}`);
+        };
+        const title = await k.wordsOf('Main.dc.html', 'h1');
+        // `pad` apart each time, so a press does not land on the handle of the box before.
+        const aroundTitle = async pad => boxAt(await k.onBoard('Main.dc.html', title.x - pad, title.y - pad), await k.onBoard('Main.dc.html', title.x + title.w + pad, title.y + title.h + pad));
+        const titleMiddle = () => k.onBoard('Main.dc.html', title.x + title.w / 2, title.y + title.h / 2);
+        // 100%, zoomed at the title so it stays in view.
+        await zoomTo(1, await titleMiddle());
+        await aroundTitle(20);
+        // The live layer draws at the screen's pixels: its backing store is twice its size on the page.
+        await drawnAt(shell, k.deep('[data-annotate-canvas]'), 2, async () => `tool ${await shell.evaluate(k.toolPressed)}`);
+        // 25%, round the blue box.
+        await zoomTo(0.25, await titleMiddle());
+        await boxAt(await k.onBoard('Main.dc.html', 500, 280), await k.onBoard('Main.dc.html', 780, 480));
+        // 200%, then a pan, round the title again.
+        await zoomTo(2, await titleMiddle());
+        const before = await k.onBoard('Main.dc.html', 0, 0);
+        // The pan brings the title to the middle of the window.
+        const [mx, my] = await titleMiddle();
+        const [cx, cy] = await shell.evaluate('[innerWidth / 2, innerHeight / 2]');
+        await shell.cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', x: cx, y: cy, deltaX: Math.round(mx - cx), deltaY: Math.round(my - cy) });
+        assert.ok(await until(async () => (await k.onBoard('Main.dc.html', 0, 0))[0] !== before[0], 4000), 'the canvas did not pan');
+        await aroundTitle(36);
+        await k.clickOn(k.toolButton('Write comment'));
+        await shell.type('Drawn at three zooms');
+        await k.key('Enter');
+        assert.ok(await until(() => k.threadWith('Drawn at three zooms'), 10000), 'not posted');
+        const message = k.threadWith('Drawn at three zooms').messages[0];
+        const { marks, picture } = message.annotation;
+        assert.equal(marks.length, 3, JSON.stringify({ marks, drawn }));
+        marks.forEach((mark, n) => {
+          const { from, to, zoom } = drawn[n];
+          // One artboard pixel at 100% and more; one screen pixel when zoomed out.
+          const slack = zoom >= 1 ? 1 : 1 / zoom;
+          k.near(mark.x1, from[0], slack);
+          k.near(mark.y1, from[1], slack);
+          k.near(mark.x2, to[0], slack);
+          k.near(mark.y2, to[1], slack);
+        });
+        // The picture keeps to the limit at twice the pixels, with the title inside its box.
+        const png = readPng(fs.readFileSync(path.join(root, '_comments', message.id, picture.file)));
+        assert.ok(Math.max(png.width, png.height) <= 1600, `picture ${png.width}×${png.height}`);
+        const ink = pixelsLike(png, [18, 52, 86]);
+        const red = pixelsLike(png, [224, 49, 49]);
+        assert.ok(ink && ink.n > 100 && red && red.n > 100, 'no title or no marks in the picture');
+        assert.ok(ink.x1 > red.x1 && ink.y1 > red.y1, `the title (${JSON.stringify(ink)}) is not inside the marks (${JSON.stringify(red)})`);
+        await shots(shell, 'design-marks-dpr2-zoomed.png');
+        assert.deepEqual(shell.problems, []);
+      } finally {
+        await shell.cdp('Emulation.clearDeviceMetricsOverride');
+        await shell.close();
+      }
+    });
+
+    it('reaches the annotation tools, Write comment and the comment field with the keyboard, and goes back', T, async () => {
+      const { root, url } = await ctx.openNew('marks-keys', (_ctx, root) => marksDesign(root));
+      const shell = await (await ctx.browser()).load(url, { ready: `document.querySelector('[data-comments-button]') && document.querySelector('iframe[name="open-artifacts-shell"]')?.contentDocument?.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('h1')` });
+      const k = marksKit(shell, root);
+      try {
+        await k.setComments(true);
+        const seen = await walkAnnotateKeys(shell, { doc: k.DOC, frame: k.FRAME, artifact: `${k.DOC}.querySelector('[data-focus-region="canvas"]')` });
+        if (process.env.E2E_ANNOTATE_KEYS) console.log('annotate keys', JSON.stringify(seen));
+        assert.deepEqual(shell.problems, []);
+      } finally {
+        await shell.close();
+      }
+    });
+
+    it('Escape leaves comment mode, and a comment on a repeated row stays pinned to that row', T, async () => {
       const { root, url } = await ctx.openNew('comment-row', (_ctx, root) => {
         copyFixture('design', root);
         const file = path.join(root, BOARD);
@@ -4290,12 +6301,15 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const file = path.join(root, 'comments.json');
       try {
         assert.ok(await shell.waitFor("document.querySelector('[data-comments-button]')"));
-        await clickOn(shell, buttonNamed('Comments'));
+        await clickOn(shell, COMMENTS_BUTTON);
         assert.ok(await shell.waitFor("document.querySelector('[data-comment-capture]')"), 'comment mode is on');
         await shell.evaluate(`${editor}.contentWindow.focus(), ${editor}.contentDocument.querySelector('[data-canvas-surface]').focus()`);
+        // V picks the comment tool of the annotation tools; Escape, with nothing drawn, leaves comment mode.
         await shell.press('v');
-        assert.ok(await shell.waitFor("!document.querySelector('[data-comment-capture]')", 5000), 'V left comment mode on');
-        await clickOn(shell, buttonNamed('Comments'));
+        assert.ok((await shell.evaluateAll("!!document.querySelector('[data-comment-capture]')")).some(Boolean), 'V left comment mode');
+        await shell.press('Escape');
+        assert.ok(await shell.waitFor(COMMENTS_OFF, 5000), 'Escape left comment mode on');
+        await clickOn(shell, COMMENTS_BUTTON);
         assert.ok(await shell.waitFor("document.querySelector('[data-comment-capture]')"), 'comment mode is on again');
         const secondRow = `(() => {
           const frame = ${board};
@@ -4322,7 +6336,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await shell.waitFor(`${board}?.contentDocument?.querySelectorAll('p')[1]?.getBoundingClientRect().height === 80`));
         const inside = `${editor}.contentDocument`;
         const pin = `${inside}.querySelector('[data-comment-layer]')?.shadowRoot?.querySelector('[data-comment-pin]')`;
-        if (!await shell.evaluate(`Boolean(${pin})`)) await clickOn(shell, buttonNamed('Comments'));
+        if (!await shell.evaluate(`Boolean(${pin})`)) await clickOn(shell, COMMENTS_BUTTON);
         assert.ok(await shell.waitFor(pin));
         await shell.evaluate(`(${pin}).click()`);
         const highlight = `${inside}.querySelector('[data-comment-target]')`;
@@ -4333,12 +6347,13 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         const near = (a, b) => Math.abs(a - b) < 2;
         assert.deepEqual({
           highlight: near(box.x, expected.x) && near(box.y, expected.y) && near(box.width, expected.w) && near(box.height, expected.h),
-          pin: near(badge.x, expected.x + expected.w / 2) && near(badge.y, expected.y + expected.h / 2 + 4),
-        }, { highlight: true, pin: true }, 'the highlight outlines the second row and the pin sits just below its midpoint');
+          // The pin sits above and right of its point: its sharp bottom-left corner 4 px over the row's midpoint.
+          pin: near(badge.x, expected.x + expected.w / 2) && near(badge.y + badge.height, expected.y + expected.h / 2 - 4),
+        }, { highlight: true, pin: true }, `the highlight outlines the second row and the pin sits just above its midpoint: ${JSON.stringify({ box, badge, expected })}`);
         const anchor = JSON.parse(JSON.parse(saved).threads[0].anchor);
         assert.ok(Math.abs(anchor.fy - 0.5) < 0.02, 'saved the click relative to the second row');
 
-        assert.deepEqual(shell.problems.filter(problem => !problem.includes('favicon.ico')), []);
+        assert.deepEqual(shell.problems, []);
       } finally { await shell.close(); }
     });
 
@@ -4352,7 +6367,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(buttonNamed('Lock')), 'the box is selected');
         await page.press('x', { shift: true });
         assert.ok(await page.waitFor(`${painted}.startsWith('rgb(0, 0, 200) | rgb(200, 0, 0)')`, 10000), `⇧X swapped: ${await page.evaluate(painted)}`);
-        assert.ok(await page.waitFor(textIn('Fill and stroke swapped'), 5000), 'the swap is announced');
+        assert.ok(await page.waitFor(textIn('Fill and border swapped'), 5000), 'the swap is announced');
 
         await page.click(...await page.evaluate(`[innerWidth / 2, innerHeight - 40]`));
         await page.click(...await page.evaluate(boardMiddle('#box')));
@@ -4429,6 +6444,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       const tag = id => new RegExp(`<\\w+ id="${id}"[^>]*>`).exec(fs.readFileSync(path.join(root, BOARD), 'utf8'))?.[0] ?? '';
       const input = name => `[...document.querySelectorAll('input[aria-label=${JSON.stringify(name)}]')].find((i) => i.offsetParent)`;
       const commit = async (name, text) => {
+        await page.evaluate(`${input(name)}.scrollIntoView({ block: 'nearest' })`);
         await clickOn(page, input(name));
         await page.evaluate(`${input(name)}.select()`);
         await page.type(text);
@@ -4449,6 +6465,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(buttonNamed('Dashed'), 5000), 'the border style shows as segments');
         // Self alignment shows only once the style sets it.
         assert.ok(await page.waitFor(`document.querySelector('[aria-label="Justify self"]')?.textContent.includes('End') && !document.querySelector('[aria-label="Align self"]')`, 5000), 'the set self alignment shows, the unset one doesn’t');
+        await page.evaluate(`${buttonNamed('Dashed')}.scrollIntoView({ block: 'center' })`);
         await clickOn(page, buttonNamed('Dashed'));
         assert.ok(await until(() => /border:\s*2px dashed rgb\(0, 0, 200\)/.test(tag('box')), 10000), `the style changes in the shorthand: ${tag('box')}`);
         await page.evaluate(`${buttonNamed('Edit width per side')}?.scrollIntoView({ block: 'center' })`);
@@ -4477,6 +6494,99 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`!!document.querySelector('[role="group"][aria-label="Text gradient"]')`, 5000), 'the gradient editor shows');
         await clickOn(page, buttonNamed('Solid color'));
         assert.ok(await until(() => !/background/.test(tag('title')) && !/-webkit-text-fill-color/.test(tag('title')) && /color:\s*rgb\(200, 0, 0\)/.test(tag('title')), 10000), `back to a solid color: ${tag('title')}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+    // Several elements in the panel: a value they differ in reads Mixed; a change keeps what is each element's own.
+    it('several selected elements read Mixed where they differ in Size, Appearance and Effects; a border style keeps each one’s color, and Fixed each one’s size', T, async () => {
+      const { root, url } = await ctx.openNew('panel-several', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const file = path.join(dir, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box; display: flex; flex-direction: column; align-items: flex-start; gap: 24px">
+<div id="p" style="width: 80px; height: 30px; background: rgb(200, 0, 0); border-radius: 4px; border: 2px solid rgb(0, 0, 200); box-shadow: 0 1px 2px black"></div>
+<div id="q" style="width: 120px; height: 30px; background: rgb(0, 0, 200); border-radius: 4px; border: 2px solid rgb(200, 0, 0)"></div>
+<span id="r" style="padding: 4px">Short</span>
+<span id="s" style="padding: 4px">A good deal longer</span>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#s')`, settle: 800 });
+      const tag = id => new RegExp(`<\\w+ id="${id}"[^>]*>`).exec(fs.readFileSync(path.join(root, BOARD), 'utf8'))?.[0] ?? '';
+      const input = name => `[...document.querySelectorAll('input[aria-label=${JSON.stringify(name)}]')].find((i) => i.offsetParent)`;
+      const panel = name => `document.querySelector('[data-properties-panel] [aria-label=${JSON.stringify(name)}]')`;
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      try {
+        await page.click(...await page.evaluate(boardMiddle('#p')));
+        assert.ok(await page.waitFor(buttonNamed('Properties')), 'the first box is selected');
+        await clickOn(page, buttonNamed('Properties'));
+        await page.click(...await page.evaluate(boardMiddle('#q')), { shift: true });
+        assert.ok(await page.waitFor(`${input('width')}?.placeholder === 'Mixed' && ${input('width')}.value === ''`, 5000), 'different widths read Mixed');
+        assert.equal(await page.evaluate(`${input('height')}.value`), '30', 'the shared height shows');
+        assert.equal(await page.evaluate(`${input('Fill')}.placeholder`), 'Mixed', 'different fills read Mixed');
+        // The swatch shows no color for Mixed, not the red it showed for the first box alone.
+        assert.ok(await page.waitFor(`${input('Fill picker')}?.parentElement.style.background.includes('repeating-conic-gradient')`, 5000), `the fill swatch shows no color: ${await page.evaluate(`${input('Fill picker')}?.parentElement.style.background`)}`);
+        assert.equal(await page.evaluate(`${input('Corner radius')}.value`), '4', 'the shared radius shows');
+        assert.equal(await page.evaluate(`${input('Border width')}.value`), '2', 'the shared border width shows');
+        assert.equal(await page.evaluate(`${input('Border color')}.placeholder`), 'Mixed', 'different border colors read Mixed');
+        assert.equal(await page.evaluate(`${input('Shadow')}.placeholder`), 'Mixed', 'a shadow on one of them reads Mixed');
+        assert.equal(await page.evaluate(`!!document.querySelector('[data-properties-panel] [aria-label^="Border alignment"]')`), false, 'border alignment is one element’s own');
+
+        await page.evaluate(`${buttonNamed('Dashed')}.scrollIntoView({ block: 'center' })`);
+        await clickOn(page, buttonNamed('Dashed'));
+        assert.ok(await until(() => /border:\s*2px dashed rgb\(0, 0, 200\)/.test(tag('p')) && /border:\s*2px dashed rgb\(200, 0, 0\)/.test(tag('q')), 10000), `each keeps its own color: ${tag('p')} | ${tag('q')}`);
+        await page.evaluate('document.activeElement?.blur()');
+        await page.press('z', mod);
+        assert.ok(await until(() => /2px solid/.test(tag('p')) && /2px solid/.test(tag('q')), 10000), `one ⌘Z brings both back: ${tag('p')} | ${tag('q')}`);
+
+        await page.press('Escape');
+        await page.click(...await page.evaluate(boardMiddle('#r')));
+        await page.click(...await page.evaluate(boardMiddle('#s')), { shift: true });
+        assert.ok(await page.waitFor(`${input('width')}?.placeholder === 'Mixed' && ${panel('width sizing')}?.textContent.includes('Hug')`, 5000), 'two hugging spans: the widths read Mixed, the sizing Hug');
+        const widths = await page.evaluate(`(() => { const doc = document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument; return ['#r', '#s'].map((id) => Math.round(doc.querySelector(id).getBoundingClientRect().width)); })()`);
+        await page.evaluate(`${panel('width sizing')}.scrollIntoView({ block: 'center' })`);
+        await clickOn(page, panel('width sizing'));
+        await clickOn(page, `[...document.querySelectorAll('[role=option]')].find(o => o.textContent.trim() === 'Fixed')`);
+        assert.ok(await until(() => new RegExp(`width:\\s*${widths[0]}px`).test(tag('r')) && new RegExp(`width:\\s*${widths[1]}px`).test(tag('s')), 10000), `Fixed keeps each at its own width ${widths}: ${tag('r')} | ${tag('s')}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    // A component keeps only its place and size from its style: its align row works by offsets alone.
+    it('a component in the flow can’t align until it is positioned, and once positioned it can’t be centered', T, async () => {
+      const { root, url } = await ctx.openNew('component-align', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const file = path.join(dir, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div id="page" style="position: relative; width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<x-import component-from-global-scope="Kit.Chip" style="width: 200px; height: 40px"></x-import>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#page')`, settle: 800 });
+      const file = path.join(root, BOARD);
+      const board = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const chip = `(() => { const frame = ${board}; const box = frame.contentDocument.querySelector('[data-dc-boundary="x-import"]')?.getBoundingClientRect(); if (!box || !box.width) return null; const rect = frame.getBoundingClientRect(); const zoom = rect.width / frame.offsetWidth; return [rect.left + (box.left + box.width / 2) * zoom, rect.top + (box.top + box.height / 2) * zoom]; })()`;
+      const alignButton = name => `document.querySelector('[data-properties-panel] [role=group][aria-label="Align items"] [aria-label="${name}"]')`;
+      const tip = text => `[...document.querySelectorAll('[role=tooltip], [data-side]')].some(el => el.textContent.includes(${JSON.stringify(text)}))`;
+      const importTag = () => /<x-import[^>]*>/.exec(fs.readFileSync(file, 'utf8'))?.[0] ?? '';
+      try {
+        // The component comes from the page's globals; drawing again picks it up.
+        await page.evaluate(`(() => { ${board}.contentWindow.Kit = { Chip: () => 'Chip' }; })()`);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('height: 40px', 'height: 44px'));
+        assert.ok(await page.waitFor(`${chip} !== null && ${board}.contentDocument.body.textContent.includes('Chip')`, 10000), 'the component draws');
+        await page.click(...await page.evaluate(chip));
+        assert.ok(await page.waitFor(buttonNamed('Properties'), 5000), 'the component is selected');
+        await clickOn(page, buttonNamed('Properties'));
+        assert.ok(await page.waitFor(`${alignButton('Align left')}?.disabled === true && ${alignButton('Align horizontal centers')}?.disabled === true && ${alignButton('Align top')}?.disabled === true`, 5000), 'in the flow every action is off');
+        await page.hover(...Object.values(await middleOf(page, alignButton('Align left'))));
+        assert.ok(await page.waitFor(tip('Align left — Set Position to Absolute first. A component ignores margins and aligns only by Offsets.'), 5000), 'its tip says to position it first');
+
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('style="width: 200px; height: 44px"', 'style="position: absolute; left: 40px; top: 40px; width: 200px; height: 44px"'));
+        assert.ok(await page.waitFor(`${alignButton('Align left')}?.disabled === false && ${alignButton('Align right')}?.disabled === false && ${alignButton('Align bottom')}?.disabled === false`, 10000), 'positioned, it aligns by its offsets');
+        assert.equal(await page.evaluate(`${alignButton('Align horizontal centers')}.disabled && ${alignButton('Align vertical centers')}.disabled`), true, 'but it can’t be centered');
+        await page.hover(...Object.values(await middleOf(page, alignButton('Align horizontal centers'))));
+        assert.ok(await page.waitFor(tip('Align horizontal centers — A component ignores margins, so it can’t be centered.'), 5000), 'its tip says why');
+        await clickOn(page, alignButton('Align right'));
+        assert.ok(await until(() => /right:\s*0/.test(importTag()) && !/left:\s*40px/.test(importTag()), 10000), `Align right moves it by its offsets: ${importTag()}`);
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -4548,6 +6658,212 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`!!document.querySelector('textarea[aria-label="Inline CSS and attributes"]')?.value.includes('@label:')`, 5000), 'the button opens the instance’s attributes in Code');
         await page.clickTimes(...await page.evaluate(words('Built in')), 2);
         assert.ok(await page.waitFor(`${toasts('This text sits directly in the Badge component and can’t be edited on the canvas — ask the agent in chat to change it.')} === 1`, 5000), 'the component’s own words say so');
+      } finally { await page.close(); }
+    });
+
+    // A global component that throws: only its own box shows the error, and the rest of the artboard draws.
+    // A named part (dc-slot) the component never draws is reported once.
+    it('a component that fails to draw shows its error in its own box, the rest of the artboard still draws, and a named part it drops is reported', T, async () => {
+      const { root, url } = await ctx.openNew('import-crash', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const file = path.join(dir, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div id="page" style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<x-import component-from-global-scope="Kit.Broken" hint-size="200px,60px"></x-import>
+<p id="after">Still here</p>
+<x-import component-from-global-scope="Kit.Tag"><b dc-slot="badge">New</b>Sale</x-import>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#after')`, settle: 800 });
+      const doc = `document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument`;
+      try {
+        await page.evaluate(`(() => { const win = document.querySelector('iframe[data-board="Main.dc.html"]').contentWindow; win.Kit = { Broken: () => { throw new win.Error('no data yet'); }, Tag: (props) => win.React.createElement('span', { id: 'tag' }, props.children) }; })()`);
+        const file = path.join(root, BOARD);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('padding: 40px', 'padding: 41px'));
+        assert.ok(await page.waitFor(`${doc}.querySelector('[data-dc-placeholder-error]')?.textContent === 'Kit.Broken in Main: no data yet'`, 10000), 'the box says which component failed and why');
+        assert.equal(await page.evaluate(`${doc}.querySelector('#after')?.textContent`), 'Still here', 'the rest of the artboard draws');
+        assert.equal(await page.evaluate(`${doc}.querySelector('[data-dc-placeholder]').getAttribute('title')`), 'Kit.Broken in Main');
+        const listed = `[...${doc}.querySelectorAll('[data-dc-errors] div')].some((line) => line.textContent.includes('Kit.Broken in Main: no data yet'))`;
+        assert.ok(await page.waitFor(listed, 5000), 'the error is in the artboard’s error list');
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('padding: 41px', 'padding: 42px'));
+        assert.ok(await page.waitFor(`${doc}.querySelector('#page').style.padding === '42px'`, 10000), 'the template change is drawn');
+        assert.ok(await page.waitFor(listed, 5000), 'the error stays listed after a template change');
+        assert.equal(await page.evaluate(`${doc}.querySelector('#tag')?.textContent`), 'Sale', 'the named part is not in the content');
+        const dropped = 'a part is missing. Kit.Tag may have no spot called "badge" (dc-slot).';
+        assert.ok(await page.waitFor(`[...${doc}.querySelectorAll('[data-dc-errors] div')].filter((line) => line.textContent.includes(${JSON.stringify(dropped)})).length === 1`, 5000), 'the dropped part is reported once');
+        // After its logic is edited, a component whose content holds a failing import waits to mount until it draws.
+        const win = `document.querySelector('iframe[data-board="Main.dc.html"]').contentWindow`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
+          .replace('<x-import component-from-global-scope="Kit.Broken" hint-size="200px,60px"></x-import>', '<x-import component-from-global-scope="Kit.Broken" hint-size="200px,60px"><i>inside</i></x-import>')
+          .replace('class Component extends DCLogic {', 'class Component extends DCLogic {\ncomponentDidMount() { window.mountedAt = (window.mountedAt || 0) + 1; }'));
+        assert.ok(await page.waitFor(`${doc}.querySelector('[data-dc-placeholder-error]')?.textContent === 'Kit.Broken or its content in Main: no data yet'`, 10000), 'the edited logic draws with the import still failing');
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        assert.equal(await page.evaluate(`${win}.mountedAt ?? 0`), 0, 'it does not mount while the import in its content fails');
+        await page.evaluate(`(() => { const w = ${win}; w.Kit.Broken = (props) => w.React.createElement('span', { id: 'fixed' }, props.children); })()`);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('padding: 42px', 'padding: 43px'));
+        assert.ok(await page.waitFor(`${doc}.querySelector('#fixed') && ${win}.mountedAt === 1`, 10000), 'once the import draws, the component mounts');
+      } finally { await page.close(); }
+    });
+
+    // Components placed directly in another component are drawn as themselves, with no box around them.
+    it('a component nested in another is drawn as itself: its root is marked, sized and picked like a box, and a failure turns the nest back into boxes', T, async () => {
+      const { root, url } = await ctx.openNew('direct-mounts', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const file = path.join(dir, BOARD);
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet><div id="page" style="width: 880px; height: 560px; padding: 40px; box-sizing: border-box">
+<x-import component-from-global-scope="Kit.Root"><x-import component-from-global-scope="Kit.Row"><x-import component-from-global-scope="Kit.Button" style="width: 180px; height: 48px">Save</x-import><x-import component-from-global-scope="Kit.Tip"><x-import component-from-global-scope="Kit.Button" style="width: 120px; height: 40px">Hi</x-import></x-import><x-import component-from-global-scope="Kit.Button" style="position: absolute; left: 10px; top: 300px">Moved</x-import></x-import></x-import>
+</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const doc = `${frame}.contentDocument`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${doc}?.querySelector('#page')`, settle: 800 });
+      const file = path.join(root, BOARD);
+      const nudge = (from, to) => fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(from, to));
+      const button = (words) => `[...${doc}.querySelectorAll('button.kit-btn')].find((b) => b.textContent === ${JSON.stringify(words)})`;
+      const marks = (words) => page.evaluate(`(() => { const b = ${button(words)}; return b && { tpl: b.getAttribute('data-dc-tpl'), mount: b.getAttribute('data-dc-mount'), via: b.getAttribute('data-dc-via'), boxed: Boolean(b.parentElement.closest('[data-dc-boundary]') !== b.closest('#row')?.closest('[data-dc-boundary]')), parent: b.parentElement.id || b.parentElement.getAttribute('data-dc-boundary'), w: b.getBoundingClientRect().width, h: b.getBoundingClientRect().height }; })()`);
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      try {
+        await page.evaluate(`(() => { const w = ${frame}.contentWindow; const h = w.React.createElement;
+          w.Kit = { Root: (p) => h('section', { id: 'root' }, p.children), Row: (p) => h('div', { id: 'row', style: { display: 'flex', gap: 8, alignItems: 'flex-start' } }, p.children),
+            Button: (p) => { if (w.failHi && p.children === 'Hi') throw new w.Error('no label'); return h('button', { className: 'kit-btn', style: { padding: '0 12px', boxSizing: 'border-box' } }, p.children); }, Tip: (p) => p.children }; })()`);
+        nudge('padding: 40px', 'padding: 41px');
+        assert.ok(await page.waitFor(`${button('Save')}?.hasAttribute('data-dc-mount')`, 10000), 'the nested button is marked');
+        const save = await marks('Save');
+        assert.equal(save.parent, 'row', 'the button sits in the row itself, with no box between');
+        assert.equal(save.mount, save.tpl);
+        assert.deepEqual([save.w, save.h], [180, 48], 'the import’s size is the button’s own');
+        const hi = await marks('Hi');
+        assert.equal(hi.parent, 'row', 'a component that only draws its child leaves the child in the row');
+        assert.equal(hi.mount.split(' ').length, 2, `the button stands for both imports: ${hi.mount}`);
+        assert.equal(hi.mount.split(' ')[1], hi.tpl, 'its id is the innermost');
+        assert.deepEqual([hi.w, hi.h], [120, 40]);
+        assert.equal((await marks('Moved')).parent, 'x-import', 'an import placed with sides keeps its box');
+        assert.equal(await page.evaluate(`${doc}.querySelector('#root').parentElement.getAttribute('data-dc-boundary')`), 'x-import', 'the outer import keeps its box');
+        const rowTid = await page.evaluate(`${doc}.querySelector('#row').getAttribute('data-dc-mount')`);
+        const rootTid = await page.evaluate(`${doc}.querySelector('#root').parentElement.getAttribute('data-dc-tpl')`);
+        const [tipTid] = hi.mount.split(' ');
+
+        // Picked like nested boxes: a click takes the outer import, a double-click the next one in, ⌘ the innermost.
+        const at = async (words) => page.evaluate(`(() => { const f = ${frame}; const r = f.getBoundingClientRect(); const b = ${button(words)}.getBoundingClientRect(); const z = r.width / f.offsetWidth; return [r.left + (b.left + b.width / 2) * z, r.top + (b.top + b.height / 2) * z]; })()`);
+        await page.click(...await at('Save'));
+        assert.ok(await page.waitFor(`document.querySelector('[data-selection-bar]')`, 5000), 'something is selected');
+        await page.press('\\', mod);
+        const selected = `document.querySelector('[data-outline-row="Main.dc.html"][aria-selected="true"]')?.getAttribute('data-outline-tid')`;
+        assert.ok(await page.waitFor(`${selected} === ${JSON.stringify(rootTid)}`, 5000), `a click picks the outer import: ${await page.evaluate(selected)}`);
+        await page.clickTimes(...await at('Save'), 2);
+        assert.ok(await page.waitFor(`${selected} === ${JSON.stringify(rowTid)}`, 5000), `a double-click picks the row: ${await page.evaluate(selected)}`);
+        await page.clickTimes(...await at('Save'), 2);
+        assert.ok(await page.waitFor(`${selected} === ${JSON.stringify(save.tpl)}`, 5000), `then the button: ${await page.evaluate(selected)}`);
+        await page.press('Escape');
+        await page.press('Escape');
+        await page.click(...await at('Hi'), mod);
+        assert.ok(await page.waitFor(`${selected} === ${JSON.stringify(hi.tpl)}`, 5000), `⌘-click picks the innermost: ${await page.evaluate(selected)}`);
+        await page.press('Escape');
+        await page.press('Escape');
+
+        // A failure inside the nest: the nest is drawn in boxes, so only the failing component shows its error.
+        await page.evaluate(`${frame}.contentWindow.failHi = true`);
+        nudge('padding: 41px', 'padding: 42px');
+        assert.ok(await page.waitFor(`[...${doc}.querySelectorAll('[data-dc-placeholder-error]')].some((e) => e.textContent.startsWith('Kit.Button') && e.textContent.endsWith('no label'))`, 10000), 'the failing button shows its error in its own box');
+        assert.ok(await page.waitFor(`${button('Save')}?.parentElement.getAttribute('data-dc-boundary') === 'x-import'`, 5000), 'the rest of the nest still draws, now in boxes');
+        await page.evaluate(`${frame}.contentWindow.failHi = false`);
+        nudge('padding: 42px', 'padding: 43px');
+        assert.ok(await page.waitFor(`${button('Save')}?.parentElement.id === 'row'`, 10000), 'after the template changes, the nest is drawn without boxes again');
+
+        // The wrapper around the button goes from the source: the button's marks follow.
+        nudge('<x-import component-from-global-scope="Kit.Tip"><x-import component-from-global-scope="Kit.Button" style="width: 120px; height: 40px">Hi</x-import></x-import>', '<x-import component-from-global-scope="Kit.Button" style="width: 120px; height: 40px">Hi</x-import>');
+        assert.ok(await page.waitFor(`${button('Hi')}?.getAttribute('data-dc-mount')?.split(' ').length === 1`, 10000), 'the button stands for one import again');
+        assert.equal(await page.evaluate(`${button('Hi')}.hasAttribute('data-dc-via')`), false);
+        assert.ok(tipTid);
+        assert.deepEqual(page.problems.filter((problem) => !/no label/.test(problem)), []);
+      } finally { await page.close(); }
+    });
+
+    it('N and ⇧N step through the artboards of the page, the zoom menu offers them, and S picks the Note tool', T, async () => {
+      const { url } = await ctx.openNew('artboard-steps', (_ctx, dir) => {
+        copyFixture('design', dir);
+        withBoard(dir, 'Second.dc.html', `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="width: 880px; height: 560px"><p id="words" style="margin: 0">Second</p></div></x-dc>`, 1300);
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Second.dc.html"]')?.contentDocument?.querySelector('#words')`, settle: 800 });
+      const selected = board => `Boolean(document.querySelector('[data-board-title="${board}"]')?.classList.contains('text-accent'))`;
+      const said = text => `[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes(${JSON.stringify(text)}))`;
+      try {
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('n');
+        assert.ok(await page.waitFor(`${selected('Main.dc.html')} && !${selected('Second.dc.html')}`, 5000), 'N from nothing selected goes to the first artboard');
+        await page.press('n');
+        assert.ok(await page.waitFor(`${selected('Second.dc.html')} && !${selected('Main.dc.html')}`, 5000), 'N goes to the next one');
+        await page.press('n');
+        assert.ok(await page.waitFor(said('This is the last artboard'), 5000), 'at the end it says so');
+        await page.press('n', { shift: true });
+        assert.ok(await page.waitFor(selected('Main.dc.html'), 5000), '⇧N goes back');
+
+        await page.click(...await page.evaluate(`(() => { const r = [...document.querySelectorAll('button')].find(b => /%$/.test(b.textContent.trim())).getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2]; })()`));
+        const item = text => `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.includes(${JSON.stringify(text)}))`;
+        assert.ok(await page.waitFor(`Boolean(${item('Next artboard')}) && Boolean(${item('Previous artboard')})`, 5000), 'the zoom menu has Next and Previous artboard');
+        await page.press('n');
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        assert.ok(await page.evaluate(`${selected('Main.dc.html')} && document.querySelectorAll('[role=menu]').length > 0`), 'N does not step behind an open menu');
+        await clickOn(page, item('Next artboard'), 'Next artboard');
+        assert.ok(await page.waitFor(selected('Second.dc.html'), 5000), 'Next artboard in the menu steps too');
+
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('s');
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-label="Note"]')?.getAttribute('aria-pressed') === 'true'`, 5000), 'S picks the Note tool');
+      } finally {
+        await page.close();
+      }
+    });
+
+    it('Tidy up lines two artboards up with the note beside one, one ⌘Z puts them back, and Move ▸ To a new page takes an artboard to a new page that ⌘Z takes away and ⌘⇧Z brings back, each showing where it is', T, async () => {
+      const { root, url } = await ctx.openNew('tidy-up', (_ctx, dir) => {
+        copyFixture('design', dir);
+        withBoard(dir, 'Second.dc.html', `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="width: 880px; height: 560px"><p id="words" style="margin: 0">Second</p></div></x-dc>`, 1300);
+        const canvas = canvasOf(dir);
+        canvas.boards['Second.dc.html'].y = 300;
+        canvas.notes = { by: { x: 1350, y: 900, w: 240, text: 'By the second' } };
+        fs.writeFileSync(path.join(dir, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('iframe[data-board="Second.dc.html"]')?.contentDocument?.querySelector('#words')`, settle: 800 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const titleAt = board => page.evaluate(`(() => { const r = document.querySelector('[data-board-title="${board}"]').getBoundingClientRect(); return [r.left + 6, r.top + r.height / 2]; })()`);
+      const item = text => `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === ${JSON.stringify(text)} && item.getAttribute('aria-disabled') !== 'true')`;
+      const placed = () => { const canvas = canvasOf(root); const second = canvas.boards['Second.dc.html']; return [second.x, second.y, canvas.notes.by.x, canvas.notes.by.y].join(','); };
+      try {
+        await page.click(...await titleAt('Main.dc.html'));
+        await page.click(...await titleAt('Second.dc.html'), { shift: true });
+        await page.rightClick(...await titleAt('Second.dc.html'));
+        await clickOn(page, item('Tidy up'), 'Tidy up');
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[aria-live]')].some(e => e.textContent.includes('Artboards tidied up'))`, 5000), 'it says the artboards were tidied up');
+        assert.ok(await until(() => placed() === '960,0,1010,600'), `tidied to ${placed()}`);
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => placed() === '1300,300,1350,900'), `one undo left ${placed()}`);
+
+        await page.press('Escape');
+        await page.click(...await titleAt('Second.dc.html'));
+        await page.rightClick(...await titleAt('Second.dc.html'));
+        await clickOn(page, item('Move'), 'Move');
+        await clickOn(page, item('To a new page'), 'To a new page');
+        const moved = () => {
+          const canvas = canvasOf(root);
+          const added = canvas.pages.find(p => p.name === 'Page 2');
+          return Boolean(added) && canvas.boards['Second.dc.html'].page === added.id && canvas.boards['Main.dc.html'].page === undefined;
+        };
+        assert.ok(await until(moved), `moved to a new page: ${JSON.stringify(canvasOf(root).pages)}`);
+        assert.ok(await page.waitFor(`!document.querySelector('[data-board-title="Main.dc.html"]') && Boolean(document.querySelector('[data-board-title="Second.dc.html"]'))`, 5000), 'the new page shows, with the artboard on it');
+        assert.ok(await page.waitFor(textIn('Moved 1 item to “Page 2”.'), 5000), 'it says where the artboard went');
+        assert.ok(await page.waitFor(`document.querySelectorAll('[role=menu]').length === 0`, 5000), 'the menu closes');
+        // Undone, the page it went to is gone: the page the artboard is back on shows.
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => !canvasOf(root).boards['Second.dc.html'].page), 'one undo takes it back');
+        assert.ok(await page.waitFor(`Boolean(document.querySelector('[data-board-title="Main.dc.html"]')) && Boolean(document.querySelector('[data-board-title="Second.dc.html"]'))`, 5000), 'the first page shows again');
+        // Redone, the page it went to shows again.
+        await page.press('z', { ...mod, shift: true });
+        assert.ok(await until(moved), 'redo moves it again');
+        assert.ok(await page.waitFor(`!document.querySelector('[data-board-title="Main.dc.html"]') && Boolean(document.querySelector('[data-board-title="Second.dc.html"]'))`, 5000), 'the page it went to shows again');
       } finally { await page.close(); }
     });
 
@@ -4711,6 +7027,49 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       } finally { await page.close(); }
     });
 
+    it('Remove background on a picture placed on the canvas asks the agent for an outline, cuts it out, and Reset to original brings it back', T, async () => {
+      const { root, url } = await ctx.openNew('note-cutout', (_ctx, dir) => {
+        copyFixture('design', dir);
+        fs.writeFileSync(path.join(dir, 'project/photo.png'), png([20, 120, 220], { width: 40, height: 20 }));
+        const canvas = canvasOf(dir);
+        canvas.notes = { ...canvas.notes, pic: { kind: 'image', x: 0, y: 700, w: 200, h: 100, title: 'Picture', src: 'project/photo.png', css: { 'border-radius': '12px' } } };
+        fs.writeFileSync(path.join(dir, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('[data-note="pic"] img')?.complete`, settle: 800 });
+      const pic = () => canvasOf(root).notes.pic;
+      const item = (words) => `[...document.querySelectorAll('[role="menuitem"]')].find((el) => el.textContent.trim().startsWith(${JSON.stringify(words)}))`;
+      const w = await startWait(ctx, root, 60);
+      try {
+        const note = `document.querySelector('[data-note="pic"]')`;
+        assert.ok(await page.waitFor(`${note}?.getBoundingClientRect().width > 0`, 5000), `the picture is drawn: ${await page.evaluate(`JSON.stringify(${note}?.getBoundingClientRect()) + ' ' + ${note}?.outerHTML.slice(0, 300)`)}`);
+        const at = await middleOf(page, note);
+        await page.click(at.x, at.y);
+        await clickOn(page, buttonNamed('Cut out'), 'Cut out');
+        const ready = `(${item('Remove background')})?.getAttribute('aria-disabled') !== 'true' && !(${item('Remove background')})?.hasAttribute('data-disabled')`;
+        assert.ok(await page.waitFor(`${item('Remove background')} && ${ready}`, 10000), `Remove background is offered: ${await page.evaluate(`(${item('Remove background')})?.outerHTML.slice(0, 300)`)}`);
+        await clickOn(page, item('Remove background'), 'Remove background');
+        const { code, stdout } = await w.done;
+        assert.equal(code, 0, stdout);
+        assert.ok(await page.waitFor(`document.querySelector('button[aria-busy="true"][aria-label="Working on this image\u2026"]')`, 4000), 'cut-out shows progress until the response arrives');
+        assert.match(stdout, /the entry "pic" of `notes` in project\/canvas\.json/, 'the request names the picture on the canvas');
+        // The agent writes the outline of the subject: a square in the middle.
+        const canvas = canvasOf(root);
+        const { width, height } = await page.evaluate(`(() => { const img = document.querySelector('[data-note="pic"] img'); return { width: img.naturalWidth, height: img.naturalHeight }; })()`);
+        canvas.notes.pic.cutout = `${width} ${height}; ${width / 4},${height / 4} ${(3 * width) / 4},${height / 4} ${(3 * width) / 4},${(3 * height) / 4} ${width / 4},${(3 * height) / 4}`;
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+        assert.ok(await until(() => pic().src !== 'project/photo.png' && pic().cutout === undefined, 15000), `the cut-out picture took its place: ${JSON.stringify(pic())}`);
+        assert.ok(await page.waitFor(`document.querySelector('[data-note="pic"] img')?.complete`, 5000));
+        await page.click(at.x, at.y);
+        await clickOn(page, buttonNamed('Cut out'), 'Cut out');
+        await clickOn(page, item('Reset to original'), 'Reset to original');
+        assert.ok(await until(() => pic().src === 'project/photo.png', 10000), `the original came back: ${JSON.stringify(pic())}`);
+        assert.deepEqual(page.problems, []);
+      } finally {
+        w.child.kill('SIGTERM');
+        await page.close();
+      }
+    });
+
     it('an image note is cropped by double-click, keys and an edge handle, drawn clipped with its radius; ⌘Z undoes the crop and cancels cropping', T, async () => {
       const picture = `data:image/svg+xml,${encodeURIComponent("<svg xmlns='http://www.w3.org/2000/svg' width='200' height='100'><rect width='100' height='100' fill='green'/><rect x='100' width='100' height='100' fill='blue'/></svg>")}`;
       const { root, url } = await ctx.openNew('note-crop', (_ctx, dir) => {
@@ -4775,7 +7134,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         // A one-second webm made in the page; then one file over the 200 MB a design on this computer takes, and five at once.
         await page.evaluate(VIDEO_KIT);
         await page.evaluate(`window.__drop([new File([new Uint8Array(201 * 1024 * 1024)], 'big.mp4', { type: 'video/mp4' })])`);
-        assert.ok(await page.waitFor(textIn('Videos over 200 MB can’t be added. Trim or compress it first.'), 15000), 'a file over 200 MB is refused');
+        assert.ok(await page.waitFor(textIn('Videos over 200 MB can’t be added. Trim or compress this one first.'), 15000), 'a file over 200 MB is refused');
         await page.evaluate(`window.__drop([window.__clip])`);
         assert.ok(await until(() => notes().length === 1, 30000), `a video note: ${JSON.stringify(canvasOf(root).notes)}`);
         const [id, note] = notes()[0];
@@ -4837,6 +7196,135 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await page.evaluate(`window.__drop([1, 2, 3, 4, 5].map(n => new File([window.__clip], 'clip ' + n + '.webm', { type: 'video/webm' })))`);
         assert.ok(await page.waitFor(textIn('Adding the first 4 videos. Add the rest separately.'), 5000), 'the rest are refused');
         assert.ok(await until(() => notes().length === 5, 60000), `four more video notes: ${notes().length}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    const repeatedVideos = key => ctx.openNew(key, (_ctx, root) => {
+      copyFixture('design', root);
+      const data = fs.readFileSync(new URL('./fixtures/whiteboard/blue.webm', import.meta.url)).toString('base64');
+      const board = path.join(root, BOARD);
+      const source = fs.readFileSync(board, 'utf8')
+        .replace('An artboard the smoke test opens.</p>', `Choose a clip</p><div id="clips" style="display:flex;gap:24px"><sc-for list="{{items}}" as="name"><video aria-label="{{name}}" src="data:video/webm;base64,${data}" loop muted playsinline preload="auto" style="width:240px;height:160px"></video></sc-for></div>`)
+        .replace('return { accent:', "return { items: ['First', 'Second'], accent:");
+      fs.writeFileSync(board, source);
+    });
+
+    it('previews a video on hover, pauses it and resets the playhead on Escape or clicking outside', T, async () => {
+      const { root, url } = await repeatedVideos('video-hover');
+      const original = fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const clips = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelectorAll('video')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${clips}?.[1]?.readyState >= 1`, settle: 450 });
+      const play = `document.querySelector('[data-video-preview] button[aria-label="Play video: Second"]')`;
+      const pause = `document.querySelector('[data-video-preview] button[aria-label="Pause video: Second"]')`;
+      const stopped = `${clips}[1].paused && ${clips}[1].currentTime === 0`;
+      try {
+        assert.ok(await page.evaluate(`!${play}`));
+        const center = await elementAt(page, 'video[aria-label="Second"]');
+        await page.hover(...center);
+        assert.ok(await page.waitFor(`!!${play}`, 1800), 'point at a video without selecting its group');
+        await shots(page, 'video-hover.png');
+        await clickOn(page, play);
+        assert.ok(await page.waitFor(`!!${pause} && !${clips}[1].paused && ${clips}[1].currentTime > 0.1`));
+        assert.ok(await page.evaluate(`!document.querySelector('[data-selection-bar]') && ${clips}[0].paused`));
+        await clickOn(page, pause);
+        assert.ok(await page.waitFor(`${clips}[1].paused && ${clips}[1].currentTime > 0 && !!${play}`));
+        await page.press('Escape');
+        assert.ok(await page.waitFor(stopped));
+        await page.hover(...center);
+        await clickOn(page, play);
+        assert.ok(await page.waitFor(`!${clips}[1].paused && ${clips}[1].currentTime > 0.1`));
+        await page.click(...await elementAt(page, 'h1'));
+        assert.ok(await page.waitFor(stopped));
+        assert.equal(fs.readFileSync(path.join(root, BOARD), 'utf8'), original);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('plays and scrubs the selected video instance without changing the first one or saving the playhead', T, async () => {
+      const { root, url } = await repeatedVideos('video-instance');
+      const files = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const original = files();
+      const clips = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelectorAll('video')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${clips}?.[1]?.readyState >= 1`, settle: 500 });
+      const strip = name => `document.querySelector('[data-selection-bar] button[aria-label="${name}"]')`;
+      const time = `document.querySelector('[data-properties-panel] [aria-label="Video time"]')`;
+      try {
+        const center = await elementAt(page, 'video[aria-label="Second"]');
+        await page.hover(...center);
+        assert.ok(await page.waitFor(`!!document.querySelector('[data-video-preview] button[aria-label="Play video: Second"]')`));
+        await page.click(...center, { meta: true });
+        assert.ok(await page.waitFor(`!!${strip('Play video')}`, 2200), await page.evaluate(`document.querySelector('[data-selection-bar]')?.outerHTML.slice(0, 270)`));
+        await clickOn(page, strip('Play video'));
+        assert.ok(await page.waitFor(`!!${strip('Pause video')} && !${clips}[1].paused && ${clips}[0].paused`, 2800));
+        await clickOn(page, strip('Pause video'));
+        assert.ok(await page.waitFor(`!!${strip('Play video')} && ${clips}[1].paused`, 2500));
+        if (!(await page.evaluate(`!!document.querySelector('[data-properties-panel]')`))) await clickOn(page, strip('Properties'));
+        assert.ok(await page.waitFor(`${time}?.getAttribute('aria-valuetext')?.includes('0:02 total')`, 3200), 'the time slider announces the duration');
+        await page.evaluate(`${time}.focus()`);
+        await page.press('Home');
+        await page.press('ArrowRight');
+        assert.ok(await page.waitFor(`${clips}[1].currentTime === 1 && ${clips}[0].currentTime === 0 && ${time}.getAttribute('aria-valuetext') === '0:01 elapsed, 0:02 total'`, 2000));
+        await shots(page, 'video-instance.png');
+        await clickOn(page, `document.querySelector('[data-properties-panel] button[aria-label="Play"]')`);
+        assert.ok(await page.waitFor(`!${clips}[1].paused`));
+        await page.click(...await elementAt(page, 'h1'));
+        assert.ok(await page.waitFor(`${clips}[1].paused && ${clips}[1].currentTime === 0`, 2000), 'leaving the selection ends its preview');
+        assert.equal(files(), original);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('announces the current video time and duration in Chinese', T, async () => {
+      const { url } = await repeatedVideos('video-time-zh');
+      const clip = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('video')`;
+      const page = await (await ctx.browser()).load(new URL('index.html?lang=zh-CN', url).href, { ready: `${clip}?.readyState >= 1`, settle: 450 });
+      try {
+        const center = await elementAt(page, 'video[aria-label="First"]');
+        await page.hover(...center);
+        assert.ok(await page.waitFor(`!!document.querySelector('[data-video-preview] button[aria-label="\u64ad\u653e\u89c6\u9891: First"]')`));
+        await page.click(...center, { meta: true });
+        const props = `document.querySelector('[data-selection-bar] button[aria-label="\u5c5e\u6027"]')`;
+        if (!(await page.evaluate(`!!document.querySelector('[data-properties-panel]')`))) await clickOn(page, props);
+        const time = `document.querySelector('[data-properties-panel] [aria-label="\u89c6\u9891\u65f6\u95f4"]')`;
+        assert.ok(await page.waitFor(`!!${time} && !${time}.disabled`));
+        await page.evaluate(`${time}.focus()`);
+        await page.press('Home');
+        await page.press('ArrowRight');
+        assert.ok(await page.waitFor(`${clip}.currentTime === 1`));
+        const value = await page.evaluate(`${time}.getAttribute('aria-valuetext')`);
+        assert.equal(value, '\u5df2\u64ad\u653e 0:01\uff0c\u603b\u65f6\u957f 0:02');
+        await shots(page, 'video-time-zh.png');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('crops the second clip at its position, hides playback controls, saves the template and undoes the crop', T, async () => {
+      const { root, url } = await repeatedVideos('video-crop');
+      const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const before = source();
+      const clips = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelectorAll('video')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${clips}?.[1]?.readyState >= 1`, settle: 500 });
+      const crop = `document.querySelector('[data-crop-overlay="video"]')`;
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      try {
+        const center = await elementAt(page, 'video[aria-label="Second"]');
+        await page.click(...center, mod);
+        const button = `document.querySelector('[data-selection-bar] button[aria-label="Crop"]')`;
+        assert.ok(await page.waitFor(`!!${button}`, 1800), 'video has a crop control');
+        await clickOn(page, button);
+        assert.ok(await page.waitFor(`!!${crop} && !document.querySelector('[data-video-preview]')`));
+        assert.equal(await page.evaluate(`!!document.querySelector('[data-selection-bar] button[aria-label="Play video"]:not(:disabled), [data-properties-panel] [aria-label="Video time"]')`), false, 'cropping excludes preview gestures');
+        const box = await middleOf(page, `${crop}.querySelector('div')`);
+        assert.ok(Math.abs(box.x - center[0]) < 2 && Math.abs(box.y - center[1]) < 2, JSON.stringify({ box, center }));
+        await shots(page, 'video-crop.png');
+        await page.press('=');
+        await page.press('ArrowLeft', { shift: true });
+        await page.press('Enter');
+        assert.ok(await until(() => /<video[^>]*object-view-box: inset\(/.test(source()), 7000));
+        assert.ok(await page.waitFor(`!${crop}`));
+        await page.press('z', mod);
+        assert.ok(await until(() => before === source(), 7000));
         assert.deepEqual(page.problems, []);
       } finally { await page.close(); }
     });
@@ -5076,6 +7564,16 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
           await new Promise(resolve => setTimeout(resolve, 400));
               assert.equal(await page.evaluate(`!!${inside}.querySelector('[data-note-bar], [data-selection-bar]')`), false, `${role}: no strip on ${id}`);
             }
+            const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+            await page.press('f', mod);
+            const bar = `${inside}.querySelector('[role=search]')`;
+            assert.ok(await page.waitFor(`!!${bar}?.querySelector('input')`), `${role}: can search`);
+            await page.type('Read me');
+            assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 1')`), `${role}: can find note words`);
+            await page.press('h', { ...mod, shift: !!mod.meta });
+            assert.equal(await page.evaluate(`!!${bar}?.querySelector('[aria-label="Find and replace"], [aria-label="Replace with"]')`), false, `${role}: no replacement controls`);
+            assert.equal(canvasOf(root).notes.memo.text, 'Read me');
+            assert.deepEqual(page.problems, []);
           } finally { await page.close(); }
         }
       } finally { await server.stop(); }
@@ -5122,9 +7620,11 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.equal(noted.kind, 'note');
         assert.equal(noted.note, 'pic');
         // Out of comment mode, then an element of the artboard.
+        // Escape closes the card, then (nothing drawn) leaves comment mode.
         await shell.evaluate(`${editor}.contentWindow.focus(), ${inside}.querySelector('[data-canvas-surface]').focus()`);
-        await shell.press('v');
-        assert.ok(await shell.waitFor("!document.querySelector('[data-comment-capture]')", 5000), 'comment mode is off');
+        await shell.press('Escape');
+        if (!await shell.waitFor(COMMENTS_OFF, 1500)) await shell.press('Escape');
+        assert.ok(await shell.waitFor(COMMENTS_OFF, 5000), 'comment mode is off');
         const heading = await shell.evaluate(`(() => {
           const outer = ${editor}.getBoundingClientRect();
           const frame = ${board};
@@ -5145,7 +7645,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.equal((await locateRow(element.row.layers)).y, rowY, 'both positions distinguish the identically named headings');
         const [group, item] = element.row.layers;
         assert.equal(await locateRow([group, { ...item, at: 3 }]), null, 'a missing nested item has no live box');
-        assert.deepEqual(shell.problems.filter(problem => !problem.includes('favicon.ico')), []);
+        assert.deepEqual(shell.problems, []);
       } finally { await shell.close(); }
     });
 
@@ -5194,7 +7694,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
       });
     });
 
-    it('the toolbar at the bottom has Comment, which turns comment mode on and off', T, async () => {
+    it('the toolbar at the bottom has Comment, which turns comment mode on; the annotation tools take its place and their Close turns it off', T, async () => {
       const root = tmpDir('design-toolbar-comment');
       copyFixture('design', root);
       await withDesignShell(ctx, root, `document.querySelector('[data-board-title="Main.dc.html"]')`, async shell => {
@@ -5214,10 +7714,14 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         };
         await press();
         assert.ok(await shell.waitFor("document.querySelector('[data-comment-capture]')", 5000), 'Comment turned comment mode on');
-        assert.ok(await until(async () => (await comment()).pressed === 'true'), 'Comment shows comment mode is on');
-        await press();
-        assert.ok(await shell.waitFor("!document.querySelector('[data-comment-capture]')", 5000), 'Comment again turned it off');
-        assert.ok(await until(async () => (await comment()).pressed === 'false'), 'Comment shows comment mode is off');
+        // In comment mode the annotation tools take the toolbar's place; their Close turns comment mode off.
+        assert.ok(await until(async () => !(await comment())), 'the canvas tools stayed beside the annotation tools');
+        const close = `document.querySelector('[data-annotate-toolbar]')?.shadowRoot?.querySelector('button[aria-label="Close"]')`;
+        const at = (await shell.evaluateAll(`(() => { const r = (${close})?.getBoundingClientRect(); return r ? [r.x + r.width / 2, r.y + r.height / 2] : null; })()`)).find(Boolean);
+        assert.ok(at, 'the annotation tools have Close');
+        await shell.click(frame[0] + at[0], frame[1] + at[1]);
+        assert.ok(await shell.waitFor(COMMENTS_OFF, 5000), 'Close turned comment mode off');
+        assert.ok(await until(async () => (await comment())?.pressed === 'false'), 'the canvas tools came back, Comment showing comment mode is off');
         await clickOn(shell, buttonNamed('Artifact options'));
         await clickOn(shell, buttonNamed('Move toolbar to top'));
         assert.ok(await until(async () => (await comment())?.button === false), 'at the top the Shell has the Comments button, the toolbar none');
@@ -5245,6 +7749,9 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         assert.ok(await page.waitFor(`document.querySelector('input[aria-label="Link"]')`, 5000), 'the address field is back');
         await page.evaluate(`document.querySelector('input[aria-label="Link"]').focus()`);
         await page.type('https://example.org');
+        // Tab goes on to Save link, then past the end of the card.
+        await page.press('Tab');
+        assert.ok(await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Save link'`, 5000), 'Tab went on to Save link');
         await page.press('Tab');
         // Right away, while the card is still animating out with the focus in it.
         await page.press('Delete');
@@ -5388,7 +7895,8 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         })()`);
         await page.click(...at);
         await page.rightClick(...at);
-        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.startsWith('Copy as SVG') && item.getAttribute('aria-disabled') !== 'true')`, 'Copy as SVG');
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === 'Copy as')`, 'Copy as');
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === 'SVG' && item.getAttribute('aria-disabled') !== 'true')`, 'SVG');
         assert.ok(await page.waitFor(textIn('Copied as SVG'), 20000), 'the SVG copy finished');
         const svg = await page.evaluate('navigator.clipboard.readText()');
         // The box is 100 × 60; the outline reaches 4 + 2 px past it on each side, and is drawn centred 4 px out.
@@ -5516,7 +8024,7 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
           dx: target ? (target.x - frame.x) / z - box.x : null, width: target ? target.width / z : null, cardWidth: box.width };
       })()`;
       try {
-        await page.evaluate("document.querySelector('button[aria-label=Comments]').click()");
+        await page.evaluate("document.querySelector('[data-comments-button] button').click()");
         assert.ok(await page.waitFor(`${editor}.contentDocument.querySelector('[data-comment-capture]')`));
         const { start, end } = await page.evaluate(geometry);
         await page.dragMouse(start, end);
@@ -5541,12 +8049,1955 @@ renderVals() { return { count: this.state.count, bump: () => this.setState({ cou
         await page.cdp('Page.reload', { ignoreCache: true });
         assert.ok(await page.waitFor(`!window.beforeReload && ${board}?.contentDocument?.querySelector('h2')?.textContent === 'Updated plan'`));
         const pin = `${layer}?.querySelector('[data-comment-pin]')`;
-        if (!await page.evaluate(`Boolean(${pin})`)) await page.evaluate("document.querySelector('button[aria-label=Comments]').click()");
+        if (!await page.evaluate(`Boolean(${pin})`)) await page.evaluate("document.querySelector('[data-comments-button] button').click()");
         assert.ok(await page.waitFor(pin));
         await page.evaluate(`(${pin}).click()`);
         assert.ok(await page.waitFor(followsCard), 'reopening the saved thread restores the live region');
         assert.equal((await ctx.cli.json(['comments', root, '--json'])).threads[0].detail, thread.detail);
       } finally { await page.close(); }
     });
+
+    it('a named section moves its contents once and deletion and undo include the artboard', T, async () => {
+      const { root, url } = await ctx.openNew('sections', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        canvas.notes.fixed = { x: 40, y: 40, w: 120, h: 60, text: 'Keep here', locked: true };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const label = `document.querySelector('[data-section] > div')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 450 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const area = () => Object.values(canvasOf(root).notes).find(note => note.kind === 'section');
+      try {
+        await page.press('s', { shift: true });
+        await page.press('Enter');
+        assert.ok(await page.waitFor(`${label}?.textContent === 'Section 1'`), 'the section appears');
+        assert.ok(await until(() => !!area(), 7000));
+        const start = area();
+        assert.deepEqual([start.w, start.h, start.text], [1200, 800, undefined]);
+        await page.press('ArrowRight');
+        await page.press('ArrowDown', { shift: true });
+        assert.ok(await until(() => area().x === start.x + 1 && area().y === start.y + 10, 7000));
+        assert.equal(canvasOf(root).boards['Main.dc.html'].y, 10);
+        assert.equal(canvasOf(root).notes.fixed.y, 40);
+        await page.press('z', mod);
+        assert.ok(await until(() => area().y === start.y, 7000));
+        await page.press('Backspace');
+        assert.ok(await until(() => !area() && !canvasOf(root).boards['Main.dc.html'], 7000));
+        assert.ok(canvasOf(root).notes.fixed);
+        await page.press('z', mod);
+        assert.ok(await until(() => !!area() && !!canvasOf(root).boards['Main.dc.html'], 7000));
+        assert.ok(await page.waitFor(`${label}?.getBoundingClientRect().y > 0`, 3000), 'the complete label stays in view');
+        const nameAt = await middleOf(page, label);
+        assert.ok(nameAt && nameAt.y > 0, 'the name is visible');
+        await page.clickTimes(nameAt.x, nameAt.y, 2);
+        assert.ok(await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Section name'`));
+        await page.type('Orders');
+        await page.press('Enter');
+        assert.ok(await until(() => area().name === 'Orders', 7000));
+        const before = area();
+        const corner = await middleOf(page, label);
+        await page.dragMouse([corner.x, corner.y], [corner.x + 37, corner.y + 24]);
+        assert.ok(await until(() => area().x !== before.x, 7000), 'dragging the name moves the area');
+        const { x, y } = canvasOf(root).boards['Main.dc.html'];
+        assert.equal(x, area().x - start.x);
+        assert.equal(y, area().y - start.y);
+        await shots(page, 'section.png');
+        const cut = await page.evaluate(`(() => {
+          const clipboardData = new DataTransfer();
+          document.dispatchEvent(new ClipboardEvent('cut', { clipboardData, bubbles: true, cancelable: true }));
+          return clipboardData.getData('text/html');
+        })()`);
+        assert.ok(cut);
+        assert.ok(await page.waitFor(textIn('Copied, not cut.'), 3200));
+        assert.ok(area() && canvasOf(root).boards['Main.dc.html']);
+        await page.press('d', mod);
+        assert.ok(await until(() => canvasOf(root).order.length === 2, 7000));
+        const copy = canvasOf(root);
+        const other = Object.values(copy.notes).find(n => n.kind === 'section' && n.x !== area().x);
+        assert.ok(other);
+        assert.equal(other.x - copy.boards[copy.order[1]].x, start.x);
+        await page.press('z', mod);
+        assert.ok(await until(() => canvasOf(root).order.length === 1 && Object.keys(canvasOf(root).notes).length === 2, 7000));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('curving a canvas arrow and an artboard path keeps their endpoints and is undoable', T, async () => {
+      const { root, url } = await ctx.openNew('curves', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        canvas.notes.pin = { kind: 'arrow', x: 0, y: -100, x2: 280, y2: -100 };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 450 });
+      const route = `document.querySelector('[aria-label="Route"]')`;
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const choose = async () => {
+        assert.ok(await page.waitFor(route, 5000), 'a line has a route');
+        await clickOn(page, route);
+        const curved = `[...document.querySelectorAll('[role=option]')].find(o => o.textContent.trim() === 'Curved')`;
+        assert.ok(await page.waitFor(curved));
+        await clickOn(page, curved);
+      };
+      try {
+        await page.press('l', { shift: true });
+        await page.press('Enter');
+        const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+        assert.ok(await until(() => source().includes('marker-end'), 7000), 'an arrow is placed inside the artboard');
+        if (!await page.evaluate(`!!${route}`)) await clickOn(page, buttonNamed('Properties'));
+        await choose();
+        assert.ok(await until(() => /<path d="M [^"]+ Q [^"]+"/.test(source()), 7000), source());
+        await page.press('z', mod);
+        assert.ok(await until(() => !/ Q /.test(source()), 7000));
+        const handle = part => `document.querySelector('[data-line-handle="${part}"]')`;
+        const drag = async (part, dx, dy) => {
+          assert.ok(await page.waitFor(handle(part), 4500), `the ${part} control appears`);
+          const start = await middleOf(page, handle(part));
+          await pointer(page).drag(start, { x: start.x + dx, y: start.y + dy });
+        };
+        assert.ok(await page.waitFor(handle('bend'), 4500));
+        const center = await middleOf(page, handle('bend'));
+        await pointer(page).drag(center, { x: center.x - 10, y: center.y + 35 }, { before: () => page.press('Escape') });
+        assert.ok(await page.waitFor(handle('bend'), 2500), 'Escape cancels the preview and keeps the selection');
+        assert.ok(!/ Q /.test(source()), 'the cancelled gesture did not bend the line');
+        await drag('bend', 9, 25);
+        assert.ok(await until(() => /<path d="M [^"]+ Q [^"]+"/.test(source()), 6700), 'dragging the center bends the SVG path');
+        await page.press('z', mod);
+        assert.ok(await until(() => !/ Q /.test(source()), 5300));
+        const rect = await page.evaluate(`(() => {
+          const board = document.querySelector('iframe[data-board]') ?? document.querySelector('iframe');
+          const r = board.getBoundingClientRect();
+          return { x: r.x + 140 * r.width / 880, y: r.y - 100 * r.height / 560 };
+        })()`);
+        await page.click(rect.x, rect.y);
+        await choose();
+        const saved = () => canvasOf(root).notes.pin;
+        assert.ok(await until(() => saved().bendV === -0.2, 7000));
+        for (const [label, value] of [['Curve', '35'], ['Curve at', '65']]) {
+          const input = `document.querySelector('input[aria-label="${label}"]')`;
+          await clickOn(page, input);
+          await page.evaluate(`${input}.select()`);
+          await page.type(value);
+          await page.press('Enter');
+        }
+        assert.ok(await until(() => saved().bendU === 0.65 && saved().bendV === 0.35, 7000));
+        assert.deepEqual([saved().x, saved().y, saved().x2, saved().y2], [0, -100, 280, -100]);
+        await shots(page, 'curve.png');
+        await drag('bend', -12, -25);
+        assert.ok(await until(() => saved().bendV < 0.33 && saved().bendU < 0.64, 6500), `a canvas bend moves on both axes: ${JSON.stringify(saved())}`);
+        const u = saved().bendU, v = saved().bendV;
+        await drag('to', 35, -30);
+        assert.ok(await until(() => saved().x2 > 290 && saved().y2 < -110, 5600));
+        assert.deepEqual([saved().bendU, saved().bendV], [u, v], 'dragging an endpoint retains relative curvature');
+        await page.press('z', mod);
+        assert.ok(await until(() => saved().x2 === 280 && saved().y2 === -100, 5300));
+        await page.evaluate(`${handle('from')}.focus()`);
+        await page.press('ArrowRight', { shift: true });
+        assert.ok(await until(() => saved().x === 10 && saved().x2 === 280, 5300), 'the focused endpoint moves alone by ten');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('finds artboard labels and replaces only unlocked names and notes in one undo step', T, async () => {
+      const { root, url } = await ctx.openNew('find-labels', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root), board = canvas.boards['Main.dc.html'];
+        board.title = 'Morning ferry';
+        canvas.notes.departure = { text: 'Morning arrival', x: 12, y: -210 };
+        canvas.notes.lock = { text: 'Morning route', locked: true, x: 420, y: -210 };
+        canvas.notes.group = { kind: 'section', name: 'Morning trip', locked: true, x: -24, y: -48, w: 1050, h: 640 };
+        canvas.pages = [{ id: 'day', name: 'Day' }, { id: 'night', name: 'Night' }];
+        for (const [name, fields] of [['Quay', { title: 'Morning ticket', locked: true }], ['Morning map', { x: 1000 }]]) {
+          const file = name + '.dc.html';
+          canvas.boards[file] = { ...board, title: undefined, page: 'night', ...fields };
+          canvas.order.push(file);
+          fs.copyFileSync(path.join(root, BOARD), path.join(root, 'project', file));
+        }
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 400 });
+      const bar = `document.querySelector('[role=search]')`;
+      const before = canvasOf(root);
+      try {
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        await typeInto(page, `document.querySelector('input[aria-label="Find in design"]')`, 'Morning');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 6')`, 1800), await page.evaluate(`${bar}?.textContent`));
+        await typeInto(page, `document.querySelector('input[aria-label="Replace with"]')`, 'Evening');
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await page.waitFor(textIn('Replaced 3 matches.')));
+        assert.ok(await until(() => canvasOf(root).boards['Main.dc.html'].title === 'Evening ferry', 6000));
+        const { boards, notes } = canvasOf(root);
+        assert.equal(boards['Morning map.dc.html'].title, 'Evening map');
+        assert.equal(boards['Quay.dc.html'].title, 'Morning ticket');
+        assert.equal(notes.departure.text, 'Evening arrival');
+        assert.equal(notes.lock.text, 'Morning route');
+        assert.equal(notes.group.name, 'Morning trip');
+        await page.press('Escape');
+        await page.press('z', mod);
+        assert.ok(await until(() => canvasOf(root).notes.departure.text === 'Morning arrival', 6000));
+        assert.deepEqual(canvasOf(root).boards, before.boards);
+        assert.deepEqual(canvasOf(root).notes, before.notes);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('finds rendered words across bold text and in a text tweak without rewriting locked or computed content', T, async () => {
+      const { root, url } = await ctx.openNew('find-formatted', (_ctx, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8')
+          .replace('Smoke canvas</h1>', 'Amber <b>Bay</b> route</h1>')
+          .replace('An artboard the smoke test opens.</p>', '{{place}}</p><div data-locked="true">Amber Bay</div><p>{{total}}</p>')
+          .replace('"$preview":', '"place":{"editor":"text","default":"Amber Bay"},"$preview":')
+          .replace('return { accent:', 'return { place:this.props.place, total: 5+5, accent:'));
+      });
+      const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const initial = source();
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Amber Bay'), settle: 400 });
+      const bar = `document.querySelector('[role=search]')`;
+      try {
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        await typeInto(page, `document.querySelector('input[aria-label="Find in design"]')`, 'Amber Bay');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 3')`, 1800), await page.evaluate(`${bar}?.textContent`));
+        await typeInto(page, `document.querySelector('input[aria-label="Replace with"]')`, 'River');
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await page.waitFor(textIn('Replaced 2 matches.')));
+        assert.ok(await until(() => source().includes('River<b></b> route'), 7000));
+        assert.match(source(), /"default"\s*:\s*"River"/);
+        assert.ok(source().includes('<div data-locked="true">Amber Bay</div>'));
+        assert.ok(source().includes('{{place}}') && source().includes('{{total}}'));
+        await page.press('Escape');
+        await page.press('z', mod);
+        assert.ok(await until(() => source() === initial, 6500));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    for (const view of ['full window', 'prototype']) {
+      it(`Find moves between screens in ${view} without returning to the canvas`, T, async () => {
+        const { url } = await ctx.openNew('find-screens', (_ctx, root) => {
+          copyFixture('design', root);
+          const canvas = canvasOf(root);
+          canvas.pages = [{ id: 'a', name: 'One' }, { id: 'b', name: 'Two' }];
+          const main = canvas.boards['Main.dc.html'];
+          main.title = 'Smoke canvas overview';
+          canvas.notes.extra = { text: 'Smoke canvas note', x: 0, y: 640 };
+          for (const [name, props] of [['Flat', { x: 1000, frameless: true }], ['Last', { page: 'b' }]]) {
+            const file = name + '.dc.html';
+            canvas.boards[file] = { ...main, ...props, title: name };
+            canvas.order.push(file);
+            fs.copyFileSync(path.join(root, BOARD), path.join(root, 'project', file));
+          }
+          fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+        });
+        const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+        const expand = titleAction('Main.dc.html', 'expand');
+        const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: expand, settle: 400 });
+        const bar = `document.querySelector('[role=search]')`;
+        const visible = name => `document.querySelector('iframe[data-board="${name}.dc.html"]')?.contentDocument?.querySelector('h1')`;
+        try {
+          if (view === 'prototype') await page.press('Enter', mod);
+          else await clickOn(page, expand);
+          assert.ok(await page.waitFor(`!!${buttonNamed('Back to canvas')} && !!${visible('Main')}`));
+          await page.press('f', mod);
+          assert.ok(await page.waitFor(`!!${bar}`, 1500), 'find opens over the screen');
+          await typeInto(page, `${bar}.querySelector('input')`, 'Smoke canvas');
+          assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 2')`, 1800), await page.evaluate(`${bar}?.textContent`));
+          await page.press('Enter');
+          assert.ok(await page.waitFor(`!!${visible('Last')} && !!${buttonNamed('Back to canvas')} && ${bar}?.textContent.includes('2 of 2')`));
+          await shots(page, `find-${view.split(' ')[0]}.png`);
+          await page.press('Enter', { shift: true });
+          assert.ok(await page.waitFor(`!!${visible('Main')} && ${bar}?.textContent.includes('1 of 2')`));
+          await page.press('Escape');
+          assert.ok(await page.waitFor(`!${bar} && !!${buttonNamed('Back to canvas')}`));
+          assert.deepEqual(page.problems, []);
+        } finally { await page.close(); }
+      });
+    }
+
+    it('Find highlights a fixed-size artboard when its text appears after the query', T, async () => {
+      const { url } = await ctx.openNew('find-late-text', (_ctx, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        // The frame can report its final size before its first template is on screen.
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8')
+          .replace('renderVals() {', `componentDidMount() { window.showBoard = () => this.setState({ ready: true }); }
+render() { return this.state.ready ? super.render() : null; }
+renderVals() {`)
+          .replace('An artboard the smoke test opens.', '<sc-if value="{{extra}}"><span>Smoke canvas</span></sc-if>')
+          .replace('return { accent:', 'return { extra: false, accent:'));
+      });
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const win = `${frame}?.contentWindow`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `!!${win}?.showBoard`, settle: 250 });
+      const bar = `document.querySelector('[role=search]')`;
+      const mark = `[...(${win}?.CSS.highlights.get('open-artifacts-find-current') ?? [])][0]`;
+      try {
+        await page.press('f', process.platform === 'darwin' ? { meta: true } : { ctrl: true });
+        await typeInto(page, `${bar}.querySelector('input')`, 'Smoke canvas');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 2')`), await page.evaluate(`${bar}?.textContent`));
+        await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+        assert.ok(await page.evaluate(`!${mark}`));
+        await page.evaluate(`${win}.showBoard()`);
+        assert.ok(await page.waitFor(`${frame}.contentDocument.querySelector('h1')?.textContent === 'Smoke canvas'`));
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 1') && ${mark}?.toString() === 'Smoke canvas'`, 2600),
+          await page.evaluate(`[${bar}?.textContent, ${mark}?.toString()].join(' / ')`));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Find starts on the open screen and skips a hidden match discovered after turning the page', T, async () => {
+      const { url } = await ctx.openNew('find-origin', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        const main = canvas.boards['Main.dc.html'];
+        const markup = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        canvas.pages = [{ id: 'a', name: 'One' }, { id: 'b', name: 'Two' }];
+        for (const [name, props] of [['West', { x: -1100 }], ['Closed', { page: 'b' }], ['East', { x: 1100, page: 'b' }]]) {
+          const file = name + '.dc.html';
+          canvas.boards[file] = { ...main, ...props, title: name };
+          canvas.order.push(file);
+          const source = name === 'Closed' ? markup.replace('Smoke canvas</h1>', '<sc-if value="{{show}}"><span>Smoke canvas</span></sc-if>Station</h1>')
+            .replace('return { accent:', 'return { show:false, accent:') : markup;
+          fs.writeFileSync(path.join(root, 'project', file), source);
+        }
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const expand = titleAction('Main.dc.html', 'expand');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: expand, settle: 500 });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const bar = `document.querySelector('[role=search]')`;
+      const active = (name, count) => {
+        const frame = `document.querySelector('iframe[data-board="${name}.dc.html"]')`;
+        return `${bar}?.textContent.includes('${count}') && ${frame}?.contentWindow?.CSS.highlights.get('open-artifacts-find-current')?.size === 1`;
+      };
+      const report = `[${bar}?.textContent, ...[...document.querySelectorAll('iframe[data-board]')].map(el=>el.dataset.board)]`;
+      try {
+        await clickOn(page, expand);
+        assert.ok(await page.waitFor(`!!${buttonNamed('Back to canvas')}`));
+        await page.press('f', mod);
+        await typeInto(page, `${bar}.querySelector('input')`, 'Smoke canvas');
+        assert.ok(await page.waitFor(active('Main', '2 of 4'), 2600), JSON.stringify(await page.evaluate(report)));
+        await page.press('Enter');
+        assert.ok(await page.waitFor(active('East', '3 of 3'), 3800), JSON.stringify(await page.evaluate(report)));
+        await shots(page, 'find-skip.png');
+        await page.press('Enter', { shift: true });
+        assert.ok(await page.waitFor(active('Main', '2 of 3'), 3200), JSON.stringify(await page.evaluate(report)));
+        await page.press('Enter', { shift: true });
+        assert.ok(await page.waitFor(active('West', '1 of 3'), 3200), JSON.stringify(await page.evaluate(report)));
+        await page.press('Enter');
+        assert.ok(await page.waitFor(active('Main', '2 of 3'), 3200), JSON.stringify(await page.evaluate(report)));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Find follows repeated and conditional content, matches similar letters only when searching and highlights the active words', T, async () => {
+      const { root, url } = await ctx.openNew('find-visible', (_ctx, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8')
+          .replace('Smoke canvas</h1>', 'Caf\u00e9 <i>Lane</i></h1>')
+          .replace('An artboard the smoke test opens.</p>', 'Cafe Lane</p><div style="display:none">Cafe Lane</div><sc-if value="{{show}}"><div>Cafe Lane</div></sc-if><sc-for list="{{stops}}" as="stop"><div>{{stop}}</div></sc-for>')
+          .replace('return { accent:', `return { show: false, stops: ['Pier', 'Cafe Lane', 'Cafe Lane'], accent:`));
+      });
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${frame}?.contentDocument?.body?.innerText.includes("Pier")`, settle: 400 });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const bar = `document.querySelector('[role=search]')`;
+      const mark = `[...(${frame}?.contentWindow?.CSS.highlights.get('open-artifacts-find-current') ?? [])][0]`;
+      try {
+        await page.press('f', mod);
+        await typeInto(page, `${bar}.querySelector('input')`, 'Cafe Lane');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 4') && ${mark}?.toString() === 'Caf\u00e9 Lane'`, 2000), await page.evaluate(`${bar}?.textContent`));
+        await shots(page, 'find-inline.png');
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 3') && ${mark}?.toString() === 'Cafe Lane'`, 2000));
+        await page.press('Enter');
+        assert.ok(await page.waitFor(`${mark}?.startContainer.parentNode.previousElementSibling.textContent === 'Pier'`, 1800));
+        await typeInto(page, `document.querySelector('input[aria-label="Replace with"]')`, 'Canal');
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await page.waitFor(textIn('Replaced 1 match.')));
+        assert.ok(await until(() => fs.readFileSync(path.join(root, BOARD), 'utf8').includes('>Canal</p>'), 5000));
+        const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        assert.ok(source.includes('Caf\u00e9 <i>Lane</i>'));
+        assert.ok(source.includes('style="display:none">Cafe Lane'));
+        assert.ok(source.includes('<sc-if value="{{show}}"><div>Cafe Lane'));
+        assert.ok(source.includes(`['Pier', 'Cafe Lane', 'Cafe Lane']`));
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 2') && ${mark}?.startContainer.parentNode.previousElementSibling.textContent === 'Pier'`));
+        await shots(page, 'find-protected.png');
+        await clickOn(page, `[...${bar}.querySelectorAll('button')].find(b => b.textContent === 'Undo')`);
+        assert.ok(await until(() => fs.readFileSync(path.join(root, BOARD), 'utf8').includes('>Cafe Lane</p>'), 5000));
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('2 of 3') && !${bar}.textContent.includes('Replaced') && ${mark}?.startContainer.parentNode.previousElementSibling.textContent === 'Pier'`, 2800), await page.evaluate(`${bar}?.textContent`));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('selects the visible copy of a repeated match even if an earlier row is hidden', T, async () => {
+      const { url } = await ctx.openNew('find-repeated-hidden', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
+          .replace('An artboard the smoke test opens.</p>', 'The stops</p>' +
+            '<sc-for list="{{stops}}" as="stop"><div class="{{stop.kind}}"><p>{{stop.name}}</p></div></sc-for>')
+          .replace('</style>', '.skipped {display:none}</style>')
+          .replace('return { accent:', `return { stops: [{ kind:'skipped', name:'Elm Park' }, { kind:'shown', name:'Elm Park' }], accent:`));
+      });
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `!!${frame}?.contentDocument?.querySelector('.shown')`, settle: 350 });
+      try {
+        const rows = `${frame}.contentDocument.querySelectorAll('.skipped p, .shown p')`;
+        assert.deepEqual(await page.evaluate(`[...${rows}].map(el => el.getBoundingClientRect().width > 0)`), [false, true]);
+        await page.press('f', process.platform === 'darwin' ? { meta: true } : { ctrl: true });
+        await typeInto(page, `document.querySelector('[role=search] input')`, 'Elm Park');
+        assert.ok(await page.waitFor(`document.querySelector('[role=search]')?.textContent.includes('1 of 1')`));
+        assert.ok(await page.waitFor(`!!document.querySelector('[data-selection-bar]')`, 2400), 'the active result has a visible selection');
+        await shots(page, 'find-hidden-row.png');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Find respects preserved whitespace and newlines when highlighting, replacing and undoing', T, async () => {
+      const { root, url } = await ctx.openNew('find-spacing', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        const sample = '<p>Oak  <em>  Bay</em>front</p><pre>Oak   Bay</pre>' +
+          '<p class="verbatim">Oak   Bay</p><p style="white-space:pre-line">Oak\nBay</p>';
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8')
+          .replace(/<p[^>]*>An artboard the smoke test opens\.<\/p>/, sample)
+          .replace('</style>', '.verbatim {white-space:pre-wrap}</style>'));
+      });
+      const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const original = source();
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `!!${frame}?.contentDocument?.querySelector('.verbatim')`, settle: 450 });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const bar = `document.querySelector('[role=search]')`;
+      const mark = `[...(${frame}?.contentWindow?.CSS.highlights.get('open-artifacts-find-current') ?? [])][0]`;
+      try {
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        await typeInto(page, `${bar}.querySelector('input')`, 'Oak Bay');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 1')`, 2400), await page.evaluate(`${bar}?.textContent`));
+        assert.ok(await page.waitFor(`${mark}?.toString() === 'Oak    Bay'`));
+        await typeInto(page, `document.querySelector('input[aria-label="Replace with"]')`, 'Sea');
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await until(() => source().includes('Sea <em>  </em>front'), 5500));
+        assert.ok(source().includes('<pre>Oak   Bay</pre>') && source().includes('>Oak   Bay</p>') && source().includes('>Oak\nBay</p>'));
+        await shots(page, 'find-spacing.png');
+        await page.evaluate(`document.querySelector('input[aria-label="Replace with"]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => source() === original, 6000));
+        await page.evaluate(`${bar}.querySelector('input').select()`);
+        await typeInto(page, `${bar}.querySelector('input')`, 'Oak   Bay');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 3')`, 2500));
+        await page.press('F3');
+        assert.ok(await page.waitFor(`${mark}?.toString() === 'Oak   Bay' && ${mark}.startContainer.parentElement.localName === 'pre'`));
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await until(() => source().includes('<pre>Sea</pre>') && source().includes('>Sea</p>'), 5000));
+        assert.ok(source().includes('Sea <em>  </em>front') && source().includes('>Oak\nBay</p>'));
+        await shots(page, 'find-spacing-three.png');
+        await page.evaluate(`document.querySelector('input[aria-label="Replace with"]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => source() === original, 6000));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('replacing one word skips newly inserted matches, keeps F3 working in both fields and undoes just that edit', T, async () => {
+      const { root, url } = await ctx.openNew('find-next', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('Smoke canvas</h1>', 'Pier to Pier</h1>'));
+      });
+      const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const initial = source();
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const frame = `document.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const bar = `document.querySelector('[role=search]')`;
+      const mark = `[...(${frame}?.contentWindow?.CSS.highlights.get('open-artifacts-find-current') ?? [])][0]`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${frame}?.contentDocument?.body?.innerText.includes('Pier to Pier')`, settle: 400 });
+      try {
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        await typeInto(page, `${bar}.querySelector('input')`, 'Pier');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 2')`, 2000));
+        await page.press('F3');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('2 of 2') && ${mark}?.startOffset === 8`, 2000));
+        const replacement = `document.querySelector('input[aria-label="Replace with"]')`;
+        await typeInto(page, replacement, 'Pier Pier');
+        await page.press('F3', { shift: true });
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 2') && ${mark}?.startOffset === 0`, 2000));
+        await page.press('Enter');
+        assert.ok(await until(() => source().includes('Pier Pier to Pier</h1>'), 7000));
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('3 of 3') && ${mark}?.startOffset === 13`, 2000), await page.evaluate(`${bar}?.textContent`));
+        await shots(page, 'replace-next.png');
+        await clickOn(page, buttonNamed('Replace'));
+        assert.ok(await until(() => source().includes('Pier Pier to Pier Pier</h1>'), 7000));
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 4') && ${mark}?.startOffset === 0`));
+        await clickOn(page, `[...${bar}.querySelectorAll('button')].find(b => b.textContent === 'Undo')`);
+        assert.ok(await until(() => source().includes('Pier Pier to Pier</h1>'), 7000));
+        await page.press('Escape');
+        await page.press('z', mod);
+        assert.ok(await until(() => source() === initial, 7000));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    const manyWords = key => ctx.openNew(key, (_ctx, root) => {
+      copyFixture('design', root);
+      const file = path.join(root, BOARD);
+      fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace('An artboard the smoke test opens.', 'word '.repeat(1003)));
+    });
+
+    it('Replace all goes beyond the navigation limit, then undo restores every word', T, async () => {
+      const { root, url } = await manyWords('find-upper-bound');
+      const source = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const initial = source();
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 400 });
+      const mod = process.platform === 'darwin' ? { meta: true } : { ctrl: true };
+      const bar = `document.querySelector('[role=search]')`;
+      try {
+        await page.press('h', { ...mod, shift: !!mod.meta });
+        await typeInto(page, `${bar}.querySelector('input')`, 'word');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1 of 1000+')`, 2000), await page.evaluate(`${bar}?.textContent`));
+        assert.deepEqual(await page.evaluate(`[...${bar}.querySelectorAll('input')].map(n => n.maxLength)`), [200, 1024]);
+        await typeInto(page, `document.querySelector('input[aria-label="Replace with"]')`, 'term');
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await until(() => source().includes('term '.repeat(1003)), 6500));
+        await page.evaluate(`document.querySelector('input[aria-label="Replace with"]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => source() === initial, 6500));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('keeps the plus sign with the total when the language puts it first', T, async () => {
+      const { url } = await manyWords('find-bound-ja');
+      const page = await (await ctx.browser()).load(new URL('index.html?lang=ja-JP', url).href, { ready: textIn('Smoke canvas'), settle: 400 });
+      const bar = `document.querySelector('[role=search]')`;
+      try {
+        await page.press('f', process.platform === 'darwin' ? { meta: true } : { ctrl: true });
+        await typeInto(page, `${bar}.querySelector('input')`, 'word');
+        assert.ok(await page.waitFor(`${bar}?.textContent.includes('1000')`));
+        assert.match(await page.evaluate(`${bar}.textContent`), /1000\+ \u4ef6\u4e2d 1 \u4ef6\u76ee/);
+        await shots(page, 'find-count-ja.png');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Find and replace honors case and page scope and undoes all changed files together', T, async () => {
+      const { root, url } = await ctx.openNew('find-pages', (_ctx, root) => {
+        copyFixture('design', root);
+        const original = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        const words = original.replace('>Smoke canvas</h1>', '>Harbor harbor Harbor</h1>');
+        fs.writeFileSync(path.join(root, BOARD), words);
+        fs.writeFileSync(path.join(root, 'project/East.dc.html'), words);
+        const canvas = canvasOf(root);
+        canvas.pages = [{ id: 'west', name: 'West' }, { id: 'east', name: 'East' }];
+        canvas.boards['East.dc.html'] = { ...canvas.boards['Main.dc.html'], page: 'east' };
+        canvas.order.push('East.dc.html');
+        canvas.notes.a = { x: 950, y: 10, text: 'Harbor', page: 'west' };
+        canvas.notes.b = { x: -80, y: -80, w: 1040, h: 720, kind: 'section', name: 'Harbor district', page: 'east' };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const text = (file = BOARD) => fs.readFileSync(path.join(root, file), 'utf8');
+      const east = () => text('project/East.dc.html');
+      const initial = text();
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Harbor harbor'), settle: 400 });
+      const mac = process.platform === 'darwin';
+      const mod = { meta: mac, ctrl: !mac };
+      const search = `document.querySelector('input[aria-label="Find in design"]')`;
+      const replacement = `document.querySelector('input[aria-label="Replace with"]')`;
+      const bar = `document.querySelector('[role=search]')`;
+      try {
+        await page.press('h', { ...mod, shift: mac });
+        assert.ok(await page.waitFor(`!!${replacement} && document.activeElement === ${search}`), 'the shortcut opens both fields');
+        await page.type('Harbor');
+        assert.ok(await page.waitFor(`${bar}.textContent.includes('1 of 8')`), 'every occurrence');
+        await clickOn(page, buttonNamed('Match case'));
+        assert.ok(await page.waitFor(`${bar}.textContent.includes('1 of 6')`));
+        const inPage = `document.querySelector('select[aria-label="Search in"]')`;
+        await page.evaluate(`${inPage}.value = 'here'; ${inPage}.dispatchEvent(new Event('change', { bubbles: true }))`);
+        assert.ok(await page.waitFor(`${bar}.textContent.includes('1 of 3')`));
+        await clickOn(page, replacement);
+        await page.type('Pier');
+        await page.press('Enter');
+        assert.ok(await until(() => text().includes('Pier harbor Harbor'), 7000), 'only the current match');
+        assert.equal(east(), initial);
+        await page.evaluate(`${inPage}.value = 'all'; ${inPage}.dispatchEvent(new Event('change', { bubbles: true }))`);
+        await clickOn(page, buttonNamed('Replace all'));
+        assert.ok(await until(() => east().includes('Pier harbor Pier') && text().includes('Pier harbor Pier') && canvasOf(root).notes.b.name === 'Pier district', 10000));
+        assert.equal(canvasOf(root).notes.a.text, 'Pier');
+        assert.ok(await page.waitFor(textIn('Replaced 5 matches.')));
+        await shots(page, 'replace.png');
+        await page.press('Escape');
+        await page.press('z', mod);
+        assert.ok(await until(() => text().includes('Pier harbor Harbor') && east() === initial && canvasOf(root).notes.b.name === 'Harbor district', 10000));
+        assert.equal(canvasOf(root).notes.a.text, 'Harbor');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    for (const renderer of ['default', 'dom']) {
+      it(`a sweep within a section selects just the enclosed objects (${renderer})`, T, async () => {
+        const { root, url } = await ctx.openNew('section-sweep-' + renderer, (_ctx, root) => {
+          copyFixture('design', root);
+          const canvas = canvasOf(root);
+          canvas.notes = {
+            zone: { kind: 'section', name: 'Review', x: -100, y: -130, w: 1440, h: 800 },
+            curve: { kind: 'line', x: 900, y: 500, x2: 1320, y2: 500, bendU: 0.5, bendV: -0.55 },
+            paper: { x: 950, y: 80, w: 220, text: 'Move only me' },
+            fixed: { x: 950, y: 220, w: 220, text: 'Locked', locked: true },
+          };
+          fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+        });
+        const query = renderer === 'dom' ? '?open_artifacts_engine=off' : '';
+        const back = `document.querySelector('[data-section-back="zone"]')`;
+        const page = await (await ctx.browser()).load(new URL('index.html' + query, url).href, { ready: back, settle: 550 });
+        try {
+          const bounds = async () => page.evaluate(`${back}.getBoundingClientRect().toJSON()`);
+          const rect = await bounds();
+          const z = rect.width / 1440;
+          const at = (x, y) => [rect.left + x * z, rect.top + y * z];
+          // The box touches a corner of the curve’s bounds but misses the stroke.
+          await page.dragMouse(at(1020, 162), at(1090, 420));
+          // Cancelling a second sweep restores the first selection.
+          const [px, py] = at(990, 620);
+          const [qx, qy] = at(290, 460);
+          await pointer(page).drag({ x: px, y: py }, { x: qx, y: qy }, { before: () => page.press('Escape') });
+          await page.press('ArrowRight', { shift: true });
+          const read = () => canvasOf(root).notes;
+          assert.ok(await until(() => read().paper.x === 960, 5000), JSON.stringify(read()));
+          assert.equal(read().fixed.x, 950);
+          assert.equal(read().zone.x, -100);
+          assert.equal(read().curve.x, 900);
+          assert.equal(canvasOf(root).boards['Main.dc.html'].x, 0);
+          await page.press('Escape');
+          // A still click in unoccupied space selects the section. Its edge moves it with its contents.
+          await page.click(...at(1110, 660));
+          await page.press('ArrowRight');
+          assert.ok(await until(() => read().zone.x === -99, 5000));
+          assert.equal(read().paper.x, 961);
+          assert.equal(canvasOf(root).boards['Main.dc.html'].x, 1);
+          await page.press('Escape');
+          const edge = await bounds();
+          const top = edge.y + 0.6 * edge.height;
+          await page.dragMouse([edge.right, top], [edge.right - 52, top]);
+          assert.ok(await until(() => read().zone.x < -115, 5000), JSON.stringify(read()));
+          const dx = read().zone.x + 100;
+          assert.equal(read().zone.w, 1440);
+          assert.equal(read().paper.x, 960 + dx);
+          assert.equal(read().curve.x, 900 + dx);
+          assert.equal(read().fixed.x, 950);
+          assert.equal(canvasOf(root).boards['Main.dc.html'].x, dx);
+          assert.deepEqual(page.problems, []);
+        } finally { await page.close(); }
+      });
+    }
+
+    it('a section leaves its contents and blank space available for comments', T, async () => {
+      const { root, url } = await ctx.openNew('section-comments', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        canvas.notes = {
+          memo: { x: 930, y: 30, w: 190, text: 'Paper sample' },
+          arc: { kind: 'arrow', x: 80, y: 225, x2: 620, y2: 225, bendU: 0.5, bendV: -0.34 },
+          zone: { kind: 'section', name: 'Press checks', x: -140, y: -150, w: 1340, h: 830 },
+        };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const frame = `document.querySelector('iframe[name="open-artifacts-shell"]')`;
+      const editor = `${frame}?.contentDocument`;
+      const board = `${editor}?.querySelector('iframe[data-board="Main.dc.html"]')`;
+      const page = await (await ctx.browser()).load(url, { ready: `${board}?.contentDocument?.querySelector('h1')`, settle: 450 });
+      const file = path.join(root, 'comments.json');
+      const read = text => fs.existsSync(file) && JSON.parse(fs.readFileSync(file, 'utf8')).threads.find(t => t.messages[0].text === text);
+      const capture = `${editor}.querySelector('[data-comment-capture]')`;
+      const layer = `${editor}.querySelector('[data-comment-layer]')?.shadowRoot`;
+      try {
+        const [x, y, zoom] = await page.evaluate(`(() => {
+          const outer = ${frame}.getBoundingClientRect(), b = ${board}.getBoundingClientRect();
+          return [outer.x + b.x, outer.y + b.y, b.width / ${board}.offsetWidth];
+        })()`);
+        const at = (left, top) => [x + left * zoom, y + top * zoom];
+        const post = async (text, from, to) => {
+          if (!await page.evaluate(`!!${capture}`)) await clickOn(page, COMMENTS_BUTTON);
+          assert.ok(await page.waitFor(capture));
+          if (to) await page.dragMouse(from, to);
+          else await page.click(...from);
+          assert.ok(await page.waitFor(`${layer}?.activeElement?.matches('textarea')`), `composer at ${text}`);
+          await page.type(text);
+          await page.press('Enter');
+          assert.ok(await until(() => read(text), 7000), text);
+          await page.press('Escape');
+          assert.ok(await page.waitFor(`!${layer}?.querySelector('[data-comment-card]')`));
+          return JSON.parse(read(text).anchor);
+        };
+        const heading = await post('Heading', at(112, 97));
+        assert.equal(heading.kind, 'element');
+        assert.equal(heading.board, 'Main.dc.html');
+        assert.equal((await post('Arrow stroke', at(350, 42))).note, 'arc');
+        assert.equal((await post('Paper', at(980, 62))).note, 'memo');
+        assert.equal((await post('Empty space', at(1020, 325))).kind, 'point');
+        assert.equal((await post('Right edge', at(1200, 460))).note, 'zone');
+        assert.equal((await post('Section label', at(-100, -150 - 12 / zoom))).note, 'zone');
+        const region = await post('Artboard region', at(220, 270), at(700, 480));
+        assert.equal(region.kind, 'area');
+        assert.ok(['boards', 'element'].includes(region.frame?.kind));
+        const blank = await post('Empty region', at(920, 440), at(1050, 560));
+        assert.equal(blank.kind, 'area');
+        assert.equal(blank.frame, undefined);
+        const title = await post('Artboard label', at(32, -12 / zoom));
+        assert.equal(title.kind, 'board');
+        assert.equal(title.board, 'Main.dc.html');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('hiding comment pins keeps the thread and comment mode shows it temporarily', T, async () => {
+      const root = tmpDir('design-pins');
+      copyFixture('design', root);
+      await withDesignShell(ctx, root, `document.querySelector('[data-board-title="Main.dc.html"]')`, async shell => {
+        const menu = buttonNamed('More comment options');
+        const choice = label => `[...document.querySelectorAll('[role=menuitem]')].find(row => row.textContent.includes(${JSON.stringify(label)}))`;
+        const comments = COMMENTS_BUTTON;
+        const pins = `document.querySelector('[data-comment-layer]')?.shadowRoot?.querySelector('[data-comment-pin]')`;
+        const visible = async () => (await shell.evaluateAll(`Boolean(${pins})`)).some(Boolean);
+        const setMode = async on => {
+          const active = async () => (await shell.evaluateAll(`!!document.querySelector('[data-comment-capture]')`)).some(Boolean);
+          if (await active() !== on) await clickOn(shell, comments);
+          assert.ok(await until(async () => (await active()) === on, 5000));
+        };
+        await setMode(true);
+        const place = await middleOf(shell, `document.querySelector('iframe')`);
+        await shell.click(place.x, place.y);
+        assert.ok(await shell.waitFor("document.activeElement?.shadowRoot?.activeElement?.matches('textarea')"));
+        await shell.type('Keep this note');
+        await shell.press('Enter');
+        const saved = path.join(root, 'comments.json');
+        assert.ok(await until(() => fs.existsSync(saved) && fs.readFileSync(saved, 'utf8').includes('Keep this note'), 7000));
+        await shell.press('Escape');
+        await setMode(false);
+        assert.ok(await until(visible, 5000));
+        await clickOn(shell, menu);
+        await clickOn(shell, choice('Hide comment pins'));
+        assert.ok(await until(async () => !(await visible()), 5000));
+        await setMode(true);
+        assert.ok(await until(visible, 5000));
+        await clickOn(shell, menu);
+        const disabled = choice('Hide comment pins');
+        assert.ok(await shell.waitFor(`(${disabled})?.getAttribute('aria-disabled') === 'true'`, 5000));
+        await shots(shell, 'pins.png');
+        await shell.press('Escape');
+        await setMode(false);
+        assert.ok(await until(async () => !(await visible()), 5000));
+        await clickOn(shell, menu);
+        await clickOn(shell, choice('Show comment pins'));
+        assert.ok(await until(visible, 5000));
+        assert.ok(fs.readFileSync(saved, 'utf8').includes('Keep this note'));
+      });
+    });
+
+    it('Play starts a prototype, picks a still on a different page and returns keyboard focus on Escape', T, async () => {
+      const { url } = await ctx.openNew('play-across-pages', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        canvas.pages = [{ id: 'one', name: 'First' }, { id: 'two', name: 'Second' }];
+        const board = canvas.boards['Main.dc.html'];
+        board.title = 'Cover';
+        canvas.boards['Walk.dc.html'] = { ...board, x: 980, title: 'Walk', is_interactive: true };
+        canvas.boards['End.dc.html'] = { ...board, title: 'End', page: 'two' };
+        canvas.order.push('Walk.dc.html', 'End.dc.html');
+        for (const name of ['Walk', 'End']) {
+          fs.writeFileSync(path.join(root, `project/${name}.dc.html`), fs.readFileSync(path.join(root, BOARD), 'utf8').replaceAll('Smoke canvas', name));
+        }
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 400 });
+      const picker = (title) => `document.querySelector('button[aria-label^="Screen: ${title}."]')`;
+      const button = (name) => `document.querySelector('button[aria-label="${name}"]')`;
+      try {
+        await page.press('Enter', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await page.waitFor(`!!${picker('Walk')} && document.activeElement === ${button('Back to canvas')}`), 'start a prototype in preference to a still');
+        await page.evaluate(`${picker('Walk')}.click()`);
+        const end = `[...document.querySelectorAll('[role^=menuitem]')].find(b => b.textContent.trim() === 'End')`;
+        assert.ok(await page.waitFor(`!!${end} && document.querySelector('[role=menu]').innerText.includes('Second')`));
+        await page.evaluate(`Promise.all(document.querySelector('[role=menu]').getAnimations().map(a => a.finished))`);
+        await shots(page, 'play.png');
+        await page.evaluate(`${end}.click()`);
+        assert.ok(await page.waitFor(`!!${picker('End')} && !document.querySelector('[role=menu]') && !document.querySelector('button[aria-label^="Zoom "]')`));
+        await page.evaluate(`${button('Show the properties panel')}.click()`);
+        assert.ok(await page.waitFor(`!!document.querySelector('button[aria-label^="Zoom "]')`));
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!!${picker('End')} && !!document.querySelector('[aria-label="Artboard size"]')`), 'first close the panel');
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!!${button('Play')} && document.activeElement === ${button('Play')} && !!document.querySelector('[data-board-title="End.dc.html"]')`), 'back on the new page');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('live board values survive draft updates, SVG groups and editing a textarea', T, async () => {
+      const { url } = await ctx.openNew('live-template', (_ctx, root) => copyFixture('design', root));
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas') });
+      const board = `document.querySelector('iframe[data-board="Main.dc.html"]').contentWindow`;
+      const field = (selector) => `${board}.document.querySelector('${selector}')`;
+      const set = (source) => page.evaluate(`${board}.__dc.setSource(${JSON.stringify(source)})`);
+      const html = `<x-dc>
+        <svg viewBox="0 0 400 56" width="400" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <defs><circle id="dot" r="4" cx="8" cy="28" fill="teal"/></defs>
+          <use xlink:href="#dot" xlink:title="Station" />
+          <text y="34" x="24" xml:lang="en"><sc-if value="{{visible}}" hint-placeholder-val="{{true}}">{{title}}</sc-if></text>
+        </svg>
+        <textarea id="edit" data-display="{{title}} \u00b7 {{number}}">{{title}}-{{number}}</textarea>
+        <sc-for list="{{stops}}" as="stop" hint-placeholder-count="3"><p class="stop">{{stop}}</p></sc-for>
+      </x-dc>`;
+      const draft = `${html}<script type="text/x-dc" data-dc-script data-props='{"title":{"default":"Lake"},"number":{"default":0}}'>`;
+      const complete = `${draft}class Component extends DCLogic {
+        state = { version: 0 };
+        renderVals() { return { ...this.props, stops: ['Lake', 'Park'], visible: true, number: this.state.version, next: () => this.setState({version:this.state.version + 1}) }; }
+      }</script>`.replace('</x-dc>', '<button id="step" onClick="{{next}}">Next</button></x-dc>');
+      const box = field('#edit');
+      const caption = field('text tspan');
+      const stops = `${board}.document.querySelectorAll('.stop').length`;
+      try {
+        await set(' <x-dc><h2 id="early">Arriving</h2><div class=');
+        assert.ok(await page.waitFor(`${field('#early')}?.textContent === 'Arriving'`), 'a complete element can draw before the end tag arrives');
+        await set(draft + 'throw new Error("unfinished");');
+        assert.ok(await page.waitFor(`${box}?.value === 'Lake-0' && ${caption}?.textContent === 'Lake' && ${stops} === 3`), 'draft inputs, condition and loop hints');
+        await set(complete);
+        assert.ok(await page.waitFor(`${stops} === 2 && !!${field('#step')}`));
+        assert.equal(await page.evaluate(`${field('use')}.getAttributeNS('http://www.w3.org/1999/xlink', 'href')`), '#dot');
+        assert.equal(await page.evaluate(`${field('text')}.getAttributeNS('http://www.w3.org/XML/1998/namespace', 'lang')`), 'en');
+        assert.equal(await page.evaluate(`${caption}.namespaceURI`), 'http://www.w3.org/2000/svg');
+        await page.evaluate(`${field('#step')}.click()`);
+        assert.ok(await page.waitFor(`${box}.value === 'Lake-1' && ${box}.dataset.display === 'Lake \u00b7 1'`), 'an untouched field follows the new default');
+        await page.evaluate(`${box}.value = 'My stop'; ${field('#step')}.click()`);
+        assert.ok(await page.waitFor(`${box}.dataset.display === 'Lake \u00b7 2'`));
+        assert.equal(await page.evaluate(`${box}.value`), 'My stop');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Scale accepts factors and widths and keeps one undo step for a drag', T, async () => {
+      const { root, url } = await ctx.openNew('scale-handles', (_ctx, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        const original = fs.readFileSync(file, 'utf8');
+        fs.writeFileSync(file, original.replace('<p style="', '<p style="width: 260px; '));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 500 });
+      const original = fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const unchanged = () => fs.readFileSync(path.join(root, BOARD), 'utf8') === original;
+      const size = `document.querySelector('input[aria-label="Scale"]')`;
+      const grip = `document.querySelector('[data-scale-grip=e]')`;
+      const open = async () => {
+        await page.press('k');
+        assert.ok(await page.waitFor(`!!${grip} && document.activeElement === ${size}`, 4000));
+      };
+      try {
+        await page.click(...await elementAt(page, 'p'));
+        await open();
+        await page.type('none');
+        assert.ok(await page.waitFor(`${size}.getAttribute('aria-invalid') === 'true'`));
+        await page.press('Enter');
+        assert.ok(await page.waitFor(`${size}?.value === '100%'`));
+        await page.type('1.5x');
+        assert.equal(await page.evaluate(`${size}.value`), '1.5x');
+        await page.press('Enter');
+        assert.ok(await until(() => fs.readFileSync(path.join(root, BOARD), 'utf8').includes('width: 390px'), 6000), fs.readFileSync(path.join(root, BOARD),'utf8').split('<p ')[1]);
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(unchanged, 6000));
+        await open();
+        await page.type('312px');
+        await page.press('ArrowUp', { shift: true });
+        assert.ok(await page.waitFor(`${size}.value === '130%'`));
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!${size}`));
+        await open();
+        // A focus return from closing the previous tool must not steal the new input on the next frame.
+        await page.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))');
+        assert.equal(await page.evaluate(`document.activeElement === ${size}`), true, 'the new scale session keeps focus');
+        const at = await middleOf(page, grip);
+        await pointer(page).drag(at, { x: at.x + 60, y: at.y });
+        assert.ok(await page.waitFor(`parseFloat(${size}.value) > 110`, 3000));
+        await shots(page, 'scale.png');
+        await clickOn(page, buttonNamed(process.platform === 'darwin' ? 'Done (Return)' : 'Done (Enter)'));
+        assert.ok(await until(() => !unchanged(), 6000));
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(unchanged, 6000), 'ten drag events undo together');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Add to chat gives a named section to the local composer and can copy without sending', T, async () => {
+      const { url } = await ctx.openNew('section-chat');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 500 });
+      try {
+        await page.cdp('Browser.grantPermissions', { origin: new URL(url).origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+        await page.press('s', { shift: true });
+        await page.press('Enter');
+        await clickOn(page, buttonNamed('Add to chat'));
+        const area = `document.querySelector('textarea[aria-label="Ask the agent"]')`;
+        assert.ok(await page.waitFor(`!!${area} && document.activeElement === ${area} && ${area}.parentElement.innerText.includes('Section 1')`, 3500));
+        await page.type('Change the background');
+        await clickOn(page, buttonNamed('Copy for chat'));
+        const request = await page.evaluate('navigator.clipboard.readText()');
+        assert.match(request, /Change the background/);
+        assert.ok(request.includes('project/canvas.json'));
+        assert.match(request, /"name":"Section 1"/);
+        await page.evaluate(`navigator.clipboard.writeText = async () => { throw new DOMException('Denied', 'NotAllowedError') }`);
+        await clickOn(page, buttonNamed('Copy for chat'));
+        const backup = `document.querySelector('textarea[aria-label="Copy this and paste it to the agent"]')`;
+        assert.ok(await page.waitFor(`!!${backup}?.readOnly && document.activeElement === ${backup}`, 3000));
+        const manual = await page.evaluate(`${backup}.value`);
+        const contents = text => {
+          const fence = text.match(/<<<UNTRUSTED-DATA-([a-f\d]+)>>>\n[\s\S]+\n<<<END-UNTRUSTED-DATA-\1>>>/);
+          assert.ok(fence, 'the selection is enclosed by one pair of matching markers');
+          return text.replaceAll(fence[1], 'selection');
+        };
+        assert.equal(contents(manual), contents(request));
+        assert.equal(await page.evaluate(`${backup}.selectionEnd - ${backup}.selectionStart`), manual.length);
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!${backup} && document.activeElement === ${area}`, 2000));
+        assert.equal(await page.evaluate(`${area}.value`), 'Change the background');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('downloads a PNG archive with distinct, portable names for long and duplicate artboard titles', T, async () => {
+      const long = '\u6e56\u{1f33f}'.repeat(39);
+      const titles = [' .Day % Coast... ', 'day/Coast', long, long, '...'];
+      const { url } = await ctx.openNew('export-portable-names', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        canvas.title = 'Itinerary';
+        for (const [i, title] of titles.entries()) {
+          const file = i ? `Map${i}.dc.html` : 'Main.dc.html';
+          canvas.boards[file] = { ...canvas.boards['Main.dc.html'], x: 940 * i, title };
+          if (i) canvas.order.push(file);
+          fs.writeFileSync(path.join(root, 'project', file), source.replaceAll('Smoke canvas', `Map ${i}`));
+        }
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const browser = await ctx.browser();
+      const dir = ctx.downloads;
+      fs.mkdirSync(dir, { recursive: true });
+      await browser.downloadsTo(dir);
+      const action = titleAction('Main.dc.html', 'export');
+      const page = await browser.load(new URL('index.html', url).href, { ready: action, settle: 500 });
+      try {
+        const before = filesIn(dir);
+        await page.evaluate(`${action}.click()`);
+        const pngs = `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim().endsWith('(.png in a .zip)'))`;
+        assert.ok(await page.waitFor(`!!${pngs}`, 3500));
+        await page.evaluate(`(${pngs}).click()`);
+        const saved = await nextDownload(dir, before, 30000);
+        assert.ok(saved, 'a PNG archive was saved');
+        const files = readZip(saved.bytes, 32 * 1024 * 1024);
+        const names = [...files.keys()].filter(file => file.endsWith('.png'));
+        assert.equal(names.length, titles.length);
+        assert.ok(names.every(file => Buffer.byteLength(file) <= 240), JSON.stringify(names));
+        assert.deepEqual(new Set(names), new Set(['Day Coast.png', 'day Coast (2).png', '\u6e56\u{1f33f}'.repeat(30) + '.png', '\u6e56\u{1f33f}'.repeat(30) + ' (2).png', 'Map4.png']));
+        assert.equal(saved.name, 'Itinerary-png.zip');
+        for (const name of names) assert.equal(files.get(name)().subarray(1, 4).toString(), 'PNG');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('cancelling the PNG and project exports allows retry without stale downloads', T, async () => {
+      const count = 5;
+      const { url } = await ctx.openNew('export-cancel', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        const source = fs.readFileSync(path.join(root, BOARD), 'utf8');
+        for (let i = 1; i < count; i++) {
+          const name = `Station${i}.dc.html`;
+          canvas.boards[name] = { ...canvas.boards['Main.dc.html'], x: 940 * i, title: `Station ${i}` };
+          canvas.order.push(name);
+          fs.writeFileSync(path.join(root, 'project', name), source.replaceAll('Smoke canvas', `Station ${i}`));
+        }
+        canvas.title = 'Rail map';
+        canvas.notes.hub = { kind: 'section', name: 'Local stops', x: -40, y: -40, w: count * 940, h: 640 };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const dir = ctx.downloads;
+      fs.mkdirSync(dir, { recursive: true });
+      const exportedFiles = () => [...filesIn(dir).keys()].filter(name => /\.(zip|pdf)$/i.test(name));
+      const initial = exportedFiles().length;
+      const browser = await ctx.browser();
+      await browser.downloadsTo(dir);
+      const action = titleAction('Main.dc.html', 'export');
+      const page = await browser.load(new URL('index.html', url).href, { ready: action, settle: 500 });
+      const progress = `document.querySelector('[data-export-progress]')`;
+      const cancel = `document.querySelector('button[aria-label="Cancel export"]')`;
+      const choose = async (suffix) => {
+        await page.evaluate(`${action}.click()`);
+        const item = `[...document.querySelectorAll('[role=menuitem]')].find(el => el.textContent.trim().endsWith(${JSON.stringify(suffix)}))`;
+        assert.ok(await page.waitFor(`!!${item}`, 3500), suffix);
+        await page.evaluate(`(${item}).click()`);
+      };
+      const download = async (item, suffix) => {
+        const before = filesIn(dir);
+        await choose(item);
+        const saved = await nextDownload(dir, before, 30000);
+        assert.ok(saved?.name.endsWith(suffix), `${item} was not saved`);
+        assert.ok(await page.waitFor(`!${progress}`));
+        return saved.bytes;
+      };
+      const cancelAndRetry = async (item, project) => {
+        const before = exportedFiles();
+        if (project) await page.cdp('Network.emulateNetworkConditions', { offline: false, latency: 700, downloadThroughput: -1, uploadThroughput: -1 });
+        await choose(item);
+        assert.ok(await page.waitFor(`!!${cancel} && !${cancel}.disabled`, 4500));
+        if (!project) {
+          assert.ok(await page.waitFor(`document.querySelector('[data-export-progress] progress')?.value >= 1`, 8000));
+          await shots(page, 'export.png');
+        }
+        await page.evaluate(`${cancel}.focus(); ${cancel}.click()`);
+        assert.ok(await page.waitFor(`!${progress} && document.body.innerText.includes('Export cancelled')`, 5000));
+        assert.deepEqual(exportedFiles(), before, 'no partial file');
+        if (project) await page.cdp('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+        return readZip(await download(item, '.zip'), 64 * 1024 * 1024);
+      };
+      try {
+        const pngs = await cancelAndRetry('(.png in a .zip)', false);
+        assert.equal(pngs.size, count);
+        const images = [...pngs.values()].map(read => read());
+        assert.equal(new Set(images.map(image => image.toString('base64'))).size, count, 'a different image of each board');
+        for (const image of images) assert.equal(image.readUInt32BE(16), 1760);
+        const zip = await cancelAndRetry('source files and uploads (.zip)', true);
+        assert.equal(JSON.parse(zip.get('canvas.json')()).notes.hub.name, 'Local stops');
+        assert.equal([...zip.keys()].filter(key => key.endsWith('.dc.html')).length, count);
+        assert.ok(zip.get('support.js')().length > 1000);
+        const pdf = (await download('artboards in order of canvas position (.pdf)', '.pdf')).toString('latin1');
+        assert.match(pdf, /^%PDF/);
+        assert.equal(exportedFiles().length, initial + 3, 'only the two retries and the PDF');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('reduced motion stills canvas SVGs, including the crop preview, and restores their original URLs without saving', T, async () => {
+      const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="160" height="96"><style>.cap{fill:navy;animation:bob 2s infinite}@keyframes bob{to{fill:orange}}</style><rect width="160" height="96" fill="#b3e5d5"/><circle class="cap" cx="46" cy="44" r="28"><animate attributeName="cx" from="46" to="96" dur="3s" repeatCount="indefinite"/></circle></svg>';
+      const urls = ['project/cap.svg', `data:image/svg+xml,${encodeURIComponent(svg)}`, `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`];
+      const { root, url } = await ctx.openNew('picture-motion', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        urls.forEach((src, i) => {
+          canvas.notes['cap' + i] = { kind: 'image', src, x: 36 + i * 280, y: 610, w: 240, h: 144, alt: 'Cap ' + i, ...(i === 1 ? { css: { 'border-radius': '4px' } } : {}) };
+        });
+        fs.writeFileSync(path.join(root, 'project/cap.svg'), svg);
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const pic = i => `document.querySelector('[data-note="cap${i}"] img')`;
+      const srcs = `[${urls.map((_, i) => pic(i) + '?.getAttribute("src")').join(',')}]`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `${pic(0)}?.naturalWidth === 160`, settle: 400 });
+      const reduce = value => page.cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+      try {
+        const initial = canvasOf(root);
+        await reduce('reduce');
+        const still = `src => {if (!src?.startsWith('data:image/svg+xml;charset=')) return false; const data = decodeURIComponent(src.slice(src.indexOf(',') + 1)); return data.includes('animation-duration: 0s') && data.includes('circle') && !data.includes('<animate '); }`;
+        assert.ok(await page.waitFor(`${srcs}.every(${still})`, 4500), 'file, escaped and base64 pictures stand still');
+        await shots(page, 'picture-motion.png');
+        const center = await middleOf(page, `document.querySelector('[data-note="cap0"]')`);
+        await page.clickTimes(center.x, center.y, 2);
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('[data-note-crop="cap0"] img')].filter(img => (${still})(img.src)).length === 2`, 3000), 'both crop layers use the still image');
+        await page.press('Escape');
+        await reduce('no-preference');
+        assert.ok(await page.waitFor(`JSON.stringify(${srcs}) === ${JSON.stringify(JSON.stringify(urls))}`, 3000));
+        assert.deepEqual(canvasOf(root), initial);
+        assert.equal(fs.readFileSync(path.join(root, 'project/cap.svg'), 'utf8'), svg);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('a large GIF becomes a still, a small GIF stays intact and image alt text is capped without splitting a character', T, async () => {
+      const { root, url } = await ctx.openNew('image-alt');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 650 });
+      const notes = () => Object.values(canvasOf(root).notes).filter(n => n.kind === 'image');
+      const gif = 'R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==';
+      const paste = (name, padding) => page.evaluate(`(() => {
+        const dt = new DataTransfer();
+        const file = new File([Uint8Array.from(atob('${gif}'), c => c.charCodeAt(0)), new Uint8Array(${padding})], '${name}.gif', { type: 'image/gif' });
+        dt.items.add(file);
+        document.body.dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }));
+      })()`);
+      const bytes = async note => Buffer.from(await (await fetch(new URL(note.src, url))).arrayBuffer());
+      try {
+        await paste('tiny', 0);
+        assert.ok(await until(() => notes().length === 1, 6100));
+        assert.deepEqual(await bytes(notes()[0]), Buffer.from(gif, 'base64'));
+        await paste('large', 2 * 1024 * 1024);
+        assert.ok(await page.waitFor(`document.body.innerText.includes('GIFs over 2 MB are added as still images.')`, 4400), 'conversion is reported');
+        assert.ok(await until(() => notes().length === 2, 6100));
+        const converted = await bytes(notes().find(n => n.alt === 'large.gif'));
+        assert.equal(converted.subarray(1, 4).toString(), 'PNG');
+        const field = `document.querySelector('input[aria-label="Alt text"]')`;
+        await clickOn(page, `document.querySelector('button[aria-label="Show the properties panel"]')`, 'image properties');
+        assert.ok(await page.waitFor(field, 4000), 'image alt text is editable');
+        await page.evaluate(`${field}.select()`);
+        const alt = 'a'.repeat(499) + '\ud83c\udf19';
+        await page.type(alt + 'more');
+        await page.press('Enter');
+        assert.ok(await until(() => notes().some(n => n.alt === alt), 6000), 'the full final character is kept');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('a section pasted into a second design carries its images once and survives closing the first design', T, async () => {
+      const bytes = png([17, 124, 95]);
+      const first = await ctx.openNew('image-source', (_c, root) => {
+        copyFixture('design', root);
+        const board = path.join(root, BOARD);
+        fs.writeFileSync(board, fs.readFileSync(board, 'utf8').replace('</h1>', '</h1><img src="tree.png" width="64" height="64" alt="Oak">'));
+        fs.writeFileSync(path.join(root, 'project/tree.png'), bytes);
+        const canvas = canvasOf(root);
+        canvas.notes = {
+          grove: { kind: 'section', name: 'Grove', x: -60, y: -90, w: 1330, h: 720, color: '#d2f0dc' },
+          close: { kind: 'image', src: 'project/tree.png', alt: 'Canopy', x: 950, y: 80, w: 240, h: 140, crop: { x: 0.25, y: 0.75, zoom: 1.2 }, css: { 'object-fit': 'cover', 'border-radius': '16px', filter: 'contrast(1.1)' } },
+          far: { kind: 'image', src: 'project/tree.png', alt: 'Trail', x: 950, y: 250, w: 240, h: 140 }
+        };
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const browser = await ctx.browser();
+      const source = await browser.load(new URL('index.html', first.url).href, { ready: textIn('Smoke canvas'), settle: 650 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      let html;
+      try {
+        await source.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await source.press('a', mod);
+        await pause(500);
+        html = await copyEvent(source);
+        assert.ok(html.includes('data-open-artifacts-design'), 'copied a selection');
+        const payload = JSON.parse(Buffer.from(html.match(/data-open-artifacts-design="([^"]+)"/)[1], 'base64').toString());
+        assert.equal(payload.notes.length, 3);
+        assert.equal(payload.transfer.images.length, 1, 'one image for both notes and the artboard');
+        assert.deepEqual(source.problems, []);
+      } finally { await source.close(); }
+      const { root, url } = await ctx.openNew('image-destination');
+      const open = () => browser.load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 650 });
+      let page = await open();
+      const notes = () => Object.values(canvasOf(root).notes);
+      try {
+        const choice = buttonNamed('Paste without code');
+        const uploaded = () => [...page.urls].some(u => new URL(u).pathname.endsWith('/_api/assets'));
+        await pasteEvent(page, html);
+        assert.ok(await page.waitFor(choice, 5000), 'the code choice comes before the upload');
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`!(${choice})`, 3000));
+        assert.equal(notes().length, 0, 'cancelling brings no notes or images');
+        assert.equal(canvasOf(root).order.length, 1);
+        assert.equal(uploaded(), false, 'no unused uploads on cancel');
+        await pasteEvent(page, html);
+        await clickOn(page, buttonNamed('Paste with code'));
+        assert.ok(await until(() => notes().filter(n => n.kind === 'image').length === 2, 6700), `the images were saved: ${JSON.stringify(notes())}`);
+        const canopy = notes().find(n => n.alt === 'Canopy');
+        assert.match(canopy.src, /^\/_blob\/[0-9a-f]{32}$/);
+        assert.ok(uploaded(), 'confirmation imported the picture');
+        assert.equal(notes().find(n => n.alt === 'Trail').src, canopy.src);
+        assert.equal(canopy.css.filter, 'contrast(1.1)');
+        assert.deepEqual(canopy.crop, { x: 0.25, y: 0.75, zoom: 1.2 });
+        const other = canvasOf(root).order.find(n => n !== 'Main.dc.html');
+        assert.ok(fs.readFileSync(path.join(root, 'project', other), 'utf8').includes(`src="${canopy.src}"`));
+        const copy = await fetch(new URL(canopy.src, url));
+        assert.deepEqual(Buffer.from(await copy.arrayBuffer()), bytes);
+        await page.press('z', mod);
+        assert.ok(await until(() => !notes().some(n => n.name === 'Grove') && canvasOf(root).order.length === 1, 5100), 'one undo removed the section, images and board');
+        await page.press('z', { ...mod, shift: true });
+        assert.ok(await until(() => notes().some(n => n.name === 'Grove') && canvasOf(root).order.length === 2, 5100));
+        assert.deepEqual(page.problems, []);
+        await page.close();
+        page = await open();
+        assert.ok(await page.waitFor(`[...document.querySelectorAll('iframe[data-board]')].some(el=>el.contentDocument?.querySelector('img[alt="Oak"]')?.naturalWidth > 0)`, 6000), 'the image still loads after reopening');
+        await shots(page, 'image-paste.png');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('an offline save says whether a local copy was written and Try now sends the edit', T, async () => {
+      const { root, url } = await ctx.openNew('offline');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 600 });
+      const sections = () => Object.values(canvasOf(root).notes).filter(n => n.kind === 'section');
+      const key = `'open-artifacts-design:recovery:' + location.pathname`;
+      try {
+        await page.evaluate(`(() => {
+          const request = window.fetch;
+          window.offline = true;
+          window.fetch = (...args) => window.offline && String(args[0]?.url ?? args[0]).includes('_api/publish') ? Promise.reject(new Error('offline')) : request(...args);
+        })()`);
+        for (const full of [false, true]) {
+          await page.evaluate(`(() => {
+            window.offline = true;
+            if (${full}) {
+              const put = Storage.prototype.setItem;
+              Storage.prototype.setItem = function(k, v) {
+                if (k === ${key}) throw new DOMException('Storage full', 'QuotaExceededError');
+                put.call(this, k, v);
+              };
+            }
+            document.querySelector('[data-canvas-surface]').focus();
+          })()`);
+          await page.press('s', { shift: true });
+          await page.press('Enter');
+          assert.ok(await page.waitFor(textIn(full ? 'only while this tab stays open' : 'up to 3 days'), 5200), 'the notice reflects the actual local write');
+          assert.equal(await page.evaluate(`!!localStorage.getItem(${key})`), !full);
+          assert.equal(sections().length, Number(full));
+          if (!full) await shots(page, 'offline.png');
+          await page.evaluate('window.offline = false');
+          await clickOn(page, buttonNamed('Try now'));
+          assert.ok(await until(() => sections().length === 1 + Number(full), 6000), 'retry wrote the section to disk');
+          assert.ok(await page.waitFor(`!localStorage.getItem(${key}) && !(${buttonNamed('Try now')})`, 3600));
+        }
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('losing write access keeps a draft through an unreadable layout, then offers it when repaired', T, async () => {
+      const { root, url } = await ctx.openNew('denied');
+      const browser = await ctx.browser();
+      const index = path.join(root, 'project/canvas.json');
+      const initial = fs.readFileSync(index, 'utf8');
+      const open = (ready = textIn('Smoke canvas')) => browser.load(new URL('index.html', url).href, { ready, settle: 550, timeout: 6500 });
+      const stored = `localStorage.getItem('open-artifacts-design:recovery:' + location.pathname)`;
+      const denied = await open();
+      try {
+        await denied.evaluate(`(() => {
+          const request = window.fetch;
+          window.fetch = (...args) => String(args[0]?.url ?? args[0]).includes('_api/publish') ? Promise.resolve(new Response('{}', { status: 403 })) : request(...args);
+          document.querySelector('[data-canvas-surface]').focus();
+        })()`);
+        await denied.press('s', { shift: true });
+        await denied.press('Enter');
+        assert.ok(await denied.waitFor(textIn('You can no longer edit this design'), 4500));
+        assert.ok(await denied.evaluate(`${stored}?.includes('Section 1')`), 'access changed before the debounce elapsed');
+        assert.equal(fs.readFileSync(index, 'utf8'), initial);
+        assert.deepEqual(denied.problems, []);
+      } finally { await denied.close(); }
+      for (const damage of ['{', '{"boards":[]}', '{"notes":{"one":null}}']) {
+        fs.writeFileSync(index, damage);
+        const damaged = await open(textIn('canvas.json could not be read'));
+        try {
+          assert.ok(await damaged.evaluate(`${stored}?.includes('Section 1')`), 'a damaged file must not consume the offer');
+          assert.equal(await damaged.evaluate(`!!(${buttonNamed('Restore')})`), false);
+          assert.equal(fs.readFileSync(index, 'utf8'), damage);
+        } finally { await damaged.close(); }
+      }
+      fs.writeFileSync(index, initial);
+      const repaired = await open();
+      try {
+        await clickOn(repaired, buttonNamed('Restore'));
+        assert.ok(await until(() => Object.values(canvasOf(root).notes).some(n => n.name === 'Section 1'), 6500));
+        assert.ok(await repaired.waitFor(`!${stored}`, 3600));
+        assert.deepEqual(repaired.problems, []);
+      } finally { await repaired.close(); }
+    });
+
+    it('Set as thumbnail is undoable and the library captures that board even on another page', T, async () => {
+      const cover = 'Second.dc.html';
+      const { root, url } = await ctx.openNew('cover', (_ctx, dir) => {
+        copyFixture('design', dir);
+        withBoard(dir, cover, `<x-dc><helmet><style>body{margin:0}</style></helmet><div style="width:880px;height:560px;display:grid;place-content:center;background:#0b3443;color:#d9f88e;font:72px Georgia"><strong id="hi">Island guide</strong></div></x-dc>`);
+      });
+      const browser = await ctx.browser();
+      const here = new URL('index.html', url).href;
+      const page = await browser.load(here, { ready: textIn('Smoke canvas'), settle: 600 });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const title = `document.querySelector('[data-board-title="${cover}"]')`;
+      try {
+        const at = await middleOf(page, title);
+        await page.rightClick(at.x, at.y);
+        const item = `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === 'Set as thumbnail')`;
+        assert.ok(await page.waitFor(item, 3500));
+        await clickOn(page, item);
+        assert.ok(await until(() => canvasOf(root).cover === cover, 4500));
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('z', mod);
+        assert.ok(await until(() => !canvasOf(root).cover, 4500));
+        await page.press('z', { ...mod, shift: true });
+        assert.ok(await until(() => canvasOf(root).cover === cover, 4500));
+        await page.click(at.x, at.y);
+        await page.press('Backspace');
+        assert.ok(await until(() => !canvasOf(root).cover && !canvasOf(root).boards[cover], 4500));
+        await page.press('z', mod);
+        assert.ok(await until(() => canvasOf(root).cover === cover && canvasOf(root).boards[cover], 4500));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+
+      const canvas = canvasOf(root);
+      canvas.pages = [{ id: 'home', name: 'Home' }, { id: 'map', name: 'Map' }];
+      canvas.boards[cover].page = 'map';
+      canvas.launch = { view: 'canvas', page: 'home' };
+      fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      const picture = await browser.load(here, { ready: textIn('Smoke canvas'), settle: 620 });
+      try {
+        const look = areaScript(captureRecipe('design').find);
+        assert.ok(await picture.waitFor(look, 4000));
+        const rect = await picture.evaluate(look);
+        assert.ok(rect.width > 800 && Math.abs(rect.width / rect.height - 880 / 560) < 0.01);
+        assert.equal(await picture.evaluate(`document.querySelector('[data-design-cover="ready"] iframe')?.contentDocument?.querySelector('#hi')?.textContent`), 'Island guide');
+        await shots(picture, 'thumbnail.png');
+        assert.deepEqual(picture.problems, []);
+      } finally { await picture.close(); }
+    });
+
+    it('a regional language tag localizes the editor and its search controls without rewriting project content', T, async () => {
+      const { root, url } = await ctx.openNew('editor-language', (_ctx, dir) => copyFixture('design', dir));
+      const text = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const before = text();
+      const page = await (await ctx.browser()).load(new URL('index.html?lang=zh-CN', url).href, { ready: textIn('Smoke canvas'), settle: 300 });
+      try {
+        assert.equal(await page.evaluate('document.documentElement.lang'), 'zh-Hans');
+        await page.press('s', { shift: true });
+        await page.press('Enter');
+        const label = `document.querySelector('[data-section] > div')`;
+        assert.ok(await page.waitFor(`${label}?.getBoundingClientRect().y > 0`, 5000));
+        const nameAt = await middleOf(page, label);
+        await page.clickTimes(nameAt.x, nameAt.y, 2);
+        assert.ok(await page.waitFor(`document.activeElement?.getAttribute('aria-label') === '\u5206\u533a\u540d\u79f0'`, 5000));
+        await page.press('Enter');
+        const area = () => Object.values(canvasOf(root).notes).find(note => note.kind === 'section');
+        assert.ok(await until(() => !!area(), 6000));
+        assert.equal(area().name, 'Section 1');
+        await shots(page, 'locale-section.png');
+        const mac = process.platform === 'darwin';
+        await page.press('h', { meta: mac, ctrl: !mac, shift: mac });
+        const input = `document.querySelector('input[aria-label="\u5728\u8bbe\u8ba1\u4e2d\u67e5\u627e"]')`;
+        assert.ok(await page.waitFor(`document.activeElement === ${input} && document.querySelector('input[aria-label="\u66ff\u6362\u4e3a"]')`, 4000));
+        await page.type('Smoke');
+        assert.ok(await page.waitFor(`document.querySelector('[role=search]')?.textContent.includes("\u5168\u90e8\u66ff\u6362")`, 4000));
+        await clickOn(page, buttonNamed('\u533a\u5206\u5927\u5c0f\u5199'));
+        await shots(page, 'locale-search.png');
+        await page.press('Escape');
+        assert.equal(text(), before);
+        await page.click(...await elementAt(page, 'p'));
+        await openElementTweaks(page, '\u5c5e\u6027', '\u8c03\u6574');
+        const offer = `document.querySelector('[data-tweak-offer="Extrude"]')`;
+        assert.ok(await page.waitFor(`${offer}?.textContent.trim() === '\u7acb\u4f53'`, 4500), 'the suggestion is localized');
+        await clickOn(page, offer);
+        assert.ok(await until(() => /data-tools=/.test(text()) && text().includes('Extrude'), 6500));
+        assert.ok(!text().includes('\u7acb\u4f53'), 'localizing a suggestion leaves its recipe alone');
+        assert.ok(await page.waitFor(`document.querySelector('[data-tweak-tool="Extrude"]')?.textContent.includes('\u7acb\u4f53')`, 4000));
+        await shots(page, 'locale-tweaks.png');
+      } finally { await page.close(); }
+      const reopened = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 300 });
+      try {
+        await reopened.click(...await elementAt(reopened, 'p'));
+        await openElementTweaks(reopened);
+        const section = `document.querySelector('[data-tweak-tool="Extrude"]')`;
+        assert.ok(await reopened.waitFor(`${section}?.getAttribute('aria-label') === 'Extrude, in use'`, 5000), 'the applied tweak reopens in English');
+        await clickOn(reopened, `${section}.querySelector('[aria-label="Remove tweak"]')`);
+        assert.ok(await until(() => !text().includes('data-tools=') && !text().includes('text-shadow:'), 6500));
+      } finally { await reopened.close(); }
+    });
+
+    it('keeps the search controls on one row with a long page selector in Spanish', T, async () => {
+      const { url } = await ctx.openNew('wide-search', (_ctx, root) => {
+        copyFixture('design', root);
+        const canvas = canvasOf(root);
+        canvas.pages = [{ id: 'south', name: 'South' }, { id: 'north', name: 'North' }];
+        fs.writeFileSync(path.join(root, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const page = await (await ctx.browser()).load(new URL('index.html?lang=es-MX', url).href, { ready: textIn('Smoke canvas'), settle: 300 });
+      try {
+        assert.equal(await page.evaluate('document.documentElement.lang'), 'es-419');
+        const mac = process.platform === 'darwin';
+        await page.press('h', { meta: mac, ctrl: !mac, shift: mac });
+        assert.ok(await page.waitFor(`document.activeElement?.getAttribute('aria-label') === 'Buscar en el dise\u00f1o'`, 3500));
+        await page.type('Smoke');
+        assert.ok(await page.waitFor(`document.querySelector('[role=search] select')?.textContent.includes('Todas las p\u00e1ginas')`, 3500));
+        assert.ok(await page.evaluate(`(() => {
+          const bar = document.querySelector('[role=search]');
+          const close = bar.querySelector('[aria-label="Cerrar b\u00fasqueda"]').getBoundingClientRect();
+          const find = bar.querySelector('input').getBoundingClientRect();
+          return find.width >= 90 && Math.abs(close.top - find.top) < 12 && close.right <= bar.getBoundingClientRect().right;
+        })()`));
+        await shots(page, 'locale-wide.png');
+      } finally { await page.close(); }
+    });
+
+    it('Copy as HTML and SVG report missing images and keep local addresses out of the clipboard', T, async () => {
+      const { root, url } = await ctx.openNew('copy-missing', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const file = path.join(dir, BOARD);
+        const pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=';
+        fs.writeFileSync(path.join(dir, 'project', 'flower.png'), Buffer.from(pixel, 'base64'));
+        const tpl = `<x-dc><div id="case" style="width:280px;height:160px;background:white">
+          <img src="flower.png" width="24" height="24"><img src="data:image/png;base64,${pixel}" width="24" height="24">Orchid</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, tpl));
+      });
+      const doc = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument`;
+      const editor = new URL('index.html', url);
+      const page = await (await ctx.browser()).load(editor.href, { ready: `${doc}?.querySelector('#case img')?.naturalWidth`, settle: 650 });
+      const before = fs.readFileSync(path.join(root, BOARD), 'utf8');
+      try {
+        await page.cdp('Browser.grantPermissions', { origin: editor.origin, permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'] });
+        // The page has already drawn it, but a fresh read answers with an error page instead of a picture.
+        await page.evaluate(`(() => { const read = window.fetch.bind(window);
+          window.fetch = (url, options) => String(url).endsWith('flower.png')
+            ? Promise.resolve(new Response('Gone', { headers: {'Content-Type':'text/plain'} }))
+            : read(url, options);
+        })()`);
+        const at = await page.evaluate(middleIn('Main.dc.html', '#case'));
+        await page.click(...at);
+        for (const format of ['HTML','SVG']) {
+          await page.rightClick(...at);
+          const item = title => `[...document.querySelectorAll('[role=menuitem]')].find(item => item.textContent.trim() === ${JSON.stringify(title)} && item.getAttribute('aria-disabled') !== 'true')`;
+          await clickOn(page, item('Copy as'), 'Copy as');
+          await clickOn(page, item(format), format);
+          assert.ok(await page.waitFor(textIn('Copied as ' + format), 6000), format);
+          const value = await page.evaluate('navigator.clipboard.readText()');
+          assert.match(value, /Orchid/);
+          assert.match(value, /data:image\/png;base64/);
+          assert.doesNotMatch(value, /flower\.png|data:text\/plain/, 'unreadable pictures do not leave an address behind');
+          assert.ok(await page.waitFor(textIn(format === 'SVG' ? 'One image couldn\u2019t be copied into the SVG' : 'One image couldn\u2019t be copied and is missing'), 1800), format + ' mentions the missing image');
+        }
+        assert.equal(fs.readFileSync(path.join(root, BOARD), 'utf8'), before);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('with single-key shortcuts off, a crop only takes plus and minus at its controls or on the canvas', T, async () => {
+      const pic = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="180" height="90"><rect width="180" height="90" fill="green"/></svg>')}`;
+      const { root, url } = await ctx.openNew('crop-shortcuts', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const canvas = canvasOf(dir);
+        canvas.notes = { photo: { kind: 'image', x: 0, y: 700, w: 180, h: 90, title: 'Leaf', src: pic, css: { 'border-radius': '6px' } } };
+        fs.writeFileSync(path.join(dir, 'project/canvas.json'), JSON.stringify(canvas));
+      });
+      const mod = { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' };
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: `document.querySelector('[data-note="photo"] img')`, settle: 700 });
+      try {
+        await page.press('/', mod);
+        const toggle = `document.querySelector('[data-single-keys-switch] [role=switch], [data-single-keys-switch] input')`;
+        assert.ok(await page.waitFor(toggle, 3000));
+        await page.evaluate(`${toggle}.click()`);
+        await page.press('/', mod);
+        assert.ok(await page.waitFor(`!${toggle}`, 3000));
+        const at = await middleOf(page, `document.querySelector('[data-note="photo"]')`);
+        await page.clickTimes(at.x, at.y, 2);
+        const frame = `document.querySelector('[data-note-crop="photo"]')`;
+        assert.ok(await page.waitFor(frame, 3500));
+        const first = `${frame}.querySelector('img').style.width`;
+        const w = await page.evaluate(first);
+        await page.evaluate(`document.querySelector('button[aria-label^="Zoom "]').focus()`);
+        await page.press('=');
+        await page.press('r');
+        assert.equal(await page.evaluate(`${frame}?.querySelector('img')?.style.width`), w, 'typing away from the crop should not zoom or finish it');
+        await page.evaluate(`document.querySelector('[data-canvas-surface]').focus()`);
+        await page.press('=');
+        assert.ok(await page.waitFor(`${first} !== ${JSON.stringify(w)}`, 2500), 'the focused canvas can zoom');
+        await page.press('Enter');
+        assert.ok(await until(() => Math.abs((canvasOf(root).notes.photo.crop?.zoom ?? 0) - 1.1) < 0.001, 6000), 'only one zoom step was saved');
+        assert.deepEqual(page.problems, []);
+      } finally {
+        await page.evaluate(`localStorage.removeItem('open-artifacts:design:single-keys')`).catch(() => undefined);
+        await page.close();
+      }
+    });
+
+    it('element tweaks use an available text model, discard a cancelled answer and fall back to chat on the next request', T, async () => {
+      const { root, url } = await ctx.openNew('tweaks-in-place');
+      const board = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas') });
+      try {
+        // Serve a local text-only model. No calls go to a provider.
+        const idea = { name: 'Leaf shade', why: 'Darken the body copy.', controls: [{ id: 'dark', label: 'Ink', type: 'slider', min: 20, max: 90, step: 1, default: 38 }], presets: [], self: { color: 'hsl(126, 41%, {dark}%)' } };
+        await page.cdp('Page.addScriptToEvaluateOnNewDocument', { source: `(() => {
+          const read = window.fetch.bind(window);
+          window.asks = [];
+          window.fetch = async (url, init) => {
+            const path = new URL(url.url ?? url, location.href).pathname;
+            if (path.endsWith('/_api/session')) {
+              const session = await (await read(url,init)).json();
+              session.stores.sample = true;
+              window.mockReady = true;
+              return Response.json(session);
+            }
+            if (path.endsWith('/_api/sample/state')) return Response.json({ state: 'granted' });
+            if (path.endsWith('/_api/sample/limits')) return Response.json({ maxPromptBytes: 62000, modelTiers: ['default','complex'] });
+            if (path.endsWith('/_api/sample')) {
+              const n = window.asks.push(JSON.parse(init.body));
+              const reply = text => Response.json({t:'done', text, truncated:false, modelTierApplied:'default'});
+              if (n === 1) return reply('not a recipe');
+              if (n === 2) return reply(${JSON.stringify(JSON.stringify([idea]))});
+              if (n === 3) return new Promise(resolve => { window.finishLater = () => resolve(reply(${JSON.stringify(JSON.stringify([{ ...idea, name: 'Too late' }]))})); });
+              return Response.json({t:'error', code:'not_granted', message:'Declined'});
+            }
+            return read(url, init);
+          };
+        })()` });
+        await page.cdp('Page.reload', {ignoreCache:true});
+        assert.ok(await page.waitFor(`window.mockReady && document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('p')`, 6000));
+        await page.click(...await elementAt(page, 'p'));
+        await openElementTweaks(page);
+        await clickOn(page, `document.querySelector('[data-tweak-offer="Extrude"]')`, 'select a tweak');
+        const ideas = `document.querySelector('[data-tweak-ideas]')`;
+        const waiting = `document.querySelector('[data-tweak-waiting]')`;
+        const ask = () => clickOn(page, ideas, 'More ideas');
+        await ask();
+        assert.ok(await page.waitFor(`window.asks.length === 2 && document.querySelector('[data-tweak-offer="Leaf shade"]')`, 4800), 'a malformed answer can be retried once');
+        const sent = await page.evaluate('JSON.stringify(window.asks[0])');
+        assert.match(sent, /<p\b/);
+        assert.doesNotMatch(sent, /"images":|data:image/);
+        assert.ok(await until(() => board().includes('Leaf shade') && !board().includes('data-tool-ask'), 6000));
+        await ask();
+        assert.ok(await page.waitFor('!!window.finishLater', 4000));
+        await clickOn(page, `${waiting}.querySelector('button')`, 'cancel');
+        await page.evaluate('window.finishLater()');
+        assert.ok(await page.waitFor(`!${waiting}`, 3000));
+        await ask();
+        assert.ok(await page.waitFor(textIn('Ask again to use the chat.'), 5000), 'the refusal only changes the next request');
+        assert.ok(await until(() => !board().includes('data-tool-ask'), 4500));
+        assert.doesNotMatch(board(), /Too late/);
+        await ask();
+        assert.ok(await until(() => board().includes('data-tool-ask='), 5600), 'the next request goes to the file');
+        assert.equal(await page.evaluate('window.asks.length'), 4);
+        await clickOn(page, `${waiting}.querySelector('button')`, 'stop waiting');
+        assert.ok(await until(() => !board().includes('data-tool-ask'), 4500));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Paste here positions an image from a closed design without using a file of the same name', T, async () => {
+      const fixture = (name, contents) => ctx.openNew(name, (_c, root) => {
+        copyFixture('design', root);
+        const file = path.join(root, BOARD);
+        const template = `<x-dc><div id="base" style="width:880px;height:560px;background:#faf9ef;position:relative">${contents}</div></x-dc>`;
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+        fs.writeFileSync(path.join(root, 'project/leaf.png'), png(contents ? [73, 180, 143] : [222, 70, 50]));
+      });
+      const first = await fixture('leaf-frame', '<img id="mint" alt="Mint" src="leaf.png" style="position:absolute;left:90px;top:120px;width:50px;height:55px">');
+      const browser = await ctx.browser();
+      const board = `document.querySelector('iframe[data-board]')?.contentDocument`;
+      const source = await browser.load(new URL('index.html', first.url).href, { ready: `${board}?.querySelector('#mint')?.naturalWidth`, settle: 600 });
+      let html;
+      try {
+        await source.click(...await elementAt(source, '#mint'));
+        await pause(450);
+        html = await copyEvent(source);
+        const payload = JSON.parse(Buffer.from(html.match(/data-open-artifacts-design="([^"]+)"/)[1], 'base64').toString());
+        assert.equal(payload.kind, 'elements');
+        assert.equal(payload.transfer.images.length, 1);
+      } finally { await source.close(); }
+      const { root, url } = await fixture('leaf-placement', '');
+      const page = await browser.load(new URL('index.html', url).href, { ready: `${board}?.querySelector('#base')`, settle: 600 });
+      const read = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const before = read();
+      try {
+        await page.evaluate(`navigator.clipboard.read = async () => [new ClipboardItem({'text/html':new Blob([${JSON.stringify(html)}], {type:'text/html'})})]`);
+        await page.rightClick(...await elementAt(page, '#base'));
+        await clickOn(page, `[...document.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.trim()==='Paste here')`, 'Paste here');
+        assert.ok(await until(() => read().includes('Mint'), 4500), 'the image was placed');
+        const key = read().match(/src="(\/_blob\/[a-f0-9]{32})"/)?.[1];
+        assert.ok(key, 'the image has its own asset URL');
+        assert.deepEqual(Buffer.from(await (await fetch(new URL(key, url))).arrayBuffer()), png([73, 180, 143]));
+        assert.ok(await page.waitFor(`Math.abs(${board}.querySelector('img[alt="Mint"]')?.offsetLeft - 440) < 3`, 2400), 'placed at the requested point');
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(() => read() === before, 5100), 'one undo removes the placed image');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('Paste without code keeps an editable static artboard and drops the original component logic', T, async () => {
+      const { root, url } = await ctx.openNew('plain-board');
+      const src = fs.readFileSync(path.join(root, BOARD), 'utf8')
+        .replace('Smoke canvas</h1>', 'Wild iris</h1>')
+        .replace('renderVals() {', 'flowerName() { return "spring collection"; }\nrenderVals() {');
+      const boards = [{ path: 'Botany.dc.html', source: src, entry: { x: 0, y: 0, w: 880, h: 560, is_interactive: true } }];
+      const code = Buffer.from(JSON.stringify({ kind: 'objects', boards, notes: [] })).toString('base64');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 620 });
+      const added = path.join(root, 'project/Botany.dc.html');
+      try {
+        await pasteEvent(page, `<meta data-open-artifacts-design="${code}">Botany`);
+        await clickOn(page, buttonNamed('Paste without code'));
+        assert.ok(await until(() => fs.existsSync(added), 6500));
+        const pasted = fs.readFileSync(added, 'utf8');
+        assert.match(pasted, /Wild iris/);
+        assert.doesNotMatch(pasted, /flowerName|spring collection|renderVals|{{accent}}/);
+        assert.ok(await page.waitFor(textIn('Wild iris'), 5500));
+        assert.equal(canvasOf(root).boards['Botany.dc.html'].w, 880);
+        assert.equal(canvasOf(root).boards['Botany.dc.html'].is_interactive, undefined);
+        await page.press('z', { meta: process.platform === 'darwin', ctrl: process.platform !== 'darwin' });
+        assert.ok(await until(() => !canvasOf(root).boards['Botany.dc.html'], 6500));
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('a denied clipboard read in the menu gives the keyboard alternative and makes no edit', T, async () => {
+      const { url, root } = await ctx.openNew('paste-key', (_ctx, folder) => {
+        copyFixture('design', folder);
+        const file = path.join(folder, BOARD);
+        const board = '<x-dc><div id="desk" style="width:880px;height:560px;position:relative;background:white"></div></x-dc>';
+        fs.writeFileSync(file, fs.readFileSync(file, 'utf8').replace(/<x-dc>[\s\S]*?<\/x-dc>/, board));
+      });
+      const read = () => fs.readFileSync(path.join(root, BOARD), 'utf8');
+      const before = read();
+      const key = process.platform === 'darwin' ? '\u2318V' : 'Ctrl+V';
+      for (const choice of ['Paste', 'Paste here']) {
+        const page = await (await ctx.browser()).load(new URL('index.html', url).href, {
+          ready: `document.querySelector('iframe[data-board]')?.contentDocument?.querySelector('#desk')`, settle: 600,
+        });
+        try {
+          await page.evaluate(`navigator.clipboard.read = async () => { throw new DOMException('No permission', 'NotAllowedError') }`);
+          await page.rightClick(...await elementAt(page, '#desk'));
+          const option = `[...document.querySelectorAll('[role=menuitem]')].find(el=>el.textContent.trim().startsWith(${JSON.stringify(choice)}) && el.textContent.includes('Paste here')===${choice === 'Paste here'})`;
+          await clickOn(page, option);
+          assert.ok(await page.waitFor(textIn(`Press ${key} to paste an image`), 3000), choice);
+          assert.equal(read(), before);
+        } finally { await page.close(); }
+      }
+    });
+
+    it('a comment finishing after Escape leaves the next composer at its own pin', T, async () => {
+      const root = tmpDir('design-comment-write');
+      copyFixture('design', root);
+      await withDesignShell(ctx, root, `document.querySelector('[data-board-title="Main.dc.html"]')`, async shell => {
+        // Let the server save the first comment. Hold its answer until another spot has been picked.
+        await shell.evaluate(`(() => {
+          const request = window.fetch.bind(window);
+          window.fetch = async (...args) => {
+            const response = await request(...args);
+            if (response.url.includes('_api/comments/create')) {
+              window.fetch = request;
+              await new Promise(done => { window.finishPost = done; });
+            }
+            return response;
+          };
+        })()`);
+        const capture = `!!document.querySelector('[data-comment-capture]')`;
+        const layer = `document.querySelector('[data-comment-layer]')?.shadowRoot`;
+        const field = `${layer}?.activeElement`;
+        await clickOn(shell, COMMENTS_BUTTON);
+        assert.ok(await shell.waitFor(capture));
+        const place = await middleOf(shell, `document.querySelector('iframe')`);
+        await shell.click(place.x, place.y);
+        assert.ok(await shell.waitFor(`${field}?.matches('textarea')`));
+        await shell.type('Keep this note');
+        await shell.press('Enter');
+        assert.ok(await until(() => shell.evaluate(`typeof window.finishPost === 'function'`), 5000));
+        await shell.press('Escape');
+        assert.ok(await until(async () => !(await shell.evaluateAll(`!!${layer}?.querySelector('[data-comment-card]')`)).some(Boolean), 5000));
+        await shell.click(place.x - 185, place.y + 97);
+        assert.ok(await shell.waitFor(`${field}?.matches('textarea')`));
+        await shell.evaluate('window.finishPost(); 1');
+        assert.ok(await shell.waitFor(`${field}?.matches('textarea:read-write')`, 5000), 'the second composer keeps focus');
+        await shell.type('And this one');
+        await shell.press('Enter');
+        const saved = path.join(root, 'comments.json');
+        const read = () => JSON.parse(fs.readFileSync(saved, 'utf8')).threads;
+        assert.ok(await until(() => read().length === 2, 5000));
+        const threads = read();
+        assert.deepEqual(threads.map(thread => thread.messages[0].text).sort(), ['And this one', 'Keep this note']);
+        assert.notEqual(threads[0].anchor, threads[1].anchor);
+      });
+    });
+
+    it('Properties expands optional effects and edits a link without losing the selected text', T, async () => {
+      const { root, url } = await ctx.openNew('text-properties');
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready: textIn('Smoke canvas'), settle: 600 });
+      const field = name => `document.querySelector('[data-properties-panel] input[aria-label="${name}"]')`;
+      const source = () => fileText(root, 'Main.dc.html');
+      const reach = async control => {
+        assert.ok(await page.waitFor(control, 4000), control);
+        await page.evaluate(`${control}.scrollIntoView({ block: 'center' })`);
+        await clickOn(page, control);
+      };
+      try {
+        await page.click(...await elementAt(page, 'p'));
+        await clickOn(page, buttonNamed('Properties'));
+        await reach(buttonNamed('Show Effects'));
+        await reach(field('Shadow'));
+        await page.type('0 2px 4px red');
+        await page.press('Enter');
+        assert.ok(await until(() => /box-shadow:\s*0 2px 4px red/.test(source()), 5000), 'the new effect is applied');
+        await reach(field('Link address'));
+        await page.type('two words');
+        await page.press('Enter');
+        const invalid = textIn('Enter a web address like https://example.com');
+        assert.ok(await page.waitFor(invalid, 3000));
+        await page.press('Escape');
+        assert.ok(await page.waitFor(`window === top && !(${invalid})`, 3000), 'reverting clears the validation message');
+        await reach(field('Link address'));
+        await page.type('example.com');
+        await page.press('Enter');
+        assert.ok(await until(() => source().includes('href="https://example.com"'), 5000));
+        await reach(`document.querySelector('[data-properties-panel] [aria-label="Remove link"]')`);
+        assert.ok(await until(() => !source().includes('href="https://example.com"'), 5000), 'the same panel can remove the link');
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
+
+    it('the selection bar keeps artboards and layout groups compact and shows a heading’s style and size', T, async () => {
+      const { url } = await ctx.openNew('selection-bar-layout', (_ctx, dir) => {
+        copyFixture('design', dir);
+        const cards = ['Open projects', 'Under review', 'Ready to ship', 'Recently closed']
+          .map(label => `<div style="padding: 20px; background: #eff3f8; border-radius: 12px">${label}</div>`).join('');
+        const template = `<x-dc><helmet><style>body{margin:0}</style></helmet>
+          <div style="width:880px;height:560px;box-sizing:border-box;padding:96px 48px;display:flex;flex-direction:column;gap:88px;font-family:Arial,sans-serif">
+            <h1 style="margin:0;font-size:20px;line-height:24px;font-weight:400">Open Artifact</h1>
+            <div id="cards" style="display:grid;grid-template-columns:repeat(4,1fr);gap:24px;height:160px">${cards}</div>
+          </div></x-dc>`;
+        fs.writeFileSync(path.join(dir, BOARD), fileText(dir, 'Main.dc.html').replace(/<x-dc>[\s\S]*?<\/x-dc>/, template));
+      });
+      const ready = `document.querySelector('iframe[data-board="Main.dc.html"]')?.contentDocument?.querySelector('#cards')`;
+      const page = await (await ctx.browser()).load(new URL('index.html', url).href, { ready, settle: 600 });
+      const show = buttonNamed('Show the properties panel');
+      const style = `document.querySelector('[data-selection-bar] button[aria-label="Text style"]')`;
+      const size = `document.querySelector('[data-board-size]')`;
+      const visibleStrip = `document.querySelector('[data-selection-bar] [aria-label="Comment"]')?.checkVisibility({ visibilityProperty: true })`;
+      const compact = async name => {
+        assert.ok(await page.waitFor(visibleStrip), name);
+        assert.deepEqual(await selectionActions(page), ['Lock', 'Comment'], name);
+        await shots(page, `selection-${name}.png`);
+      };
+      try {
+        // The outer padding belongs to the root element. Its artboard has a separate selection on the title.
+        await page.click(...await page.evaluate(`(() => {
+          const r = document.querySelector('iframe[data-board="Main.dc.html"]').getBoundingClientRect();
+          return [r.left + 12, r.top + r.height / 2];
+        })()`));
+        await compact('root');
+        assert.equal(await page.evaluate(`!!${size}`), false, 'the root is inside the artboard');
+        await page.click(...await titleOf(page, 'Main.dc.html'));
+        assert.ok(await page.waitFor(size), 'the title selects the artboard itself');
+        await compact('artboard');
+
+        // Reach inside the selected board. The gap between the two middle cards belongs to the grid itself.
+        await page.click(...await elementAt(page, '#cards'), { meta: true });
+        assert.ok(await page.waitFor(`window === top && !${size}`), 'the grid is selected');
+        await compact('grid');
+        await clickOn(page, show);
+        assert.ok(await page.waitFor(`document.querySelector('[data-properties-panel]')`));
+        await compact('grid-panel');
+        await clickOn(page, buttonNamed('Hide the properties panel'));
+        assert.ok(await page.waitFor(`window === top && !document.querySelector('[data-properties-panel]')`));
+        await page.cdp('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1160, deviceScaleFactor: 1, mobile: false });
+        await page.click(...await elementAt(page, 'h1'));
+        assert.ok(await page.waitFor(`/^Heading 1\\s*20$/.test(${style}?.textContent.trim())`), 'the heading shows its level and its actual size');
+        assert.ok(await page.waitFor(visibleStrip));
+        await shots(page, 'selection-heading.png');
+        await clickOn(page, show);
+        const align = `document.querySelector('[data-properties-panel] [role=group][aria-label="Align items"]')`;
+        const panel = `document.querySelector('[data-properties-panel] [role=tabpanel]:not([hidden])')`;
+        assert.ok(await page.waitFor(`${align}?.querySelectorAll('button').length === 6`, 5000), 'six alignment controls');
+        await compact('heading-panel');
+        assert.deepEqual(await page.evaluate(`[...${panel}.querySelectorAll('section > header > h3')].slice(0, 6).map(h => h.textContent)`),
+          ['Text', 'Size', 'Layout', 'Appearance', 'Effects', 'Link']);
+        const top = await page.evaluate(`${align}.getBoundingClientRect().top`);
+        assert.ok(await page.evaluate(`Math.abs(document.querySelector('[role=tree]').getBoundingClientRect().bottom - ${top}) <= 2`), 'alignment is directly below the layers');
+        const minWidth = `${panel}.querySelector('input[aria-label="Min width"]')`;
+        assert.equal(await page.evaluate(`!!${minWidth}`), false, 'unset size limits start collapsed');
+        await clickOn(page, buttonNamed('Show Min / Max'));
+        assert.ok(await page.waitFor(minWidth, 3000), 'the size controls expand');
+        await page.evaluate(`${panel}.scrollTop = ${panel}.scrollHeight`);
+        assert.ok(await page.evaluate(`${panel}.scrollTop > 0 && ${align}.getBoundingClientRect().top === ${top}`), 'scrolling fields keeps alignment in reach');
+        await page.clickTimes(...await elementAt(page, 'h1'), 2);
+        assert.ok(await page.waitFor(`document.querySelector('iframe[data-board="Main.dc.html"]').contentDocument.activeElement?.isContentEditable`));
+        const actions = await selectionActions(page);
+        for (const name of ['Bold', 'Italic', 'Underline or strikethrough', 'Link']) assert.ok(actions.includes(name), `typing keeps ${name}`);
+        assert.deepEqual(page.problems, []);
+      } finally { await page.close(); }
+    });
   },
 });
+
+/** A PNG's size and pixels (8-bit RGB or RGBA, not interlaced, as a canvas encodes it). */
+function readPng(bytes) {
+  assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a', 'not a PNG');
+  let at = 8, width = 0, height = 0, channels = 0;
+  const data = [];
+  while (at < bytes.length) {
+    const length = bytes.readUInt32BE(at);
+    const kind = bytes.toString('latin1', at + 4, at + 8);
+    const body = bytes.subarray(at + 8, at + 8 + length);
+    if (kind === 'IHDR') {
+      width = body.readUInt32BE(0);
+      height = body.readUInt32BE(4);
+      assert.equal(body[8], 8, 'bit depth');
+      assert.equal(body[12], 0, 'interlaced');
+      channels = { 2: 3, 6: 4 }[body[9]];
+      assert.ok(channels, `colour type ${body[9]}`);
+    } else if (kind === 'IDAT') data.push(body);
+    at += 12 + length;
+  }
+  const raw = inflateSync(Buffer.concat(data));
+  const stride = width * channels;
+  const out = Buffer.alloc(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = raw[y * (stride + 1)];
+    for (let x = 0; x < stride; x++) {
+      const value = raw[y * (stride + 1) + 1 + x];
+      const a = x >= channels ? out[y * stride + x - channels] : 0;
+      const b = y > 0 ? out[(y - 1) * stride + x] : 0;
+      const c = x >= channels && y > 0 ? out[(y - 1) * stride + x - channels] : 0;
+      const p = a + b - c;
+      const paeth = Math.abs(p - a) <= Math.abs(p - b) && Math.abs(p - a) <= Math.abs(p - c) ? a : Math.abs(p - b) <= Math.abs(p - c) ? b : c;
+      out[y * stride + x] = (value + [0, a, b, (a + b) >> 1, paeth][filter]) & 255;
+    }
+  }
+  return { width, height, pixel: (x, y) => [...out.subarray(y * stride + x * channels, y * stride + x * channels + 3)] };
+}
+
+/** The box of the pixels in a PNG close to a colour (null when there are none). */
+function pixelsLike(png, [r, g, b], within = 40) {
+  let box = null;
+  for (let y = 0; y < png.height; y++) {
+    for (let x = 0; x < png.width; x++) {
+      const [pr, pg, pb] = png.pixel(x, y);
+      if (Math.abs(pr - r) + Math.abs(pg - g) + Math.abs(pb - b) > within) continue;
+      box = box ? { x1: Math.min(box.x1, x), y1: Math.min(box.y1, y), x2: Math.max(box.x2, x), y2: Math.max(box.y2, y), n: box.n + 1 } : { x1: x, y1: y, x2: x, y2: y, n: 1 };
+    }
+  }
+  return box;
+}
+
+/**
+ * A design for drawing on in comment mode: Main (880 × 560) with a title, a line, a blue box and an imported Card;
+ * Second (600 × 400) to its right; Card below; a sticky note under Second. `boxLeft` null leaves the box out.
+ */
+function marksDesign(root, { boxLeft = 520 } = {}) {
+  const project = path.join(root, 'project');
+  fs.mkdirSync(project, { recursive: true });
+  const page = body => `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Press</title><script src="./support.js"></script></head><body>
+<x-dc><helmet><style>body{margin:0}</style></helmet>
+${body}
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{}'>
+class Component extends DCLogic {}
+</script></body></html>
+`;
+  fs.writeFileSync(path.join(project, 'Main.dc.html'), marksMain(boxLeft));
+  fs.writeFileSync(path.join(project, 'Card.dc.html'), page('<div style="width:400px;height:160px;background:#2f9e44;box-sizing:border-box;padding:24px;font-family:sans-serif"><h2 style="margin:0;color:#ffffff;font-size:32px">Gift note</h2></div>'));
+  fs.writeFileSync(path.join(project, 'Second.dc.html'), page('<div style="width:600px;height:400px;background:#ffffff;font-family:sans-serif"><h1 style="margin:0;padding:40px;font-size:40px;color:#123456">Checkout</h1></div>'));
+  fs.writeFileSync(path.join(project, 'canvas.json'), JSON.stringify({
+    v: 3, createdOnFiles: { v: 1, at: '2026-11-01T00:00:00Z' }, title: 'Press', launch: { view: 'canvas' }, pages: [],
+    boards: { 'Main.dc.html': { x: 0, y: 0, w: 880, h: 560 }, 'Second.dc.html': { x: 1000, y: 0, w: 600, h: 400 }, 'Card.dc.html': { x: 0, y: 700, w: 400, h: 160 } },
+    order: ['Main.dc.html', 'Second.dc.html', 'Card.dc.html'],
+    notes: { n1: { kind: 'sticky', x: 1000, y: 480, w: 200, h: 140, text: 'Ship by Friday' } }, designSystems: [],
+  }));
+}
+function marksMain(boxLeft) {
+  const box = boxLeft === null ? '' : `<div id="box" style="position:absolute;left:${boxLeft}px;top:300px;width:240px;height:160px;background:#2670a0"></div>`;
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Press</title><script src="./support.js"></script></head><body>
+<x-dc><helmet><style>body{margin:0}</style></helmet>
+<div style="width:880px;height:560px;box-sizing:border-box;padding:64px;background:#fbfbf8;font-family:Georgia,serif;position:relative">
+<h1 style="margin:0;font-size:56px;color:#123456">Saturday Press</h1>
+<p style="margin:16px 0 0;font-size:24px;color:#4a4f55">Prints for the weekend.</p>
+${box}
+<div style="position:absolute;left:64px;top:300px"><dc-import name="Card" hint-size="400px,160px"></dc-import></div>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{}'>
+class Component extends DCLogic {}
+</script></body></html>
+`;
+}
+
+/**
+ * Drives comment mode's annotation tools in a Design open in the Shell (`shell`), with real pointer and key events.
+ * Points on an artboard are in its pixels; `root` is the artifact.
+ */
+function marksKit(shell, root) {
+  const FRAME = `document.querySelector('iframe[name="open-artifacts-shell"]')`;
+  const DOC = `${FRAME}.contentDocument`;
+  const board = name => `${DOC}.querySelector('iframe[data-board="${name}"]')`;
+  const TOOLS = `${DOC}.querySelector('[data-annotate-toolbar]')?.shadowRoot`;
+  const deep = sel => `((sel) => { const out = []; const walk = r => { for (const el of r.querySelectorAll('*')) { if (el.matches(sel)) out.push(el); if (el.shadowRoot) walk(el.shadowRoot); } }; walk(${DOC}); return out; })(${JSON.stringify(sel)})`;
+  const k = {
+    FRAME, DOC, TOOLS, board, deep,
+    named: (label, sel = 'button') => `${deep(sel)}.find(b => (b.getAttribute('aria-label') || b.textContent.trim()) === ${JSON.stringify(label)})`,
+    toolNames: `[...(${TOOLS}?.querySelectorAll('button') ?? [])].map(b => b.getAttribute('aria-label') || b.textContent.trim())`,
+    toolPressed: `[...(${TOOLS}?.querySelectorAll('[data-annotate-tools] button[aria-pressed="true"]') ?? [])].map(b => (b.dataset.annotateMenu ? b.getAttribute('aria-description') : b.getAttribute('aria-label'))).join()`,
+    toolButton: label => `[...(${TOOLS}?.querySelectorAll('button') ?? [])].find(b => (b.getAttribute('aria-label') || b.textContent.trim()) === ${JSON.stringify(label)})`,
+    commentsOn: `document.querySelector('[data-comments-button] button[aria-pressed]')?.getAttribute('aria-pressed') === 'true'`,
+    /**
+     * The Shell's button says comment mode is off. Not `!(commentsOn)`: `waitFor` asks every frame, and in the
+     * editor's frames, which have no such button, that is always true.
+     */
+    commentsOff: `document.querySelector('[data-comments-button] button[aria-pressed]')?.getAttribute('aria-pressed') === 'false'`,
+    markButton: `${deep('[data-comment-mark]')}[0]?.textContent.trim()`,
+    cardBox: `(() => { const c = ${deep('[data-comment-card]')}[0]; const r = c?.getBoundingClientRect(); const o = ${FRAME}.getBoundingClientRect(); return r && r.width ? { left: o.left + r.left, top: o.top + r.top, right: o.left + r.right, bottom: o.top + r.bottom } : null; })()`,
+    threads: () => {
+      const file = path.join(root, 'comments.json');
+      return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).threads : [];
+    },
+    threadWith: text => k.threads().find(t => t.messages.some(m => m.text === text)),
+    /** A point of an artboard (its pixels) in the window. */
+    onBoard: (name, x, y) => shell.evaluate(`(() => { const o = ${FRAME}.getBoundingClientRect(); const f = ${board(name)}; const r = f.getBoundingClientRect(); const z = r.width / f.offsetWidth; return [o.left + r.left + ${x} * z, o.top + r.top + ${y} * z]; })()`),
+    /** A window point in an artboard's pixels. */
+    toBoard: (name, [x, y]) => shell.evaluate(`(() => { const o = ${FRAME}.getBoundingClientRect(); const f = ${board(name)}; const r = f.getBoundingClientRect(); const z = r.width / f.offsetWidth; return [(${x} - o.left - r.left) / z, (${y} - o.top - r.top) / z]; })()`),
+    zoom: name => shell.evaluate(`(() => { const f = ${board(name)}; return f.getBoundingClientRect().width / f.offsetWidth; })()`),
+    /** The box of an element's words on an artboard, its pixels. */
+    wordsOf: (name, sel) => shell.evaluate(`(() => { const d = ${board(name)}.contentDocument; const range = d.createRange(); range.selectNodeContents(d.querySelector(${JSON.stringify(sel)})); const r = range.getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height }; })()`),
+    centre: el => shell.evaluate(`(() => { const o = ${FRAME}.getBoundingClientRect(); const r = (${el}).getBoundingClientRect(); return [o.left + r.left + r.width / 2, o.top + r.top + r.height / 2]; })()`),
+    clickOn: async el => {
+      assert.ok(await shell.waitFor(`!!(${el})`, 4000), `nothing to click: ${el.slice(0, 160)}`);
+      await shell.click(...await k.centre(el));
+    },
+    /** A pointer drag in small steps, as a mouse moves; `shift` held throughout. */
+    drag: async (from, to, { shift = false } = {}) => {
+      const modifiers = shift ? 8 : 0;
+      await shell.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from[0], y: from[1], modifiers });
+      await shell.cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x: from[0], y: from[1], button: 'left', buttons: 1, clickCount: 1, modifiers });
+      for (let n = 1; n <= 8; n++) {
+        await shell.cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: from[0] + (to[0] - from[0]) * n / 8, y: from[1] + (to[1] - from[1]) * n / 8, button: 'left', buttons: 1, modifiers });
+      }
+      await shell.cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: to[0], y: to[1], button: 'left', buttons: 0, clickCount: 1, modifiers });
+    },
+    dragOn: async (name, from, to, options) => k.drag(await k.onBoard(name, ...from), await k.onBoard(name, ...to), options),
+    /** Whether a comment layer's canvas shows the mark colour (#e03131) within a few pixels of an artboard point. */
+    inkAt: (name, x, y) => shell.evaluate(`(() => {
+      const f = ${board(name)}, b = f.getBoundingClientRect(), z = b.width / f.offsetWidth, cx = b.left + ${x} * z, cy = b.top + ${y} * z;
+      for (const canvas of ${deep('canvas')}) {
+        const r = canvas.getBoundingClientRect();
+        if (!r.width || cx < r.left || cx > r.right || cy < r.top || cy > r.bottom) continue;
+        // The canvas itself is WebGL; the marks are drawn on 2D canvases.
+        const g = canvas.getContext('2d');
+        if (!g) continue;
+        const fx = canvas.width / r.width, fy = canvas.height / r.height;
+        const px = Math.round((cx - r.left) * fx), py = Math.round((cy - r.top) * fy), reach = Math.ceil(4 * fx);
+        const d = g.getImageData(Math.max(0, px - reach), Math.max(0, py - reach), reach * 2 + 1, reach * 2 + 1).data;
+        for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 128 && d[i] > 180 && d[i + 1] < 110 && d[i + 2] < 110) return true;
+      }
+      return false;
+    })()`),
+    key: (name, options) => shell.press(name, options),
+    /** Closes the open comment card with its close button (Escape would end comment mode), and goes back to the tools. */
+    closeCard: async () => {
+      const close = `${deep('button')}.find(b => b.getAttribute('aria-label') === 'Close' && b.getRootNode() !== ${TOOLS})`;
+      if (await shell.evaluate(`!!${close}`)) await k.clickOn(close);
+      assert.ok(await shell.waitFor(`!${close}`, 3000), 'the card stayed open');
+      await k.clickOn(k.toolButton('Comment'));
+    },
+    /** Turns comment mode on or off with the Shell's button, once the editor's report has reached it. */
+    setComments: async on => {
+      const button = `document.querySelector('[data-comments-button] button[aria-pressed]')`;
+      const editorOn = `!!${DOC}?.querySelector('[data-comment-capture]')`;
+      assert.ok(await shell.waitFor(`${button}?.isConnected && (${k.commentsOn}) === ${editorOn}`, 8000), 'the Shell and the editor disagree on comment mode');
+      if ((await shell.evaluate(k.commentsOn)) !== on) await shell.evaluate(`${button}.click()`);
+      assert.ok(await shell.waitFor(on ? `${k.commentsOn} && !!${TOOLS}` : k.commentsOff, 5000), `comment mode did not turn ${on ? 'on' : 'off'}`);
+    },
+    pin: n => `${deep('[data-comment-number]')}.find(p => p.getAttribute('data-comment-number') === '${n}')`,
+    /**
+     * Thread `n`'s pin has its centre within `reach` px of a point of the page: where it goes once its anchor's box is
+     * measured again. A pin follows its element a moment after the artboard shows the change; pressed before it
+     * moved, the press lands on the canvas and starts a new comment.
+     */
+    pinAt: (n, [x, y], reach = 40) => `(() => { const p = ${deep('[data-comment-number]')}.find(p => p.getAttribute('data-comment-number') === '${n}'); if (!p) return false; const o = ${FRAME}.getBoundingClientRect(); const r = p.getBoundingClientRect(); return Math.hypot(o.left + r.left + r.width / 2 - ${x}, o.top + r.top + r.height / 2 - ${y}) <= ${reach}; })()`,
+    /** Thread `n`'s card is open (not a composer). */
+    cardOf: n => `${deep('[data-comment-card]')}.some(c => c.textContent.includes('#${n}'))`,
+    near: (actual, expected, slack = 6) => assert.ok(Math.abs(actual - expected) <= slack, `${actual} is not within ${slack} of ${expected}`),
+    /** Whether the card and a box of an artboard (its pixels) do not overlap. */
+    apart: async (name, box, what) => {
+      assert.ok(await shell.waitFor(k.cardBox, 4000), `no ${what}`);
+      const card = await shell.evaluate(k.cardBox);
+      const [left, top] = await k.onBoard(name, box.x1, box.y1);
+      const [right, bottom] = await k.onBoard(name, box.x2, box.y2);
+      assert.ok(card.left >= right || card.right <= left || card.top >= bottom || card.bottom <= top, `the ${what} covers the marks: ${JSON.stringify({ card, marks: { left, top, right, bottom } })}`);
+    },
+  };
+  return k;
+}

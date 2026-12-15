@@ -1,12 +1,13 @@
 /**
  * Which daemon the plugin starts: the vendored one is its own runtime, one candidate of the kit's choice, so a newer
- * shared runtime on the computer starts instead; `daemonBin` names one and skips the choice. Each "runtime" here is a
- * stand-in daemon that says in `daemon.json` which one it is and which Shell folder it was given.
+ * shared runtime on the computer starts instead; it starts from its copy in `<home>/runtime/<version>/`, never from the
+ * plugin folder DSH's plugin manager replaces on an update; `daemonBin` names one and skips the choice. Each "runtime"
+ * here is a stand-in daemon that says in `daemon.json` which one it is, where it is and which Shell folder it was given.
  */
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { afterEach, describe, it } from 'node:test';
 import { daemonStartPlan, ensureDaemon, runtimeInfo } from '@openartifactsai/harness-kit';
 import { PROTOCOL_MAX, PROTOCOL_MIN } from '@openartifactsai/protocol';
@@ -21,7 +22,7 @@ const home = process.env.OPEN_ARTIFACTS_HOME;
 const server = createServer((req, res) => { res.setHeader('content-type', 'application/json'); res.end(JSON.stringify({ openArtifacts: 1 })); });
 server.listen(0, '127.0.0.1', () => {
   mkdirSync(home, { recursive: true });
-  writeFileSync(join(home, 'daemon.json'), JSON.stringify({ url: 'http://127.0.0.1:' + server.address().port, pid: process.pid, token: 't', version: ${JSON.stringify(version)}, which: ${JSON.stringify(name)}, shellDir: process.env.OPEN_ARTIFACTS_SHELL_DIR ?? null }));
+  writeFileSync(join(home, 'daemon.json'), JSON.stringify({ url: 'http://127.0.0.1:' + server.address().port, pid: process.pid, token: 't', version: ${JSON.stringify(version)}, which: ${JSON.stringify(name)}, entry: process.argv[1], shellDir: process.env.OPEN_ARTIFACTS_SHELL_DIR ?? null }));
 });
 `;
 
@@ -63,7 +64,7 @@ async function start(root: string, home: string, config: { daemonBin?: string } 
   const env: NodeJS.ProcessEnv = { ...process.env, OPEN_ARTIFACTS_HOME: home };
   delete env.OPEN_ARTIFACTS_DAEMON_BIN;
   delete env.OPEN_ARTIFACTS_SHELL_DIR;
-  const state = (await ensureDaemon({ ...daemonOptions(config, root, env), home, timeoutMs: 10_000 })) as unknown as { pid: number; which: string; shellDir: string | null };
+  const state = (await ensureDaemon({ ...daemonOptions(config, root, env), home, timeoutMs: 10_000 })) as unknown as { pid: number; which: string; entry: string; shellDir: string | null };
   pids.push(state.pid);
   return state;
 }
@@ -75,7 +76,8 @@ describe('the daemon the plugin starts', () => {
     assert.equal(options.bin, undefined);
     // The runtime is the plugin folder (scripts/open-artifacts.mjs beside vendor/), not vendor/ itself.
     assert.deepEqual(runtimeOf(root), { dir: root, version: '0.13.0', update: 'bundled' });
-    assert.deepEqual(options.own, { dir: root, bin: join(root, 'vendor', 'open-artifacts.mjs'), version: '0.13.0', protocols: { min: PROTOCOL_MIN, max: PROTOCOL_MAX } });
+    // DSH replaces the plugin folder on an update: the runtime starts from its copy.
+    assert.deepEqual(options.own, { dir: root, bin: join(root, 'vendor', 'open-artifacts.mjs'), version: '0.13.0', protocols: { min: PROTOCOL_MIN, max: PROTOCOL_MAX }, copy: true });
     assert.equal(daemonStartPlan({ ...options, home }).override, false);
   });
 
@@ -98,7 +100,22 @@ describe('the daemon the plugin starts', () => {
     assert.ok(files.includes('scripts/open-artifacts.mjs'));
   });
 
-  it('starts the vendored daemon when it is the newest, with its own Shell', async () => {
+  // 2026-12-10: on Windows the daemon, started from the plugin folder, kept DSH's plugin manager from replacing it:
+  // every in-app update failed with EPERM and left only vendor/ (issue #145).
+  it('starts the newest vendored runtime from its copy in the shared folder, not from the plugin folder', async () => {
+    const { root, home } = setUp('0.13.0');
+    shared(home, '0.12.0');
+    mkdirSync(join(root, 'scripts'));
+    writeFileSync(join(root, 'scripts', 'open-artifacts.mjs'), fakeDaemon('launcher', '0.13.0'));
+    writeFileSync(join(root, 'vendor', 'runtime.json'), JSON.stringify({ version: '0.13.0', protocols: { min: PROTOCOL_MIN, max: PROTOCOL_MAX } }));
+    const state = await start(root, home);
+    assert.equal(state.which, 'launcher');
+    assert.equal(relative(join(home, 'runtime', '0.13.0'), state.entry), join('scripts', 'open-artifacts.mjs'));
+    // The copy brings its own Shell: none of the plugin folder's is passed on.
+    assert.equal(state.shellDir, null);
+  });
+
+  it('starts the vendored daemon in place when the plugin folder is no whole runtime to copy, with its own Shell', async () => {
     const { root, home } = setUp('0.13.0');
     shared(home, '0.12.0');
     const state = await start(root, home);

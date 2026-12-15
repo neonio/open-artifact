@@ -108,3 +108,16 @@ describe('a score through a recut', () => {
     assert.equal(playScore(score([]), timeline).duration, 12);
   });
 });
+
+it('preserves the individual gain and pitch on a sound and skips deleted and file-backed cues', () => {
+  const notes = [
+    event(0, 'fx', 'pop', { shift: 7, level: 0.2 }),
+    event(1, 'fx', 'ding', { off: true }),
+    event(1, 'fx', '@file'),
+    event(2, 'fx', 'pop', { level: 0 }),
+  ];
+  const heard = playScore({ events: notes, master: SILENT_MASTER }, identityTimeline(film(4)));
+  assert.equal(heard.sounds.length, 1);
+  assert.equal(heard.sounds[0]?.sound.level, 0.2);
+  assert.equal(heard.sounds[0]?.sound.shift, 7);
+});

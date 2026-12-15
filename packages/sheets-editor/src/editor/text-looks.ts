@@ -4,6 +4,7 @@ import type { EditingMode, UndoOrRedoEffect } from '../state/transitions.ts';
 import type { KeyPress } from '../state/event-reducer.ts';
 import type { WholeCellFormat } from '../model/cell-format.ts';
 import type { CellFormatChoice } from '../i18n/change-labels.ts';
+import { OVERLAY_ATTRIBUTE } from '../kit/layers.tsx';
 /** The font marks of a format: as a cell has them, or as the selected cells share them (`null` where they differ). */
 export interface FormatWithFontMarks {
   font: Pick<SharedCellFormat['font'], FontMark>;
@@ -433,6 +434,40 @@ export function richTextFromLooks(text: string, { stretches, lists }: EntryLooks
     }),
   };
 }
+
+export function watchAttributesInDocument(
+  ownElement: Element,
+  attributes: string[],
+  onChanged: (records: MutationRecord[]) => void,
+): () => void {
+  let page = ownElement.ownerDocument,
+    Observer = page.defaultView?.MutationObserver;
+  if (Observer === void 0) return () => {};
+  let watcher = new Observer(onChanged),
+    watchNode = (node: Node) => {
+      if (node.contains(ownElement)) return;
+      watcher.observe(node, {
+        subtree: !0,
+        childList: !0,
+        ...(attributes.length > 0 && {
+          attributeFilter: attributes,
+        }),
+      });
+    },
+    bodyWatcher = new Observer((records: MutationRecord[]) => {
+      for (let { addedNodes } of records) addedNodes.forEach(watchNode);
+      onChanged(records);
+    });
+  return (
+    page.body.childNodes.forEach(watchNode),
+    bodyWatcher.observe(page.body, {
+      childList: !0,
+    }),
+    () => {
+      (watcher.disconnect(), bodyWatcher.disconnect());
+    }
+  );
+}
 export const FONT_MARKS: readonly FontMark[] = ['bold', 'italic', 'underline', 'strikethrough'];
 export const FONT_MARK_SHORTCUTS: Record<FontMark, FontMarkShortcut> = {
   bold: {
@@ -684,3 +719,32 @@ export const isWholeLookMarked = (looks: EntryLooks, marks: FontMark[]): boolean
         link: null,
       }),
   );
+
+export const supportsCss = (property: string, value: string): boolean => typeof CSS < 'u' && CSS.supports(property, value);
+
+export const IS_FIREFOX_CSS = supportsCss('-moz-appearance', 'none');
+
+export const IS_APPLE_WEBKIT_DESKTOP =
+  /Mac|iPhone|iPad/.test(navigator.platform) && !supportsCss('-webkit-touch-callout', 'none') && typeof CSS < 'u';
+
+export const IS_APPLE_SYSTEM_FONT = IS_APPLE_WEBKIT_DESKTOP && supportsCss('font', '-apple-system-body');
+
+export const HAS_NATIVE_TEXT_SELECTION =
+  IS_APPLE_SYSTEM_FONT || (IS_APPLE_WEBKIT_DESKTOP && !IS_FIREFOX_CSS && !IS_APPLE_SYSTEM_FONT);
+
+export const isPointerPressed = (
+  event: Pick<PointerEvent, 'buttons' | 'pressure' | 'pointerType' | 'width' | 'height'>,
+  isChrome = /Chrome\//.test(navigator.userAgent),
+): boolean => {
+  if (event.buttons === 0 || event.pressure > 0) return event.buttons !== 0;
+  if (event.pointerType === 'touch') return event.width >= 1 || event.height >= 1;
+  return event.pointerType !== 'mouse' || !isChrome;
+};
+
+export const LAYER_ATTRIBUTE = 'data-layer';
+
+export const OPEN_OVERLAYS_SELECTOR = `[${OVERLAY_ATTRIBUTE}][data-open]`;
+
+export const openOverlaysIn = (root: ParentNode): Element[] => [...root.querySelectorAll(OPEN_OVERLAYS_SELECTOR)];
+
+export const doesOverlayAssist = (overlay: Element): boolean => ['assists', 'beside'].includes(overlay.getAttribute(LAYER_ATTRIBUTE) ?? 'takes');

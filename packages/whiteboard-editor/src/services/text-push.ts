@@ -5,6 +5,7 @@
  * they are taken back first.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { elementLayoutBox, moveElements, planTextPush, textPushGrowth, type ElementId, type TextPushPlan } from '@openartifactsai/whiteboard-core';
 import { editCoalesceKey } from '../elements/TextEditor.tsx';
 import { useBoard } from '../state/board.ts';
@@ -25,7 +26,7 @@ function pushTo(push: ActivePush, growth: number): void {
   const delta = growth - push.applied;
   if (delta === 0) return;
   const frames = push.plan.frames.map((frame) => ({ ...frame, y: frame.y + push.applied }));
-  editContent((content) => moveElements(content, push.plan.ids, 0, delta, frames), { label: 'Edit text', coalesce: editCoalesceKey(push.plan.id) });
+  editContent((content) => moveElements(content, push.plan.ids, 0, delta, frames), { label: uiText('Edit text'), coalesce: editCoalesceKey(push.plan.id) });
   push.applied = growth;
 }
 

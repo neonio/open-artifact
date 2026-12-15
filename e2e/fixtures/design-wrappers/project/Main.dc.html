@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Print shop</title><script src="./support.js"></script></head>
+<body>
+<x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<main style="background:#f9f6ef;color:#213f36;font:18px system-ui;padding:24px;min-height:796px">
+  <sc-if value="{{ home }}" hint-placeholder-val="{{ true }}">
+    <button onClick="{{ showCart }}">Bag ({{ count }})</button>
+    <h1>Studio prints</h1>
+    <button onClick="{{ showDetail }}">After Rain</button>
+  </sc-if>
+  <sc-if value="{{ detail }}" hint-placeholder-val="{{ false }}">
+    <button onClick="{{ showHome }}">Back to prints</button>
+    <h1>After Rain</h1>
+    <p>Screen print on cotton paper · $36</p>
+    <button onClick="{{ add }}">Add to bag</button>
+  </sc-if>
+  <sc-if value="{{ cart }}" hint-placeholder-val="{{ false }}">
+    <h1>Your bag</h1>
+    <p>After Rain × {{ count }}</p>
+    <button onClick="{{ showHome }}">Continue shopping</button>
+  </sc-if>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844},"screen":{"editor":null}}'>
+class Component extends DCLogic {
+  state = { screen: this.props.screen ?? 'home', count: this.props.screen === 'cart' ? 1 : 0 };
+  renderVals() {
+    const { screen, count } = this.state;
+    return {
+      home: screen === 'home', detail: screen === 'detail', cart: screen === 'cart', count,
+      showHome: () => this.setState({ screen: 'home' }),
+      showDetail: () => this.setState({ screen: 'detail' }),
+      showCart: () => this.setState({ screen: 'cart' }),
+      add: () => this.setState({ screen: 'cart', count: count + 1 })
+    };
+  }
+}
+</script>
+</body></html>

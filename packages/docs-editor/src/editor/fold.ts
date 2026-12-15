@@ -3,8 +3,9 @@
  * the viewer's own, kept by the heading's id for the page's life.
  */
 import type { Node as PMNode } from 'prosemirror-model';
-import { type Command, type EditorState, Plugin, PluginKey } from 'prosemirror-state';
+import { type Command, type EditorState, Plugin, PluginKey, TextSelection } from 'prosemirror-state';
 import { Decoration, DecorationSet, type EditorView } from 'prosemirror-view';
+import { announce, isApplePlatform } from '@openartifactsai/editor-kit';
 import { schema } from './schema.ts';
 
 export const foldKey = new PluginKey<ReadonlySet<string>>('docFold');
@@ -15,29 +16,30 @@ export function foldedIds(state: EditorState): ReadonlySet<string> {
   return foldKey.getState(state) ?? new Set();
 }
 
-/** The folded heading that hides `pos`, if one does: the outermost, which is the one in sight. */
+function boundary(node: PMNode, level: number): boolean {
+  const heading = levelOf(node);
+  return node.type === schema.nodes.pending || node.attrs.footnote != null || (heading > 0 && heading <= level);
+}
+
+function sectionAt(doc: PMNode, index: number): boolean {
+  if (index + 1 >= doc.childCount) return false;
+  const heading = doc.child(index);
+  const level = levelOf(heading);
+  return !!level && !!heading.attrs.bid && !!heading.textContent.trim() && !boundary(doc.child(index + 1), level);
+}
+
+/** The outermost folded section containing this position. */
 export function foldHiding(state: EditorState, pos: number): string | null {
   const folded = foldedIds(state);
   if (!folded.size) return null;
   const { doc } = state;
-  const index = doc.resolve(pos).index(0);
-  let hiding = 0;
-  let by: string | null = null;
-  for (let at = 0; at <= index && at < doc.childCount; at++) {
-    const node = doc.child(at);
-    const level = levelOf(node);
-    if (hiding && level && level <= hiding) {
-      hiding = 0;
-      by = null;
-    }
-    if (hiding) {
-      if (at === index) return by;
-      continue;
-    }
-    if (level && node.attrs.bid && folded.has(node.attrs.bid as string)) {
-      hiding = level;
-      by = node.attrs.bid as string;
-    }
+  const at = doc.resolve(pos).index(0);
+  let hiddenBy: PMNode | null = null;
+  for (let index = 0; index <= at && index < doc.childCount; index++) {
+    const node = doc.child(index);
+    if (hiddenBy && boundary(node, levelOf(hiddenBy))) hiddenBy = null;
+    if (at === index) return hiddenBy?.attrs.bid ?? null;
+    if (!hiddenBy && folded.has(node.attrs.bid) && sectionAt(doc, index)) hiddenBy = node;
   }
   return null;
 }
@@ -51,33 +53,56 @@ export function headingPos(doc: PMNode, bid: string): number | null {
   return found;
 }
 
+function foldButton(view: EditorView, bid: string, closed: boolean): HTMLButtonElement {
+  const button = view.dom.ownerDocument.createElement('button');
+  button.type = 'button';
+  button.className = 'doc-fold-button';
+  button.contentEditable = 'false';
+  button.title = closed ? 'Expand section' : 'Collapse section';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-expanded', String(!closed));
+  if (view.editable) button.setAttribute('aria-keyshortcuts', isApplePlatform() ? 'Meta+Alt+Enter' : 'Control+Alt+Enter');
+  const toggle = () => {
+    const focused = button.matches(':focus');
+    toggleFold(bid)(view.state, view.dispatch);
+    const pos = headingPos(view.state.doc, bid);
+    if (focused && pos !== null) (view.nodeDOM(pos) as HTMLElement | null)?.querySelector<HTMLButtonElement>('.doc-fold-button')?.focus({ preventScroll: true });
+  };
+  button.onmousedown = event => event.preventDefault();
+  button.onclick = event => {
+    event.stopPropagation();
+    toggle();
+  };
+  // Native buttons activate on Space up or Enter down. Suppress held Enter and keep the editor off those keys.
+  button.onkeydown = event => {
+    if (event.key === 'Enter' && event.repeat) event.preventDefault();
+    if (!view.editable || (event.key !== 'Tab' && event.key !== 'Escape')) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const pos = headingPos(view.state.doc, bid);
+    if (pos === null) return;
+    const { doc, tr } = view.state;
+    view.dispatch(tr.setSelection(TextSelection.create(doc, pos + doc.nodeAt(pos)!.nodeSize - 1)).setMeta('addToHistory', false));
+    view.focus();
+  };
+  return button;
+}
+
 function decorations(doc: PMNode, folded: ReadonlySet<string>): DecorationSet {
   const decos: Decoration[] = [];
   let hiding = 0;
-  doc.forEach((node, pos) => {
-    const level = levelOf(node);
-    if (hiding && level && level <= hiding) hiding = 0;
+  doc.forEach((node, pos, index) => {
+    if (hiding && boundary(node, hiding)) hiding = 0;
     if (hiding) {
       decos.push(Decoration.node(pos, pos + node.nodeSize, { class: 'doc-folded-away' }));
-      return;
-    }
-    if (level) {
-      const isFolded = !!node.attrs.bid && folded.has(node.attrs.bid);
-      decos.push(Decoration.node(pos, pos + node.nodeSize, { class: isFolded ? 'doc-heading doc-heading-folded' : 'doc-heading' }));
-      if (node.attrs.bid) {
-        const label = (isFolded ? 'Expand section, ' : 'Collapse section, ') + node.textContent;
-        decos.push(Decoration.widget(pos + 1, view => {
-          const button = view.dom.ownerDocument.createElement('button');
-          button.type = 'button';
-          button.className = 'doc-fold-button';
-          button.setAttribute('aria-label', label);
-          button.setAttribute('aria-expanded', String(!isFolded));
-          button.onmousedown = event => event.preventDefault();
-          button.onclick = () => toggleFold(node.attrs.bid)(view.state, view.dispatch);
-          return button;
-        }, { side: -1, key: node.attrs.bid + ':' + label, stopEvent: () => true, ignoreSelection: true }));
-      }
-      if (isFolded) hiding = level;
+    } else if (sectionAt(doc, index)) {
+      const id: string = node.attrs.bid;
+      const closed = folded.has(id);
+      if (closed) hiding = levelOf(node);
+      decos.push(Decoration.node(pos, pos + node.nodeSize, { class: closed ? 'doc-heading doc-heading-folded' : 'doc-heading' }));
+      decos.push(Decoration.widget(pos + 1, view => foldButton(view, id, closed), {
+        side: -1, key: id + ':' + closed, stopEvent: () => true, ignoreSelection: true,
+      }));
     }
   });
   return DecorationSet.create(doc, decos);
@@ -118,7 +143,20 @@ export function foldPlugin(): Plugin<ReadonlySet<string>> {
 export const toggleFold =
   (bid: string): Command =>
   (state, dispatch) => {
-    if (dispatch) dispatch(state.tr.setMeta(foldKey, bid));
+    const { doc, selection } = state;
+    const start = headingPos(doc, bid);
+    if (start === null) return false;
+    const index = doc.resolve(start).index(0);
+    if (!sectionAt(doc, index)) return false;
+    if (!dispatch) return true;
+    const tr = state.tr.setMeta(foldKey, bid).setMeta('addToHistory', false);
+    const end = start + doc.child(index).nodeSize;
+    if (!foldedIds(state).has(bid) && selection.to >= end) {
+      let limit = end;
+      for (let i = index + 1; i < doc.childCount && !boundary(doc.child(i), levelOf(doc.child(index))); i++) limit += doc.child(i).nodeSize;
+      if (selection.from < limit) tr.setSelection(TextSelection.create(doc, end - 1));
+    }
+    dispatch(tr);
     return true;
   };
 
@@ -140,5 +178,7 @@ export const toggleFoldHere: Command = (state, dispatch) => {
   if ($from.depth !== 1) return false;
   const node = $from.parent;
   if (!levelOf(node) || !node.attrs.bid) return false;
-  return toggleFold(node.attrs.bid)(state, dispatch);
+  const changed = toggleFold(node.attrs.bid)(state, dispatch);
+  if (changed && dispatch) announce(foldedIds(state).has(node.attrs.bid) ? 'Section expanded' : 'Section collapsed');
+  return changed;
 };

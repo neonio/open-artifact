@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { namedRangeMessages } from '../messages/named-ranges.ts';
+import { autocompleteFunctionsHeading, autocompleteColumnsHeading } from '../messages/formula-autocomplete.ts';
 import { askTooLong } from '@openartifactsai/editor-kit';
 import { cleanAskWords } from '../agent/ask-words.ts';
 import type { ChatWithAgent } from '../agent/chat-with-agent.ts';
 import type { SheetController } from '../state/controller.ts';
-import type { SelectionForAgent } from '../state/initial-state.ts';
+import type { FunctionListColumn, FunctionListNamedRange, SelectionForAgent } from '../state/initial-state.ts';
 /** Asks the agent in the person's words about the cells, with what was pressed; resolves to whether the chat took it. */
 export function askAgentInWords(
   controller: Pick<SheetController, 'isEventUnfinished'>,
@@ -90,12 +92,56 @@ export function LiveAnnouncer(announcement: LiveAnnouncerProps) {
         <p key={saying.id}>{saying.words}</p>,
     )}</div>;
 }
+
+/** A row of the function list other than a function's name. */
+export type FunctionListPlaceRow = FunctionListColumn | FunctionListNamedRange;
+/** A run of rows of one kind in the function list, under one heading. */
+export interface FunctionListGroup {
+  key: string;
+  heading: string | null;
+  from: number;
+  to: number;
+}
+/** Splits the rows into runs of one kind; a kind that comes back gets a key of its own. */
+export function functionListGroups(rows: readonly FunctionListPlaceRow[]): FunctionListGroup[] {
+  let groups: FunctionListGroup[] = [];
+  for (let [index, row] of rows.entries()) {
+    let [kind, last] = [functionRowKind(row), groups.at(-1)];
+    if (last !== void 0 && kind === functionRowKind(rows[last.from] ?? row)) last.to = index + 1;
+    else {
+      let key = groups.some((group) => group.key === kind) ? `${kind}-again` : kind;
+      groups.push({
+        key,
+        heading: functionRowHeading(row),
+        from: index,
+        to: index + 1,
+      });
+    }
+  }
+  return groups;
+}
 export const OLD_SAYING_KEEP_MS = 1000;
 export const NO_SAYINGS: Sayings = {
   now: null,
   before: null,
   count: 0,
 };
+
+/** The heading over a row: tables offered by name go with the functions, and parts of a table offered by a word have none. */
+export const functionRowHeading = (row: FunctionListPlaceRow): string | null =>
+  !('columnId' in row)
+    ? namedRangeMessages.namedRanges()
+    : row.partOfTable === 'byName'
+      ? autocompleteFunctionsHeading()
+      : row.partOfTable === 'byWord'
+        ? null
+        : autocompleteColumnsHeading();
+
+export const functionRowKind = (row: FunctionListPlaceRow): string => ('columnId' in row ? (row.partOfTable ?? 'column') : 'namedRange');
+
+/** The cells a row stands for, shown beside its name; none for a table offered by name. */
+export const functionRowCells = (row: FunctionListPlaceRow): string | null =>
+  !('columnId' in row) ? row.cells : row.partOfTable === 'byName' ? null : (row.table ?? row.cells);
 export const PRESSED_ASK_WORDS_MAX_CHARS = 60;
 export const lastAskInWordsAtMs = new WeakMap<object, number>();
 export const ASK_IN_WORDS_AGAIN_GAP_MS = 4000;

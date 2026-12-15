@@ -7,7 +7,8 @@
  * at once.
  */
 
-import { elementChildren, elementPath, type TemplateModel } from '@openartifactsai/dc';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { contains, elementChildren, elementPath, resolveElement, type TemplateModel } from '@openartifactsai/dc';
 import { isLockedObject, type Rect } from '@openartifactsai/design-core';
 import { toast } from '@openartifactsai/ui';
 import {
@@ -30,10 +31,11 @@ import { isElementLocked } from '../lib/locks.ts';
 import type { Address } from '../lib/ops.ts';
 import { elementsIn } from '../lib/selection.ts';
 import { useDocument } from '../state/document.ts';
-import { NO_SELECTION, useView, type ElementSelection } from '../state/view.ts';
+import { NO_SELECTION, useView, type ElementSelection, type Tool } from '../state/view.ts';
 import { templateOf } from './agent.ts';
 import { announce } from './announce.ts';
-import { edit, startTextEdit, tryEdit } from './commands.ts';
+import { fitRect } from './viewport.ts';
+import { addBoard, addNote, edit, startTextEdit, tryEdit, viewportCenter } from './commands.ts';
 import { boardApi, frameOf } from './frames.ts';
 import { refuseLocked } from './locks.ts';
 import { idMaker } from './paste-into.ts';
@@ -202,12 +204,25 @@ export function drawInBoard(board: string, draw: BoardDraw): boolean {
   const items = place(board, landing, html, PLACE_FAILED);
   if (!items) return false;
   if (draw.tool === 'text' && items[0]) editWhenShown(board, items[0]);
+  if (draw.tool === 'table' && items[0]) editFirstCell(board, items[0]);
   return true;
 }
 
-/** Starts editing the new text once the artboard shows it, its words selected. */
-function editWhenShown(board: string, item: ElementSelection): void {
-  placedText = { board, tid: item.tid };
+/** A new table: its first heading is selected and opened for typing, its words selected. */
+function editFirstCell(board: string, table: ElementSelection): void {
+  const source = useDocument.getState().boards[board]?.source;
+  const model = source ? templateOf(source) : null;
+  const element = model ? resolveElement(model, table.tid, table.path) : null;
+  const first = element ? model!.elements.find((each) => (each.tag === 'th' || each.tag === 'td') && contains(element, each)) : undefined;
+  if (!model || !first) return;
+  const cell = { tid: model.tidOf.get(first)!, path: elementPath(model, first), instance: 0 };
+  useView.getState().select({ kind: 'elements', board, items: [cell] });
+  editWhenShown(board, cell, false);
+}
+
+/** Starts editing the new text once the artboard shows it, its words selected; emptied, new text goes again (`removeEmpty`). */
+function editWhenShown(board: string, item: ElementSelection, removeEmpty = true): void {
+  if (removeEmpty) placedText = { board, tid: item.tid };
   const started = performance.now();
   const attempt = (): void => {
     const view = useView.getState();
@@ -265,4 +280,79 @@ export function drawPenInBoard(board: string, stroke: BoardStroke, pen: { width:
     return false;
   }
   return place(board, landing, html, PATH_FAILED) !== null;
+}
+
+/** Said once a note or text picked with Enter is in place. */
+export const KEYBOARD_ADDED = { sticky: uiText('Note added. Type your text.'), title: uiText('Text added. Type your text.') } as const;
+
+/** A sticky note's width as it is placed. */
+const STICKY_WIDTH = 240;
+
+/** The topmost artboard on the current page holding a world point. */
+function boardAtPoint(point: { x: number; y: number }): string | null {
+  const { canvas } = useDocument.getState();
+  const first = canvas.pages[0]?.id ?? null;
+  const page = useView.getState().page ?? first;
+  for (const path of [...canvas.order].reverse()) {
+    const entry = canvas.boards[path];
+    if (!entry || (entry.page ?? first) !== page) continue;
+    if (point.x >= entry.x && point.x <= entry.x + entry.w && point.y >= entry.y && point.y <= entry.y + entry.h) return path;
+  }
+  return null;
+}
+
+/**
+ * The Note or Text tool picked with Enter: it goes in the middle of the
+ * view at once, ready to type in (a text over an artboard goes into it),
+ * and the Select tool comes back.
+ */
+export function addFromKeyboard(tool: 'sticky' | 'title'): boolean {
+  if (useDocument.getState().readOnly) return false;
+  const center = viewportCenter();
+  useView.getState().setTool('select');
+  const board = tool === 'title' ? boardAtPoint(center) : null;
+  if (board && drawsInside(board)) {
+    const entry = useDocument.getState().canvas.boards[board]!;
+    if (!drawInBoard(board, { tool: 'text', press: { x: Math.round(center.x - entry.x), y: Math.round(center.y - entry.y) }, box: null })) return false;
+  } else if (!addNote(tool === 'title' ? 'title1' : 'sticky', tool === 'sticky' ? { x: center.x - STICKY_WIDTH / 2, y: center.y } : center)) {
+    return false;
+  }
+  announce(KEYBOARD_ADDED[tool]);
+  return true;
+}
+
+const shapeNames = { rect: uiText('Rectangle'), oval: uiText('Ellipse'), line: uiText('Line'), arrow: uiText('Arrow'), section: uiText('Section') } as const;
+
+/** Keyboard drawing uses the visible center as the pointer. */
+export function placeWithEnter(tool: Tool): boolean {
+  if (useDocument.getState().readOnly) return false;
+  if (tool === 'title' || tool === 'sticky') return addFromKeyboard(tool);
+  const center = viewportCenter();
+  const view = useView.getState();
+  if (tool === 'board') {
+    const name = addBoard({ x: center.x - 640, y: center.y - 400 });
+    if (!name) return false;
+    const title = useDocument.getState().canvas.boards[name]?.title || name.replace(/\.dc\.html$/, '');
+    announce(uiFormat`Artboard \u201c${title}\u201d added and selected. Arrow keys move it.`);
+  } else {
+    if (tool !== 'rect' && tool !== 'oval' && tool !== 'line' && tool !== 'arrow' && tool !== 'section') return false;
+    const board = tool === 'section' ? null : boardAtPoint(center);
+    const { w, h } = tool === 'section' ? { w: 1200, h: 800 } : CLICK_SIZES[tool];
+    const at = { x: center.x - w / 2, y: center.y - h / 2 };
+    let inside = '';
+    if (board && tool !== 'section' && drawsInside(board)) {
+      const item = useDocument.getState().canvas.boards[board]!;
+      if (!drawInBoard(board, { tool, press: { x: at.x - item.x, y: at.y - item.y }, box: null })) return true;
+      inside = item.title || board.replace(/\.dc\.html$/, '');
+    } else {
+      if (tool === 'section') view.setCamera(fitRect({ ...at, w, h }, 82, view.camera.zoom));
+      addNote(tool, at, tool === 'line' || tool === 'arrow' ? { points: [[0, 0], [w, h]] } : { w, h });
+    }
+    announce(inside
+      ? uiFormat`${shapeNames[tool]} added to \u201c${inside}\u201d and selected. Arrow keys move it.`
+      : uiFormat`${shapeNames[tool]} added and selected. Arrow keys move it.`);
+  }
+  view.setTool('select');
+  document.querySelector<HTMLElement>('[data-canvas-surface]')?.focus({ preventScroll: true });
+  return true;
 }

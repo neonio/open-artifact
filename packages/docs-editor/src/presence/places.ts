@@ -4,6 +4,7 @@
  * spot after anyone's concurrent edits.
  */
 import type { Block, DocState } from '@openartifactsai/docs-core';
+import type { AgentStatus, CommentThread } from '@openartifactsai/runtime';
 import { normalizePeerColor, peerValue, type PublishedPeerColor } from '@openartifactsai/editor-kit';
 import type { Node as PMNode } from 'prosemirror-model';
 import { NodeSelection, type Selection } from 'prosemirror-state';
@@ -94,6 +95,43 @@ export function blockRange(doc: PMNode, bid: string): { from: number; to: number
     return !node.isTextblock;
   });
   return found;
+}
+
+/** How long after a thread's newest message the request that sent it is stamped at most, ms. */
+const SENT_WITHIN_MS = 10_000;
+
+/**
+ * The thread the agent works on now: the one it took last (`requests` in the `taken` state), with when it took it
+ * (`since`, ms). A request names its thread by id when the host sends threads as such (`kind: "thread"`); a doc's
+ * comment is sent as a request of its own, stamped as its newest message was sent, so it is the open thread waiting on
+ * the agent whose newest message came just before. Else the open thread the agent has (`delivered`, not left in its
+ * conversation for the person to send) whose newest message is the latest, since then. `null` when it has none.
+ */
+export function workingThread(threads: readonly CommentThread[], requests: AgentStatus['requests']): { id: string; since: number } | null {
+  const open = new Map(threads.filter(thread => thread.status === 'open').map(thread => [thread.id, thread] as const));
+  const waiting = [...open.values()].filter(thread => (thread.agent?.status === 'pending' || thread.agent?.status === 'delivered') && !thread.agent.drafted);
+  const sentAt = (thread: CommentThread): number => Date.parse(thread.messages.at(-1)?.at ?? '') || 0;
+  const newest = (list: readonly CommentThread[]) => list.reduce((last, thread) => (sentAt(thread) >= sentAt(last) ? thread : last));
+  const taken = (requests ?? []).filter(request => request.state === 'taken').sort((a, b) => (a.at < b.at ? 1 : a.at > b.at ? -1 : 0));
+  for (const request of taken) {
+    const at = Date.parse(request.at) || 0;
+    if (request.kind === 'thread') {
+      if (open.has(request.id)) return { id: request.id, since: at };
+      continue;
+    }
+    if (!at) continue;
+    const sent = waiting.filter(thread => at - sentAt(thread) >= -1_000 && at - sentAt(thread) <= SENT_WITHIN_MS);
+    if (sent.length) return { id: newest(sent).id, since: at };
+  }
+  const delivered = waiting.filter(thread => thread.agent?.status === 'delivered');
+  if (!delivered.length) return null;
+  const thread = newest(delivered);
+  return { id: thread.id, since: sentAt(thread) };
+}
+
+/** The id of {@link workingThread}. */
+export function workingThreadOf(threads: readonly CommentThread[], requests: AgentStatus['requests']): string | null {
+  return workingThread(threads, requests)?.id ?? null;
 }
 
 /** Where the agent's caret sits after a write: the end of the last text block, in reading order, that it changed. */

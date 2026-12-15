@@ -3,6 +3,7 @@
  * its previews are kept under, the films the previews draw, and the cards with their names and the one on show.
  */
 
+import { videoFlags } from '../host/flags.ts';
 import {
   COLORS_SETTINGS,
   EMPTY_RECOLORED_RECORD,
@@ -100,7 +101,7 @@ export function readPaletteSources(film: Pick<Film, 'script' | 'modules'>): Pale
       schemes: deriveHueGroups(sources),
       written: collectSourceColors(sources),
       scenes: readScenePalettes(sources),
-      named: COLORS_SETTINGS.rows ? baseCssColors(sources, COLORS_SETTINGS.most) : [],
+      named: videoFlags().colorRows ? baseCssColors(sources, COLORS_SETTINGS.most) : [],
     };
   } catch {
     return NO_PALETTE_SOURCES;

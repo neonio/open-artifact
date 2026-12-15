@@ -8,23 +8,23 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { tableCellPaints, tableFromGrid, tableHeatPaint, type TableElement } from '@openartifactsai/whiteboard-core';
 import { tableTintDividers } from '../src/export/look.ts';
-import { HEAT_NEEDS_NUMBERS, TABLE_TINT_MESSAGES, heatChangeMessage, heatColorFor, heatRampGradient, heatRefusal, takesRowHeat } from '../src/lib/table-heat.ts';
+import { cellPaintDescription, tableColorKey, HEAT_NEEDS_NUMBERS, TABLE_TINT_MESSAGES, heatChangeMessage, heatColorFor, heatRampGradient, heatRefusal, takesRowHeat } from '../src/lib/table-heat.ts';
 
 /** A table with a header row: rows r1… and columns c1… from the grid. */
 const table = (grid: string[][], extra: Partial<TableElement> = {}): TableElement => ({ type: 'table', id: 't1', x: 0, y: 0, head: true, color: 'white', ...tableFromGrid(grid), ...extra });
 
 describe('heatChangeMessage', () => {
   it('says a heat map was added, recolored or removed', () => {
-    assert.equal(heatChangeMessage(undefined, 'cols', 'c1', 'blue'), TABLE_TINT_MESSAGES.heatAdded);
-    assert.equal(heatChangeMessage({ cols: { c2: 'pink' } }, 'cols', 'c1', 'blue'), TABLE_TINT_MESSAGES.heatAdded);
-    assert.equal(heatChangeMessage({ cols: { c1: 'pink' } }, 'cols', 'c1', 'blue'), TABLE_TINT_MESSAGES.heatColor);
+    assert.equal(heatChangeMessage(undefined, 'cols', 'c1', 'blue'), 'Heat map added: Blue');
+    assert.equal(heatChangeMessage({ cols: { c2: 'pink' } }, 'cols', 'c1', 'blue'), 'Heat map added: Blue');
+    assert.equal(heatChangeMessage({ cols: { c1: 'pink' } }, 'cols', 'c1', 'blue'), 'Heat map color: Blue');
     assert.equal(heatChangeMessage({ cols: { c1: 'pink' } }, 'cols', 'c1', ''), TABLE_TINT_MESSAGES.heatRemoved);
   });
 
   it('says the other axis lost its heat maps', () => {
     assert.equal(heatChangeMessage({ cols: { c1: 'pink' } }, 'rows', 'r2', 'blue'), 'Row heat map added. Column heat maps removed.');
     assert.equal(heatChangeMessage({ rows: { r2: 'pink' } }, 'cols', 'c1', 'blue'), 'Column heat map added. Row heat maps removed.');
-    assert.equal(heatChangeMessage({ rows: {} }, 'cols', 'c1', 'blue'), TABLE_TINT_MESSAGES.heatAdded);
+    assert.equal(heatChangeMessage({ rows: {} }, 'cols', 'c1', 'blue'), 'Heat map added: Blue');
   });
 });
 
@@ -83,5 +83,27 @@ describe('tableTintDividers', () => {
       r2: { c1: { right: false, bottom: true } },
       r3: { c1: { right: false, bottom: true } },
     });
+  });
+});
+
+describe('reading colored cells', () => {
+  it('announces actual fill and strength, including end points', () => {
+    assert.equal(cellPaintDescription('peach', { color: 'pink', level: 0.8 }), 'Fill color: Orange');
+    assert.equal(cellPaintDescription(undefined, undefined), undefined);
+    assert.deepEqual([0, 0.29, 0.5, 0.8, 1].map(level => cellPaintDescription(undefined, { color: 'blue', level })),
+      ['lowest', 'low', 'middle', 'high', 'highest'].map(word => `Heat map: Blue, ${word}`));
+  });
+  it('names heat and groups fills once per line, omitting header paint', () => {
+    const grid = table([['Team', 'Budget'], ['A', '2'], ['B', '9']], {
+      heat: { cols: { c2: 'green' } }, fills: { r1: { c1: 'pink' }, r2: { c1: 'yellow' }, r3: { c1: 'yellow' } },
+    });
+    assert.equal(tableColorKey(grid), 'Heat map Green: \u201cBudget\u201d. Fill Yellow: \u201cTeam\u201d.');
+    assert.equal(tableColorKey({ ...grid, fills: { r2: { c1: 'pink', c2: 'pink' } } }), 'Heat map Green: \u201cBudget\u201d. Fill Pink: row 2.');
+  });
+  it('does not recite a long grid or count a strip twice', () => {
+    const grid = table([['id', 'name'], ...Array.from({ length: 10 }, () => ['a', 'b'])], {
+      fills: Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`r${i + 2}`, { c1: 'blue', c2: 'blue' }])),
+    });
+    assert.match(tableColorKey(grid), /row 9\. 2 more colored places\.$/);
   });
 });

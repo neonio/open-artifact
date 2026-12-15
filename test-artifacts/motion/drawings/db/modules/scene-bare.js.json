@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('bare', W.sheet({ tile: false, pick: 3, mark: 'check', was: 'clock' }));"}

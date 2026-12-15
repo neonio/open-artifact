@@ -1,5 +1,5 @@
-/** The font menu at the foot of the page: a Headings list and a Text list, each with its chosen font and, when long, a search. */
-import { ChromeButton, ChromeMenu, ChromeMenuItem, ChromeMenuLabel, ChromeMenuSeparator, ChromeSubmenu } from '@openartifactsai/editor-kit/react';
+/** "Font styles" in the More menu at the foot of the page: which part of the doc a font is for, the fonts, and, when long, a search. */
+import { ChromeMenuItem, ChromeMenuLabel, ChromeMenuSegments, ChromeMenuSeparator, ChromeSubmenu } from '@openartifactsai/editor-kit/react';
 import type { DocFont } from '@openartifactsai/docs-core';
 import { Search, Type } from 'lucide-react';
 import { Fragment, type KeyboardEvent, type ReactNode, useState } from 'react';
@@ -8,10 +8,13 @@ import { writeDisplay } from './display.ts';
 import { type FontChoice, fontLists, fontName, isSearchable, matchFonts } from './font-lists.ts';
 
 type FontKey = 'headingFont' | 'textFont';
+type FontTab = 'all' | 'headings' | 'body';
 
-const GROUPS: ReadonlyArray<{ key: FontKey; label: string; testid: string }> = [
-  { key: 'headingFont', label: 'Headings', testid: 'doc-font-headings' },
-  { key: 'textFont', label: 'Text', testid: 'doc-font-text' },
+/** Which fonts a tab sets: All sets both, so headings and body match. */
+const TABS: ReadonlyArray<{ tab: FontTab; label: string; keys: readonly FontKey[] }> = [
+  { tab: 'all', label: 'All', keys: ['headingFont', 'textFont'] },
+  { tab: 'headings', label: 'Headings', keys: ['headingFont'] },
+  { tab: 'body', label: 'Body', keys: ['textFont'] },
 ];
 
 const KIND_CLASS: Partial<Record<DocFont, string>> = {
@@ -30,61 +33,89 @@ function FontLabel({ font }: { font: FontChoice }): ReactNode {
   );
 }
 
-export function FontControl(): ReactNode {
+/** The fonts the row says it has: one name, or the headings' and the body's when they differ. */
+export function fontSummary(display: Pick<DocDisplay, FontKey>): string {
+  return display.headingFont === display.textFont ? fontName(display.textFont) : `${fontName(display.headingFont)}, ${fontName(display.textFont)}`;
+}
+
+/** "Font styles" in the More menu at the foot of the page: a font for all the text, for headings or for body text. */
+export function FontStylesSubmenu(): ReactNode {
   const writable = useDocs(state => state.writable);
   const display = useDisplay();
-  // What each list offers, fixed while the menu is open so picking a font doesn't move the rows.
-  const [listed, setListed] = useState<Pick<DocDisplay, FontKey>>(display);
+  const [tab, setTab] = useState<FontTab>('all');
+  // What the list offers, fixed while the menu is open so picking a font doesn't move the rows.
+  const [listed] = useState<Pick<DocDisplay, FontKey>>(() => ({ headingFont: display.headingFont, textFont: display.textFont }));
   if (!writable) return null;
-  const trigger = (
-    <ChromeButton square aria-label="Font" className="data-[popup-open]:bg-chrome-hover" data-testid="doc-font-button">
-      <Type className="size-4" strokeWidth={1.75} />
-    </ChromeButton>
-  );
+  const { keys, label } = TABS.find(each => each.tab === tab)!;
+  const mixed = keys.some(key => display[key] !== display[keys[0]!]);
+  const hint = (font: DocFont) => (!mixed ? undefined : font === display.headingFont ? 'Headings' : font === display.textFont ? 'Body' : undefined);
+  const lists = mergeLists(fontLists(listed.textFont), fontLists(listed.headingFont));
   return (
-    <ChromeMenu
-      trigger={trigger}
-      tip={{ label: 'Font', side: 'top' }}
-      side="top"
-      align="start"
-      onOpenChange={open => {
-        if (open) setListed({ headingFont: display.headingFont, textFont: display.textFont });
+    <FontSubmenu
+      label="Font styles"
+      says={fontSummary(display)}
+      listName={label}
+      header={<ChromeMenuSegments label="Font for" value={tab} options={TABS.map(each => ({ value: each.tab, label: each.label }))} onChange={setTab} />}
+      lists={lists}
+      chosen={mixed ? null : display[keys[0]!]}
+      hint={hint}
+      onPick={font => {
+        for (const key of keys) void writeDisplay(key, font);
       }}
-    >
-      {GROUPS.map(({ key, label, testid }) => (
-        <FontSubmenu key={key} label={label} lists={fontLists(listed[key])} chosen={display[key]} onPick={font => void writeDisplay(key, font)} testid={testid} />
-      ))}
-    </ChromeMenu>
+      testid="doc-font-row"
+    />
   );
+}
+
+/** One list from two, keeping the first's order and adding what only the second has (Mono, when one of them uses it). */
+function mergeLists(first: FontChoice[][], second: FontChoice[][]): FontChoice[][] {
+  const seen = new Set(first.flat().map(each => each.font));
+  return first.map((list, index) => [...list, ...(second[index] ?? []).filter(each => !seen.has(each.font))]);
 }
 
 interface FontSubmenuProps {
   label: string;
+  /** The fonts in use, shown at the end of the row. */
+  says: string;
+  /** What the list is for, read out with it. */
+  listName: string;
+  /** Rows above the search and the list. */
+  header?: ReactNode;
   lists: FontChoice[][];
-  chosen: DocFont;
+  /** The checked font; null when the fonts it would set differ. */
+  chosen: DocFont | null;
+  /** A note beside a font, saying where it is used. */
+  hint?(font: DocFont): string | undefined;
   onPick(font: DocFont): void;
   testid: string;
 }
 
-function FontSubmenu({ label, lists, chosen, onPick, testid }: FontSubmenuProps): ReactNode {
+function FontSubmenu({ label, says, listName, header, lists, chosen, hint, onPick, testid }: FontSubmenuProps): ReactNode {
   const [query, setQuery] = useState('');
   const searchable = isSearchable(lists);
   const item = (font: FontChoice) => (
     <ChromeMenuItem key={font.font} checked={font.font === chosen} closeOnClick={false} onSelect={() => onPick(font.font)}>
-      <FontLabel font={font} />
+      <span className="flex min-w-0 flex-1 items-center gap-3">
+        <span className="min-w-0 flex-1 truncate">
+          <FontLabel font={font} />
+        </span>
+        {hint?.(font.font) ? <span className="shrink-0 text-[12px] text-chrome-muted">{hint(font.font)}</span> : null}
+      </span>
     </ChromeMenuItem>
   );
   const matched = query.trim() ? matchFonts(lists, query) : null;
   return (
     <ChromeSubmenu
+      icon={<Type className="size-4" strokeWidth={1.75} />}
       label={
         <span className="flex min-w-0 items-center gap-3" data-testid={testid}>
           <span className="flex-1">{label}</span>
-          <span className="max-w-30 truncate text-[12px] text-chrome-muted">{fontName(chosen)}</span>
+          <span className="max-w-30 truncate text-[12px] text-chrome-muted">{says}</span>
         </span>
       }
-      className="max-h-[min(420px,var(--available-height))] min-w-[200px] overflow-y-auto"
+      className="max-h-[min(420px,var(--available-height))] min-w-[220px] overflow-y-auto"
     >
+      {header}
       {searchable ? <FontSearch query={query} onQuery={setQuery} /> : null}
       {matched ? (
         matched.length ? (
@@ -95,7 +126,7 @@ function FontSubmenu({ label, lists, chosen, onPick, testid }: FontSubmenuProps)
           </div>
         )
       ) : (
-        <div role="group" aria-label={label}>
+        <div role="group" aria-label={listName}>
           {lists
             .filter(list => list.length > 0)
             .map((list, index) => (

@@ -8,7 +8,7 @@
  * content, a host with its stickers). A turned text pushes nothing.
  */
 
-import { findStickerHost, stickersOnHosts } from '../attachments.ts';
+import { findRiderHost, ridesHost, stickersOnHosts } from '../attachments.ts';
 import { elementBounds, elementLayoutBox, type Box, type ElementMeasures } from '../geometry.ts';
 import { outermostGroupOf } from '../groups.ts';
 import { elementSitsInBox, sectionsSmallestFirst } from '../layout.ts';
@@ -55,7 +55,7 @@ export function planTextPush(elements: readonly BoardElement[], id: ElementId, m
   const pushed = new Set<ElementId>();
   for (const element of elements) {
     if (element.id === text.id || element.type === 'arrow' || isElementLocked(element)) continue;
-    if (element.type === 'sticker' && findStickerHost(element, elements, measures) !== undefined) continue;
+    if (ridesHost(element) && findRiderHost(element, elements, measures) !== undefined) continue;
     const bounds = elementBounds(element, measures);
     if (bounds === undefined || bounds.y < bottom - 0.5) continue;
     if (bounds.x >= box.x + box.w || bounds.x + bounds.w <= box.x) continue;

@@ -2,6 +2,7 @@ import { prefersReducedMotion } from '../../kit/platform.ts';
 import * as React from 'react';
 import { getBottomSafeAreaInset } from '../../shell/bottom-insets.ts';
 import { isDockedBarChoice } from '../docked-bar.tsx';
+import { isAddressComposing } from '../address-field.tsx';
 import type { DockedBarChoice } from '../docked-bar.tsx';
 import { isSyntheticEscape } from '../../app/page-guards.ts';
 import { useTopLayerClose } from '../list-under-cell.tsx';
@@ -102,8 +103,6 @@ export function useSwipedToolRow({
       });
     hadCaretRef.current = false;
   }, [choicesInPlace, scrollerRef]);
-  let pressGuardUntilRef = React.useRef(0);
-  let edgeGuardUntilRef = React.useRef(0);
   let toolsScrollLeftRef = React.useRef(0);
   React.useLayoutEffect(() => {
     let scroller = scrollerRef.current;
@@ -120,7 +119,6 @@ export function useSwipedToolRow({
         left: overflowRight,
         behavior: 'instant',
       });
-    pressGuardUntilRef.current = nowInWindowOf(scroller) + TOOL_ROW_SCROLL_SETTLE_MS;
   }, [choicesInPlace, isSwipedRow, scrollerRef]);
   React.useLayoutEffect(() => {
     let scroller = scrollerRef.current;
@@ -134,7 +132,7 @@ export function useSwipedToolRow({
     let view = scrollerRef.current?.ownerDocument.defaultView ?? null;
     if (choicesInPlace === null || view === null) return;
     let onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || isAddressComposing( event)) return;
       if (isSyntheticEscape(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -183,12 +181,9 @@ export function useSwipedToolRow({
       },
       choicesInPlace !== null,
     );
-    let isNearEdge = event.clientX > right - TOOL_ROW_EDGE_PX || event.clientX < left + TOOL_ROW_EDGE_PX;
     let isGuarded =
       wasGuarded === true ||
-      scrollTarget !== null ||
-      nowInWindowOf(scroller) < pressGuardUntilRef.current ||
-      (isNearEdge && nowInWindowOf(scroller) < edgeGuardUntilRef.current);
+      scrollTarget !== null;
     if (event.type === 'pointerdown') guardedPressRef.current = isGuarded;
     if (!isGuarded) return null;
     event.preventDefault();
@@ -204,7 +199,6 @@ export function useSwipedToolRow({
       onScroll: ({ currentTarget: scroller }: React.UIEvent<HTMLElement>) => {
         if (choicesInPlace === null) toolsScrollLeftRef.current = scroller.scrollLeft;
         if (isSwipedRow) markToolRowScrollEdges(scroller);
-        if (nowInWindowOf(scroller) < edgeGuardUntilRef.current) edgeGuardUntilRef.current = nowInWindowOf(scroller) + TOOL_ROW_SCROLL_SETTLE_MS;
       },
       onPointerDownCapture: guardPress,
       onPointerCancelCapture: () => {
@@ -218,14 +212,11 @@ export function useSwipedToolRow({
           left: scrollTarget,
           behavior: prefersReducedMotion() ? 'instant' : 'smooth',
         });
-        edgeGuardUntilRef.current = nowInWindowOf(event.currentTarget) + TOOL_ROW_SCROLL_SETTLE_MS;
       },
     },
   };
 }
 export const TOOL_ROW_EDGE_PX = 24;
 export const TOOL_ROW_SCROLL_MARGIN_PX = 48;
-export const TOOL_ROW_SCROLL_SETTLE_MS = 350;
-export const nowInWindowOf = (element: Element): number => element.ownerDocument.defaultView?.performance.now() ?? 0;
 export const showsChoicesInRow = (openMenu: string | null, where: ToolRowPlace): boolean =>
   where.isSwipedRow && (where.isEntryOpen || where.isUnderComposer) && isDockedBarChoice(openMenu);

@@ -15,3 +15,5 @@ serde_json = { version = "=1.0.150", features = ["preserve_order", "float_roundt
 indexmap = "=2.14.0"
 hashbrown = { version = "=0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode"] }
+icu_collator = "=2.1.1"
+icu_locale_core = "=2.1.1"

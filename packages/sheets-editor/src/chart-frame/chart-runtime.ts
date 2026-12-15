@@ -91,6 +91,7 @@ const notDrawnInSheets = (): never => {
 const MOST_ROWS_OF_AN_INPUT = 2000;
 const INPUT_REF = /^input\/(.+)$/;
 const CHART_SIZE_SOURCE = 'chartSize';
+const CHART_LOCALE_SOURCE = 'chartLocale';
 const MOST_DRAWINGS_IN_A_ROW = 25;
 
 export const isObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null;
@@ -100,12 +101,15 @@ const isIterable = (value: unknown): value is Iterable<unknown> => isObject(valu
 const isCellsAdapter = (adapter: unknown): boolean => isObject(adapter) && Object.keys(adapter).join() === 'kind' && adapter.kind === 'cells';
 const isSize = (value: unknown): value is ChartSize =>
   isObject(value) && Object.keys(value).length === 2 && typeof value.width === 'number' && typeof value.height === 'number';
+const isLocale = (value: unknown): value is { locale: string } =>
+  isObject(value) && Object.keys(value).length === 1 && typeof value.locale === 'string';
 const rowsOrOneBlank = (rows: readonly ChartRow[]): readonly ChartRow[] =>
   rows[0] === undefined || rows[0].length === 0 ? [[{ value: null, text: '' }]] : rows;
 
 interface Told {
   inputs: ChartInputs;
   size: ChartSize;
+  locale: string | undefined;
 }
 
 /** A source of <sheet.Visualize>: what it was read from (to tell when it changed) and its rows. */
@@ -114,13 +118,16 @@ interface ReadSource {
   rows: () => readonly unknown[];
 }
 
-function readSource(name: string, source: unknown, { inputs, size }: Told): ReadSource {
+function readSource(name: string, source: unknown, { inputs, size, locale }: Told): ReadSource {
   if (!isObject(source)) throw new ChartFault('notDrawnInSheets');
   if (source.kind === 'data') {
     const data = source.data;
     if (!Array.isArray(data)) throw new ChartFault('notDrawnInSheets');
     if (name === CHART_SIZE_SOURCE && data.length === 1 && isSize(data[0]) && size.width * size.height > 0)
       return { revisions: [size], rows: () => [{ ...size }] };
+    // The sheet's locale, with its numbers in Latin digits, takes the place of the one the code was written with.
+    if (name === CHART_LOCALE_SOURCE && data.length === 1 && isLocale(data[0]) && locale !== undefined)
+      return { revisions: [locale], rows: () => [{ locale: `${locale}-u-nu-latn` }] };
     return { revisions: [JSON.stringify(data)], rows: () => data };
   }
   const inputName = typeof source.ref === 'string' ? INPUT_REF.exec(source.ref)?.[1] : undefined;
@@ -298,6 +305,7 @@ export function runChart(readInit: () => unknown, send: Send, soon: Soon): Chart
   let [isDue, isScheduled, isDrawing, isShown, hasFailed] = [false, false, false, true, false];
   let inputs: ChartInputs | null = null;
   let size: ChartSize | null = null;
+  let locale: string | undefined;
   const handlersOfDrawing = new Map<number, ClickHandler[]>();
   let handlers: ClickHandler[] = [];
   let aroundHandler: number | null = null;
@@ -568,7 +576,7 @@ export function runChart(readInit: () => unknown, send: Send, soon: Soon): Chart
         () => {
           if (inputs === null || size === null) throw Error('nothing is drawn before both have come');
           if (current !== null) current.component.readsWhatIsTold = true;
-          return { inputs, size };
+          return { inputs, size, locale };
         },
         { createElement, useRef },
       ),
@@ -595,7 +603,7 @@ export function runChart(readInit: () => unknown, send: Send, soon: Soon): Chart
       heardCount++;
       if (message.kind === 'pressed') click(handlersOfDrawing.get(message.drawing) ?? [], message.handler);
       else for (const component of components.values()) if (component.readsWhatIsTold) component.ranWith = null;
-      if (message.kind === 'inputs') inputs = message.inputs;
+      if (message.kind === 'inputs') ({ inputs, locale } = message);
       else if (message.kind === 'size') size = message.size;
       drawSoon();
     },

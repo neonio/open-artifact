@@ -79,7 +79,12 @@ describe('edit layer', () => {
   it('puts the tip above unless near the top, and the grip on the card edge', () => {
     assert.equal(pickTipSide(rectOf({ left: 100, top: 200, width: 100, height: 20 }), room, null), 'top');
     assert.equal(pickTipSide(rectOf({ left: 100, top: 10, width: 100, height: 20 }), room, null), 'bottom');
-    assert.deepEqual(cardGripAt(rectOf({ left: 100, top: 100, width: 300, height: 200 }), room), { left: 93, top: 114 });
+    const box = rectOf({ left: 100, top: 100, width: 300, height: 200 });
+    assert.deepEqual(cardGripAt(box, room), { left: 74, top: 103, width: 22 });
+    const beside = rectOf({ left: 0, top: 120, width: 81, height: 50 });
+    const heading = rectOf({ left: 110, top: 119, width: 160, height: 20 });
+    assert.deepEqual(cardGripAt(box, room, [beside], heading), { left: 84, top: 117, width: 12 });
+    assert.equal(cardGripAt(box, room, [{ ...beside, right: 96 }]).left, 102);
   });
 
   it('puts a tip by the pointer when only the top of a box near the room’s top is left for it', () => {
@@ -112,7 +117,7 @@ describe('the pencil', () => {
     assert.equal(pencilReason({ ...free, agentWorking: true, commenting: true }), 'agent_working');
     assert.equal(pencilReason({ ...free, draftShown: true }), 'draft_open');
     assert.equal(pencilReason({ ...free, commenting: true }), 'comments_on');
-    assert.equal(EDIT_UNAVAILABLE_REASONS.comments_on, 'Turn off comments to edit');
+    assert.equal(EDIT_UNAVAILABLE_REASONS.comments_on, 'Leave comment mode to edit.');
   });
 
   it('needs the agent for a page that cannot be edited by hand only when no agent can be asked', () => {

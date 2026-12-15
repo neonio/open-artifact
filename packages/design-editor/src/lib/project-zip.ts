@@ -5,6 +5,8 @@
  * services/export.ts reads the files, packs and saves each zip.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
+
 /** How large an export can get. */
 export interface ZipLimits {
   /** Bytes of files in one zip. */
@@ -172,16 +174,18 @@ export function projectReadme(input: ProjectReadme): string {
 
 /* --------------------------------- notices --------------------------------- */
 
-export const PREPARING = 'Preparing this project’s .zip…';
-export const preparingPart = (part: number, parts: number): string => `Preparing .zip ${part} of ${parts}…`;
-export const WAITING = 'Waiting a moment before saving the .zip…';
-export const savedSome = (saved: number, parts: number): string => `Saved ${saved} of ${parts} .zip files. Export again to get the whole project.`;
-export const savedAll = (parts: number): string => `Saved all ${parts} .zip files of this project.`;
-export const INCOMPLETE = 'This export may be missing files because the project’s file list was incomplete. The README in the last .zip says more.';
-export const FAILED = 'Couldn’t export this project. Try again.';
+export const PREPARING = uiText('Preparing this project\u2019s .zip\u2026');
+export const preparingPart = (part: number, parts: number): string => uiFormat`Preparing .zip ${part} of ${parts}\u2026`;
+export const WAITING = uiText('Waiting a moment before saving the .zip\u2026');
+export const savedSome = (saved: number, parts: number): string => uiFormat`Saved ${saved} of ${parts} .zip files. Export again to get the whole project.`;
+export const savedAll = (parts: number): string => uiFormat`Saved all ${parts} .zip files of this project.`;
+export const INCOMPLETE = uiText('This export may be missing files because the project\u2019s file list was incomplete. The README in the last .zip says more.');
+export const FAILED = uiText('Couldn\u2019t export this project. Try again.');
 
 /** The notice for files the export left out. */
 export function leftOutNotice(count: number, parts: number): string {
-  const where = parts > 1 ? 'the last .zip' : 'the .zip';
-  return `${count === 1 ? 'This export left out one file.' : `This export left out ${count} files.`} The README in ${where} says which and why.`;
+  const omitted = count === 1 ? uiText('This export left out one file.') : uiFormat`This export left out ${count} files.`;
+  return parts > 1
+    ? uiFormat`${omitted} The README in the last .zip says which and why.`
+    : uiFormat`${omitted} The README in the .zip says which and why.`;
 }

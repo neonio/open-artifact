@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, it } from 'node:test';
-import type { BoardElement } from '@openartifactsai/whiteboard-core';
+import { normalizePages, type BoardElement } from '@openartifactsai/whiteboard-core';
 import { boardLinkElement, boardLinkTarget, storedLinkOf } from '../src/elements/links.ts';
 import { clearJumpBack, fitBoard, goToElement, jumpBack } from '../src/services/navigation.ts';
-import { setBoardSnapshot } from '../src/state/board.ts';
+import { setBoardSnapshot, setOpenPage, useBoard } from '../src/state/board.ts';
 import { useCamera } from '../src/state/camera.ts';
 import { MAX_JUMP_BACK, useJump } from '../src/state/jump.ts';
 
@@ -26,7 +26,7 @@ describe('going to an element of the board', () => {
     const { camera } = useCamera.getState();
     assert.ok(camera.x > 5000 && camera.y > 2000, `the view moved to the element (${JSON.stringify(camera)})`);
     assert.ok(camera.zoom <= 1, 'never past 100%');
-    assert.deepEqual(useJump.getState().back, [{ x: 0, y: 0, zoom: 1 }]);
+    assert.deepEqual(useJump.getState().back, [{ page: 'p1', camera: { x: 0, y: 0, zoom: 1 } }]);
     assert.equal(useJump.getState().flash?.id, 'far');
   });
 
@@ -57,6 +57,18 @@ describe('going to an element of the board', () => {
     assert.equal(goToElement('gone', { glide: false }), false);
     assert.deepEqual(useCamera.getState().camera, { x: 0, y: 0, zoom: 1 });
     assert.equal(useJump.getState().back.length, 0);
+  });
+
+  it('goes back to the page the view was on after going to an element on another page', () => {
+    setBoardSnapshot({ title: 'Board', content: { elements, paged: { far: 'p2' }, pages: normalizePages([{ id: 'p1', name: 'One', at: 1 }, { id: 'p2', name: 'Two', at: 2 }]) } }, { status: 'ready', pending: 0 });
+    useCamera.setState({ camera: { x: 10, y: 20, zoom: 1 } });
+    assert.equal(goToElement('far', { glide: false }), true);
+    assert.equal(useBoard.getState().page, 'p2');
+    assert.deepEqual(useJump.getState().back, [{ page: 'p1', camera: { x: 10, y: 20, zoom: 1 } }]);
+    assert.equal(jumpBack(), true);
+    assert.equal(useBoard.getState().page, 'p1');
+    assert.deepEqual(useCamera.getState().camera, { x: 10, y: 20, zoom: 1 });
+    setOpenPage('p1');
   });
 
   it('forgets the way back once the whole board is shown', () => {

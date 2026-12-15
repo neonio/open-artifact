@@ -25,6 +25,7 @@
  */
 
 import { ARCHIVE_CONTENT_TYPE, ARTIFACT_ID, LINK_API_PREFIX, LINK_ROUTES, REQUEST_STATES, currentActionName, shellPath, withLegacyMarker, type ArtifactRequest, type LinkArtifact, type RequestState, type LinkArtifactSummary, type LinkArtifactsResult, type LinkFile, type LinkHello, type LinkFilesResult, type LinkManifest, type LinkWrite } from '@openartifactsai/protocol';
+import { renameArtifact } from '../titles.ts';
 import { invalidBearer, authenticate } from '../auth/session.ts';
 import { httpError, json, readBody, readJson, type BaseCtx, type Router } from '../http.ts';
 import type { AgentPrincipal, ArtifactRow, OutboxRecord } from '../types.ts';
@@ -146,12 +147,16 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
   router.get(
     route(LINK_ROUTES.artifacts),
     withAgent<C>(async (request, ctx, agent) => {
-      const rows = (await ctx.catalog.listArtifactsFor({ id: agent.user.id })).filter((row) => row.ownerUser === agent.user.id && row.trashedAt === null);
+      const query = new URL(request.url).searchParams;
+      // Tokens approved before sharing still list their artifacts, without revealing anyone else's access.
+      const sharing = query.get('sharing') === '1' && services.share && agent.scopes.includes(LINK_SHARE_SCOPE);
+      const rows = await ctx.catalog.listOwnedArtifacts(agent.user.id, sharing ? { config: ctx.config, at: ctx.now().toISOString() } : undefined);
       // The files only when asked: a manifest per artifact (on Cloudflare, a call to each artifact's object).
-      const withFiles = new URL(request.url).searchParams.get('files') === '1';
+      const withFiles = query.get('files') === '1';
       const artifacts: LinkArtifactSummary[] = [];
       for (const row of rows) {
         const summary: LinkArtifactSummary = { id: row.id, url: `${ctx.config.appOrigin}${shellPath(row.id)}`, type: row.type, title: row.title };
+        if (row.shared !== undefined) summary.shared = row.shared;
         if (withFiles) {
           try {
             summary.files = await services.files.manifest(row.id);
@@ -199,10 +204,11 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
         if ((error as { code?: unknown }).code === 'exists') throw httpError('conflict', `The id ${id} is in use on this host.`, { status: 409, fix: 'Mint another id and import again.' });
         throw error;
       }
-      // The title the content declares (its type's `titleFrom`, e.g. a doc's name) wins, as it does on every later
-      // change; the daemon's title (a folder name for an adopted folder) only stands in when the content has none.
+      // A folder name is a fallback. An explicitly named page keeps its Library name and remembers what its HTML said.
       const declared = (await services.contentTitle(id, imported.type).catch(() => undefined))?.trim().slice(0, MAX_TITLE);
-      const title = declared || (query.get('title') ?? '').trim().slice(0, MAX_TITLE) || imported.title.trim().slice(0, MAX_TITLE) || 'Untitled';
+      const supplied = (query.get('title') ?? '').trim().slice(0, MAX_TITLE);
+      const manual = supplied && query.get('manualTitle') === '1' && services.titles && !services.titles.writable(imported.type);
+      const title = (manual && supplied) || declared || supplied || imported.title.trim().slice(0, MAX_TITLE) || 'Untitled';
       if (ctx.plugins) {
         try {
           if (imported.type !== askedType) await guards.linkPublish(ctx, agent, undefined, { type: imported.type, bytes: bytes.byteLength, replaces });
@@ -212,7 +218,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
           throw error;
         }
       }
-      const row = await ctx.catalog.createArtifact({ id, type: imported.type, title, ownerUser: agent.user.id });
+      const row = await ctx.catalog.createArtifact({ id, type: imported.type, title, ownerUser: agent.user.id, ...(manual ? { titleSource: declared ?? '' } : {}) });
       emitEvent(ctx, 'artifact.created', { ...eventBase(row, agent), via: 'link' });
       await ctx.catalog.appendAudit({ actorKind: 'agent', actorId: agent.id, artifactId: id, action: 'link.import', detail: { type: imported.type, bytes: bytes.byteLength, user: agent.user.id } });
       services.events.emit('artifact-changed', { id, author: LINK_AUTHOR });
@@ -226,6 +232,19 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       const artifact = await ownedArtifact(ctx, agent, new URL(request.url).searchParams.get('id'));
       await guards.export(ctx, agent, artifact, { format: 'zip' });
       return services.archive(artifact.id, request.method === 'HEAD' ? 'HEAD' : 'GET');
+    }),
+  );
+
+  router.post(
+    route(LINK_ROUTES.rename),
+    withAgent<C>(async (request, ctx, agent) => {
+      const body = await bodyWithId(request);
+      const artifact = await ownedArtifact(ctx, agent, body.id);
+      if (!services.titles) throw httpError('unsupported', 'This host does not support renaming from Link.', { status: 400 });
+      if (body.expectedTitle !== undefined && body.expectedTitle !== artifact.title) {
+        throw httpError('conflict', 'The artifact was renamed. Refresh before renaming it.', { status: 409 });
+      }
+      return json(await renameArtifact({ ...ctx, events: services.events, titles: services.titles }, artifact, agent, 'owner', body.title));
     }),
   );
 
@@ -263,9 +282,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       let title: string | undefined;
       if (paths.length > 0) {
         // A push of the file the type reads its title from renames the artifact; the answer says so.
-        const held = await services.contentTitle(artifact.id, artifact.type);
-        if (held && held !== artifact.title) title = held;
-        await ctx.catalog.touchArtifact(artifact.id, title ? { title } : {});
+        title = await ctx.catalog.touchContent(artifact, () => services.contentTitle(artifact.id, artifact.type, artifact.titlePending ? undefined : paths));
         services.events.emit('artifact-touched', { id: artifact.id, author: LINK_AUTHOR, paths, ...(title ? { title } : {}) });
         emitEvent(ctx, 'artifact.changed', { ...eventBase(title ? { ...artifact, title } : artifact, agent), changes: { files: paths, ...(title ? { title } : {}) } });
       }
@@ -351,7 +368,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
       withAgent<C>(async (request, ctx, agent) => {
         needShareScope(agent);
         const artifact = await ownedArtifact(ctx, agent, new URL(request.url).searchParams.get('id'));
-        return json(await shareViewOf(shareCtx(ctx), artifact, owner));
+        return json(await shareViewOf(shareCtx(ctx), artifact, { ...owner, principal: agent }));
       }),
     );
 
@@ -366,7 +383,7 @@ export function linkApiRoutes<C extends BaseCtx>(router: Router<C>, services: Li
         await changeShare(context, artifact, { via: 'link', principal: agent }, body, (changes) => guards.share(ctx, agent, artifact, { changes, via: 'link' }));
         const after = await ctx.catalog.getArtifact(artifact.id);
         if (!after || after.trashedAt !== null) throw httpError('not_found', 'The artifact is gone.', { status: 404 });
-        return json(await shareViewOf(context, after, owner));
+        return json(await shareViewOf(context, after, { ...owner, principal: agent }));
       }),
     );
 

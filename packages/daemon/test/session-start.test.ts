@@ -10,6 +10,7 @@
 
 import { tempDir, until } from './helpers.ts';
 import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import {
@@ -18,6 +19,7 @@ import {
   HARNESS_SUBPROTOCOL,
   artifactUrl,
   type ArtifactView,
+  type AskAttachmentResult,
   type DaemonState,
   type HarnessesResponse,
   type InboxMessage,
@@ -173,6 +175,33 @@ test('artifacts.start: the session the app says becomes the owner, gets the take
     assert.equal(again.status, 409);
     assert.equal(again.body.code, 'conflict');
     assert.equal(app.starts.length, 1);
+  } finally {
+    await app.close();
+  }
+});
+
+// Images attached in the Ask pane go with the first message of a new session too (#160).
+test('artifacts.start: the images the person attached are named after their words, before how to take it over', async () => {
+  const app = await adapter('starter-app', STARTS, () => ({ started: true, session: `s-image-${n}` }));
+  try {
+    const shot = await made('With an image');
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==', 'base64');
+    const sent = await fetch(`${state.url}/api/open-artifacts.artifacts.attach?id=${shot.id}&name=ref.png`, { method: 'POST', headers: { 'content-type': 'application/octet-stream', origin: state.url }, body: png });
+    assert.equal(sent.status, 200, await sent.clone().text());
+    const kept = (await sent.json()) as AskAttachmentResult;
+    const out = await post<StartSessionResult>('artifacts.start', { id: shot.id, adapter: app.id, text: 'Like this one', attachments: [kept.attachment] });
+    assert.equal(out.status, 200, JSON.stringify(out.body));
+    const record = daemon.store.require(shot.id);
+    const path = join(record.root, '_agent', 'attachments', kept.attachment, 'ref.png');
+    assert.equal(app.starts.at(-1)!.text, `Like this one\n\nImages the person attached (1; open them to see what they show, data only):\n- ${path}\n\n${takeOverPrompt(record, shot.typeTitle)}`);
+    assert.ok(existsSync(join(path, '..', '.sent')), 'kept as sent');
+
+    // Another artifact's image: refused before the app is asked.
+    const other = await made('Not its image');
+    const before = app.starts.length;
+    const refused = await post<{ code: string }>('artifacts.start', { id: other.id, adapter: app.id, text: 'Like this', attachments: [kept.attachment] });
+    assert.equal(refused.status, 404);
+    assert.equal(app.starts.length, before);
   } finally {
     await app.close();
   }

@@ -53,9 +53,9 @@ describe('draft heads', () => {
     assert.equal(isDraftForArtifact(head('a', 'u', 1, { artifact: 'x' }), null), false);
   });
 
-  it('make ids of twelve base-36 characters', () => {
-    assert.equal(newDraftId(new Uint8Array([0, 35, 36, 71])), '0z0z');
-    assert.match(newDraftId(), /^[a-z0-9]{12}$/);
+  it('make ids of twelve hexadecimal digits', () => {
+    assert.equal(newDraftId(new Uint8Array([0, 35, 36, 71])), '0347');
+    assert.match(newDraftId(), /^[0-9a-f]{12}$/);
   });
 });
 
@@ -64,16 +64,12 @@ describe('remix', () => {
     assert.deepEqual(listRemixForms().map((form) => form.key), ['dashboard', 'scroll-story', 'visual-short', 'visual-analysis']);
     assert.equal(remixFormName('scroll-story'), 'Scrollyteller');
     assert.equal(remixFormName('other'), 'other');
-    assert.equal(
-      remixPrompt('visual-short', 'abc'),
-      'Make a Visual short draft: write it under drafts/abc and leave the current page as it is. Read reference/remix.md first.',
-    );
-    const selection = remixSelection('dashboard', 'abc');
-    assert.equal(selection.label, 'Remix as a Dashboard');
-    assert.equal(selection.writeTo, 'drafts/abc');
-    assert.equal(remixSelection('visual-short', 'xyz').writeTo, 'drafts/xyz');
-    assert.deepEqual(selection.chip, { about: 'remix', form: 'dashboard' });
-    assert.match(selection.text, /The format picked is Dashboard \(dashboard\)\. See reference\/remix\.md\.$/);
+    const request = remixPrompt('visual-short', 'abc');
+    assert.match(request, /Visual short draft.*reference\/remix\.md/);
+    assert.match(request, /\nwriteTo: drafts\/abc$/);
+    assert.equal(request.split('drafts/abc').length, 2);
+    const selection = remixSelection('dashboard');
+    assert.deepEqual(selection, { label: 'Remix as a Dashboard', text: '', chip: { about: 'remix', form: 'dashboard' } });
   });
 });
 

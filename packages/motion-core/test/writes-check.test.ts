@@ -116,6 +116,11 @@ describe('view context', () => {
       edits: 2,
       box: { x: 1, y: 2, w: 3, h: 4 },
     });
+    const many = Array.from({ length: 70 }, (_, index) => `t${index}`);
+    const long = buildVideoViewContext({ mode: 'player', dirty: false, selected: many, handEditRecords: [] });
+    assert.deepEqual(long.selected, many.slice(-60));
+    assert.equal(long.selectedCount, 70);
+    assert.deepEqual(validateVideoViewContext(long)?.selected, many.slice(-60));
     assert.equal(validateVideoViewContext([]), null);
     assert.equal(validateVideoViewContext({ big: 'x'.repeat(40_000) }), null);
   });

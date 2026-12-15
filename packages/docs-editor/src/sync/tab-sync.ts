@@ -16,7 +16,8 @@
 import { type DocState, Refusal, type Session, applyOps, docFromDisk, type DiskDoc, splitId, walk } from '@openartifactsai/docs-core';
 import type { DocCallAnswer, DocMember, DocSuggestion, DocTabFrame, DocTabResponse } from '@openartifactsai/runtime/doc-api';
 import { Backoff, BACKOFF_BASE_MS } from './backoff.ts';
-import { type PageDiff, type TopWindow, diffPage, diffTop } from './diff.ts';
+import { type PageDiff, type TopWindow, diffPage, diffTop, withErased } from './diff.ts';
+import { erasedIn, forgetErased } from './erased.ts';
 import { type PageNode, docToPage } from './page.ts';
 import { type TabWal, browserTabWal } from './wal.ts';
 
@@ -57,7 +58,8 @@ export interface TabSyncEvents {
   /** What a call answered, for the edits that wait on it (a decision's undo). */
   answered?(answer: DocCallAnswer & Json, ops: Json[]): void;
   /**
-   * Edits the server would not take were dropped; `words` is the text they would have added (cut short). Without this
+   * Edits the server would not take were dropped; `words` is the whole text they would have added, a line
+   * for each place ({@link textOfOps}). Without this
    * handler the words go to {@link onUnsavedWords}.
    */
   unsaved?(words: string, reason?: string): void;
@@ -79,6 +81,9 @@ export interface TabSyncOptions {
 }
 
 const DENIALS_BEFORE_GIVING_UP = 3;
+
+/** How long the page remembers when it made what it wrote. */
+const MADE_KEPT_MS = 10 * 60_000;
 
 /** How long edits may wait for the server before the page says they aren't saved. */
 export const UNSAVED_AFTER_MS = 4000;
@@ -134,26 +139,70 @@ export function onUndoLost(listener: (sync: TabSync) => void): () => void {
   return () => undoLostListeners.delete(listener);
 }
 
-/** The text ops would add (inserted words, and the words of inserted blocks), cut to `max` characters. */
-export function wordsOfOps(ops: readonly Json[], max = WORDS_MAX): string {
-  const parts: string[] = [];
-  const collect = (value: unknown): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) collect(item);
-      return;
+/**
+ * The text ops would add, as it was typed: an insert that goes on right after the last character the one before it
+ * made continues its words (typing one letter at a time makes an insert per letter); words in another place, and each
+ * inserted block, start a line of their own.
+ */
+export function textOfOps(ops: readonly Json[]): string {
+  const lines: string[] = [];
+  /** The id of the last character the previous insert made, while the next may go on after it. */
+  let last: string | null = null;
+  const inline = (content: unknown): string =>
+    typeof content === 'string'
+      ? content
+      : Array.isArray(content)
+        ? content.map(item => (item && typeof item === 'object' && typeof (item as Json).text === 'string' ? ((item as Json).text as string) : '')).join('')
+        : '';
+  const blocks = (value: unknown): void => {
+    if (!Array.isArray(value)) return;
+    for (const item of value) {
+      if (!item || typeof item !== 'object') continue;
+      const content = (item as Json).content;
+      if (Array.isArray(content) && content.some(child => child && typeof child === 'object' && typeof (child as Json).text === 'string')) lines.push(inline(content));
+      else blocks(content);
     }
-    if (!value || typeof value !== 'object') return;
-    const node = value as Json;
-    if (typeof node.text === 'string') parts.push(node.text);
-    if (node.content !== undefined) collect(node.content);
   };
   for (const op of ops) {
     if (op.op !== 'insert' && op.op !== 'replace') continue;
     const from = ((op.with as Json | undefined)?.from ?? null) as Json | null;
-    if (from && Array.isArray(from.content)) collect(from.content);
-    else if (from && typeof from.content === 'string') parts.push(from.content);
+    if (!from) continue;
+    if ((op.with as Json).as === 'blocks' || from.kind === 'blocks') {
+      blocks(from.content);
+      last = null;
+      continue;
+    }
+    const target = op.target as Json | undefined;
+    const range = target?.kind === 'chars' && Array.isArray(target.range) ? (target.range as unknown[]) : null;
+    const after = op.side === 'after' && range ? range[range.length - 1] : null;
+    const text = inline(from.content);
+    if (last !== null && after === last && lines.length) lines[lines.length - 1] += text;
+    else lines.push(text);
+    last = lastIdOf(op.ids);
   }
-  const words = parts.join(' ').replace(/\s+/g, ' ').trim();
+  return lines
+    .map(line => line.trim())
+    .filter(Boolean)
+    .join('\n');
+}
+
+/** The last id ops' `ids` name: a list, or a run (`{ from, count }`). */
+function lastIdOf(ids: unknown): string | null {
+  if (Array.isArray(ids)) return typeof ids.at(-1) === 'string' ? (ids.at(-1) as string) : null;
+  if (!ids || typeof ids !== 'object' || typeof (ids as Json).from !== 'string') return null;
+  const start = splitId((ids as Json).from as string);
+  const count = Number((ids as Json).count ?? 1);
+  return start && Number.isInteger(count) && count > 0 ? `${start.sess}.${start.n + count - 1}` : null;
+}
+
+/** The text ops would add (inserted words, and the words of inserted blocks) on one line, cut to `max` characters. */
+export function wordsOfOps(ops: readonly Json[], max = WORDS_MAX): string {
+  return cutWords(textOfOps(ops), max);
+}
+
+/** `text` on one line, cut to `max` characters. */
+export function cutWords(text: string, max = WORDS_MAX): string {
+  const words = text.replace(/\s+/g, ' ').trim();
   const chars = Array.from(words);
   return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : words;
 }
@@ -166,7 +215,7 @@ function idsOfOps(ops: readonly Json[]): string[] {
     if (ids && typeof ids === 'object' && !Array.isArray(ids) && typeof (ids as Json).from === 'string') {
       const start = splitId((ids as Json).from as string);
       const count = Number((ids as Json).count ?? 1);
-      if (start && Number.isInteger(count) && count > 0) for (let n = 0; n < Math.min(count, 64); n++) out.push(`${start.sess}.${start.n + n}`);
+      if (start && Number.isInteger(count) && count > 0) for (let n = 0; n < Math.min(count, 4096); n++) out.push(`${start.sess}.${start.n + n}`);
     } else if (Array.isArray(ids)) {
       for (const id of ids) if (typeof id === 'string') out.push(id);
     }
@@ -210,6 +259,10 @@ export class TabSync {
   private readonly opBase: string;
   private calls = 0;
   private localEdits = 0;
+  /** When this page made each character and block it wrote, for a while. */
+  private readonly madeAt = new Map<string, number>();
+  /** The rev at which each of those reached the server. */
+  private readonly landedAt = new Map<string, number>();
 
   get editCount(): number {
     return this.localEdits;
@@ -263,6 +316,24 @@ export class TabSync {
     if (this.wal && !reader) void this.recover();
   }
 
+  /** Whether this page made `id` and it reached the server after rev `rev` (or hasn't yet). */
+  madeAfter(id: string, rev: number): boolean {
+    if (!this.madeAt.has(id)) return false;
+    const landed = this.landedAt.get(id);
+    return landed === undefined || landed > rev;
+  }
+
+  /** Whether this page made the character or block `id` within the last `ms`. */
+  madeWithin(id: string, ms: number): boolean {
+    const at = this.madeAt.get(id);
+    return at !== undefined && Date.now() - at <= ms;
+  }
+
+  /** The session this page writes under: the ids it makes start with it. */
+  get sess(): string {
+    return this.session.sess;
+  }
+
   /** The tab as the page shows it. */
   get shadow(): DocState {
     return this.current;
@@ -282,12 +353,12 @@ export class TabSync {
    * an undo or redo made the change.
    */
   edit(window: TopWindow, how: { undo?: boolean } = {}): PageDiff {
-    return this.take(diffTop(this.current, window, this.session), how.undo);
+    return this.take(withErased(erasedIn(this.tab), () => diffTop(this.current, window, this.session)), how.undo);
   }
 
   /** The editor's doc as a whole (tests, and an editor that can't say what changed). */
   editPage(page: PageNode, how: { undo?: boolean } = {}): PageDiff {
-    return this.take(diffPage(this.current, page, this.session), how.undo);
+    return this.take(withErased(erasedIn(this.tab), () => diffPage(this.current, page, this.session)), how.undo);
   }
 
   /** Halted because an undo or redo couldn't be saved; {@link rescue} may restore the tab to what the page shows. */
@@ -334,7 +405,7 @@ export class TabSync {
 
   /** Ops the page writes itself (a decision on a suggestion): the editor is shown what they make. */
   write(ops: Json[]): DocState {
-    const { doc } = applyOps(this.current, ops, this.session);
+    const { doc } = applyOps(this.current, ops, this.session, { erased: erasedIn(this.tab) });
     this.current = doc;
     this.enqueue(ops);
     this.events.shadow(doc, 'local');
@@ -417,6 +488,13 @@ export class TabSync {
   /** Queues ops the page made, kept in the log first. */
   private enqueue(ops: Json[], undo?: boolean): void {
     this.localEdits++;
+    const now = Date.now();
+    for (const [id, at] of this.madeAt) {
+      if (now - at <= MADE_KEPT_MS) continue;
+      this.madeAt.delete(id);
+      this.landedAt.delete(id);
+    }
+    for (const id of idsOfOps(ops)) this.madeAt.set(id, now);
     const seq = this.wal?.append(ops);
     this.queued.push({ ops, at: Date.now(), ...(seq !== undefined ? { seq } : {}), ...(undo ? { undo: true } : {}) });
   }
@@ -515,6 +593,7 @@ export class TabSync {
       this.queued.splice(0, sent.items.length);
       this.wal?.done(seqsOf(sent.items));
       const rev = typeof answer.rev === 'number' ? answer.rev : undefined;
+      if (rev !== undefined) for (const id of idsOfOps(sent.items.flatMap(item => item.ops))) this.landedAt.set(id, rev);
       if (rev !== undefined) {
         // A rev past ours plus this write: someone else wrote in between.
         if (rev > this.rev + (answer.noop || answer.replayed ? 0 : 1)) this.stale = true;
@@ -524,6 +603,11 @@ export class TabSync {
       if (sent.replay) this.stale = true;
       // A restored undecide changes the tab beyond this write, and the page keeps no record of its decisions.
       if ((answer.undecided as { outcome?: string } | undefined)?.outcome === 'restored') this.stale = true;
+      // Words written back to bring a suggestion back: the tab is read again, for its record (or, when the server had
+      // none and the words went in plain, for what it holds).
+      const results = Array.isArray(answer.results) ? (answer.results as Array<{ revived?: unknown; notRevived?: unknown }>) : [];
+      for (const result of results) for (const id of [result.revived, result.notRevived]) if (typeof id === 'string') forgetErased(this.tab, id);
+      if (results.some(result => typeof result.revived === 'string' || typeof result.notRevived === 'string')) this.stale = true;
       if (!sent.replay) this.events.answered?.(answer, ops);
     } else if (answer.reason === 'not_your_session' && this.transport.renew && !this.renewed) {
       // Ids already minted under the old session still land: they are taken as given.
@@ -667,7 +751,7 @@ export class TabSync {
    */
   private tellDropped(lost: readonly Pending[], reason?: string): void {
     const all = [...this.dropped.splice(0), ...lost].filter(item => !item.landed);
-    const words = wordsOfOps(all.flatMap(item => item.ops));
+    const words = textOfOps(all.flatMap(item => item.ops));
     if (!words && !reason) return;
     if (this.events.unsaved) this.events.unsaved(words, reason);
     else for (const listener of unsavedListeners) listener(words, this.tab, reason);
@@ -685,7 +769,7 @@ export class TabSync {
         continue;
       }
       try {
-        next = applyOps(next, item.ops, this.session).doc;
+        next = applyOps(next, item.ops, this.session, { erased: erasedIn(this.tab) }).doc;
         kept.push(item);
       } catch (error) {
         if (!(error instanceof Refusal)) throw error;

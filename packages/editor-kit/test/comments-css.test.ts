@@ -17,4 +17,11 @@ describe('comments stylesheet', () => {
       assert.ok(generated.includes(rule), rule);
     }
   });
+
+  it('draws a pin’s sharp corner at the bottom left, and the focus ring over an open pin’s accent ring', () => {
+    assert.ok(generated.includes('.rounded-bl-none{border-bottom-left-radius:0}'));
+    const open = generated.indexOf('.aria-expanded\\\\:shadow-');
+    const focused = generated.indexOf('.aria-expanded\\\\:focus-visible\\\\:shadow-focus');
+    assert.ok(open > 0 && focused > open, 'the focus ring comes after the open ring');
+  });
 });

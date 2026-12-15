@@ -15,13 +15,25 @@ import { create, type StoreApi, type UseBoundStore } from 'zustand';
 /* Matching                                                                    */
 /* -------------------------------------------------------------------------- */
 
-/** Start offsets of each case-insensitive occurrence of `needle` in `text` (no overlaps). */
-export function occurrences(text: string, needle: string): number[] {
-  const hay = text.toLowerCase();
-  const n = needle.toLowerCase();
-  if (!n) return [];
+/**
+ * Non-overlapping literal matches. Case conversion can change the number
+ * of code units (İ), so keep the offsets in the original string.
+ */
+export function occurrences(text: string, needle: string, matchCase = false, limit = Infinity): number[] {
+  if (!needle || limit <= 0) return [];
   const out: number[] = [];
-  for (let at = hay.indexOf(n); at >= 0; at = hay.indexOf(n, at + n.length)) out.push(at);
+  if (!matchCase && /[^\x00-\x7f]/.test(text + needle)) {
+    const literal = Array.from(needle, char => '\\^$.*+?()[]{}|'.includes(char) ? '\\' + char : char).join('');
+    const pattern = new RegExp(literal, 'giu');
+    for (const match of text.matchAll(pattern)) {
+      out.push(match.index);
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+  const hay = matchCase ? text : text.toLowerCase();
+  const word = matchCase ? needle : needle.toLowerCase();
+  for (let at = hay.indexOf(word); at >= 0 && out.length < limit; at = hay.indexOf(word, at + word.length)) out.push(at);
   return out;
 }
 
@@ -64,6 +76,8 @@ export interface FindAdapter<M> {
   reveal(match: M, index: number, count: number): void;
   /** A non-blank query found nothing. */
   noResults?(): void;
+  /** The editor can search for a run of spaces. */
+  literalSpaces?: boolean;
   /** After the state was reset on close: hide the bar, remove highlights. */
   onClose(): void;
 }
@@ -81,7 +95,7 @@ export function createFind<M>(adapter: FindAdapter<M>): UseBoundStore<StoreApi<F
       const matches = adapter.search(query);
       const index = matches.length ? (adapter.start?.(matches) ?? 0) : -1;
       set({ query, matches, index });
-      if (!query.trim()) return;
+      if (!(adapter.literalSpaces ? query : query.trim())) return;
       if (matches.length) adapter.reveal(matches[index]!, index, matches.length);
       else adapter.noResults?.();
     },
@@ -152,14 +166,11 @@ export interface TextOwner {
  * under (`null`: skip the text); the occurrence `currentOccurrence` of the
  * current owner gets the stronger color.
  */
-export function highlightText(doc: Document, root: Node | null, query: string, ownerOf: (parent: Element) => TextOwner | null, currentOccurrence?: number): void {
+export function highlightText(doc: Document, root: Node | null, query: string, ownerOf: (parent: Element) => TextOwner | null, currentOccurrence?: number, matchCase = false): void {
   const reg = registry(doc.defaultView);
   if (!reg) return;
-  reg.highlights.delete(FIND_HIGHLIGHT);
-  reg.highlights.delete(FIND_HIGHLIGHT_CURRENT);
-  const needle = query.trim().toLowerCase();
-  if (!root || !needle) return;
-  installStyles(doc);
+  const needle = query.trim();
+  if (!root || !needle) return clearFindHighlights(doc);
   const all: Range[] = [];
   const strong: Range[] = [];
   const counts = new Map<string, number>();
@@ -168,8 +179,8 @@ export function highlightText(doc: Document, root: Node | null, query: string, o
     const parent = node.parentElement;
     const owner = parent ? ownerOf(parent) : null;
     if (!owner) continue;
-    const text = node.textContent?.toLowerCase() ?? '';
-    for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + needle.length)) {
+    const text = node.textContent ?? '';
+    for (const at of occurrences(text, needle, matchCase)) {
       const range = doc.createRange();
       range.setStart(node, at);
       range.setEnd(node, at + needle.length);
@@ -179,6 +190,16 @@ export function highlightText(doc: Document, root: Node | null, query: string, o
       else all.push(range);
     }
   }
+  paintFindRanges(doc, all, strong);
+}
+
+/** For editors where a single match can start in one text node and finish in another. */
+export function paintFindRanges(doc: Document, all: Range[], strong: Range[]): void {
+  const reg = registry(doc.defaultView);
+  if (!reg) return;
+  clearFindHighlights(doc);
+  if (!all.length && !strong.length) return;
+  installStyles(doc);
   if (all.length) reg.highlights.set(FIND_HIGHLIGHT, new reg.Highlight(...all));
   if (strong.length) reg.highlights.set(FIND_HIGHLIGHT_CURRENT, new reg.Highlight(...strong));
 }

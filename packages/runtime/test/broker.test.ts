@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createShellProvider } from '../src/broker.ts';
-import { validByteLimit, type AssetsCapability, type McpCapability, type RoomCapability } from '../src/capabilities.ts';
+import { validByteLimit, type ArtifactCapability, type AssetsCapability, type McpCapability, type RoomCapability } from '../src/capabilities.ts';
 import type { CapabilityProvider } from '../src/client.ts';
 
 function withFakeWindow<T>(fn: (env: {
@@ -136,6 +136,24 @@ test('assets carries the upload limit the Shell grants with it', async () => {
     const pending = provider.get('assets') as Promise<AssetsCapability | null>;
     answer({ openArtifacts: 'cap_grant', cap: 'assets', ok: true, gen: 0, config: { maxBytes: -1 } });
     assert.equal((await pending)?.maxBytes, undefined, 'a limit that is no positive whole number is left out');
+  });
+});
+
+test('artifact has info only when the Shell grants it with it, and carries it as a call', async () => {
+  await withFakeWindow(async ({ posted, answer, provider }) => {
+    const pending = provider.get('artifact') as Promise<ArtifactCapability | null>;
+    answer({ openArtifacts: 'cap_grant', cap: 'artifact', ok: true, gen: 0, config: { id: 'art_canvas0001', info: true } });
+    const artifact = (await pending)!;
+    const asked = artifact.info!(['open-artifacts://artifact/art_deck000001']);
+    const call = posted.find((m) => m.openArtifacts === 'cap' && m.method === 'info')!;
+    assert.deepEqual(call.args, [['open-artifacts://artifact/art_deck000001']]);
+    answer({ openArtifacts: 'cap_r', id: call.id, result: { 'open-artifacts://artifact/art_deck000001': { title: 'Deck', type: 'slides' } } });
+    assert.equal((await asked)['open-artifacts://artifact/art_deck000001']?.title, 'Deck');
+  });
+  await withFakeWindow(async ({ answer, provider }) => {
+    const pending = provider.get('artifact') as Promise<ArtifactCapability | null>;
+    answer({ openArtifacts: 'cap_grant', cap: 'artifact', ok: true, gen: 0, config: { id: 'art_canvas0001' } });
+    assert.equal((await pending)?.info, undefined);
   });
 });
 

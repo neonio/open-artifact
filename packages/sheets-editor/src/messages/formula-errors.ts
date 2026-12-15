@@ -1,5 +1,6 @@
 import type { ErrorValue } from '@openartifactsai/sheets-core';
 import { translateMessage, localeForSheetFormatting } from '../i18n/messages.ts';
+import { functionArgumentNamesOf } from '../shell/bottom-insets.ts';
 
 /** Why a cell shows its error, in terms short enough to tell in a sentence. */
 export type ErrorTell =
@@ -187,7 +188,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          argument: tell.argument,
+          argument: functionArgumentNamesOf(tell.argument),
         },
       );
     case 'incompletePair':
@@ -198,8 +199,8 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          first: tell.first,
-          second: tell.second,
+          first: functionArgumentNamesOf(tell.first),
+          second: functionArgumentNamesOf(tell.second),
         },
       );
     case 'lookupFoundNothing':
@@ -302,7 +303,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
           },
           {
             name: tell.name,
-            argument: tell.argument,
+            argument: functionArgumentNamesOf(tell.argument),
           },
         );
       return translateMessage(
@@ -312,7 +313,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          argument: tell.argument,
+          argument: functionArgumentNamesOf(tell.argument),
         },
       );
     case 'includeOfAnotherSize':
@@ -324,8 +325,8 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
           },
           {
             name: tell.name,
-            include: tell.include,
-            range: tell.range,
+            include: functionArgumentNamesOf(tell.include),
+            range: functionArgumentNamesOf(tell.range),
           },
         );
       return translateMessage(
@@ -335,8 +336,8 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          include: tell.include,
-          range: tell.range,
+          include: functionArgumentNamesOf(tell.include),
+          range: functionArgumentNamesOf(tell.range),
         },
       );
     case 'conditionsOfAnotherSize':
@@ -348,7 +349,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
           },
           {
             name: tell.name,
-            range: tell.range,
+            range: functionArgumentNamesOf(tell.range),
           },
         );
       return translateMessage(
@@ -358,7 +359,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          range: tell.range,
+          range: functionArgumentNamesOf(tell.range),
         },
       );
     case 'severalCellsForOneValue':
@@ -369,7 +370,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          argument: tell.argument,
+          argument: functionArgumentNamesOf(tell.argument),
         },
       );
     case 'rangesOfDifferentSizes':
@@ -432,7 +433,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          range: tell.range,
+          range: functionArgumentNamesOf(tell.range),
           columns: tell.columns,
           column: tell.column,
         },
@@ -445,7 +446,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          order: tell.order,
+          order: functionArgumentNamesOf(tell.order),
         },
       );
     case 'functionCodeSkipsHiddenRows':
@@ -489,7 +490,7 @@ export function errorTellExplanation(tell: ErrorTell, code: ErrorValue): string 
         },
         {
           name: tell.name,
-          argument: tell.argument,
+          argument: functionArgumentNamesOf(tell.argument),
         },
       );
     case 'wrongKindOrSize':
@@ -659,6 +660,18 @@ export const formulasTookTooLongWords = () =>
     defaultMessage: 'Formulas took too long. You can remove or simplify some to see results.',
     id: 'vz1MlW5UWL',
   });
+
+/** The functions that bring in data from elsewhere, which Sheets does not have; a connected table can do it instead. */
+export const IMPORT_FUNCTIONS = new Set([
+  'IMPORTDATA',
+  'IMPORTRANGE',
+  'IMPORTXML',
+  'IMPORTHTML',
+  'IMPORTFEED',
+  'GOOGLEFINANCE',
+]);
+export const isImportFunctionError = (tell: ErrorTell | null): boolean =>
+  tell?.cause === 'noSuchFunction' && IMPORT_FUNCTIONS.has(tell.name.toUpperCase());
 /** Why a cell shows its error, in words. `isOwnLoadOffered`: the card offers to load the table, so the words leave that out. */
 export const errorExplanationWords = function errorExplanationWords(
   { code, tell }: ErrorExplanation,

@@ -17,6 +17,7 @@ import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { launchApp } from './lib/app.ts';
 import { buttonNamed } from './lib/cdp.ts';
+import { focusFormulaBar } from './lib/editing.ts';
 import { freePort, leftovers, makeProfile, stopDaemon, until } from './lib/env.ts';
 
 const T = { timeout: 120_000 };
@@ -163,8 +164,7 @@ describe('downloads and exports', () => {
   it('a Sheets export (CSV) is saved there; exported again, the second is named (2)', T, async () => {
     const { view } = await make('sheets');
     const inSheets = (url: string) => /\/sheets\/[0-9a-f]+\//.test(url);
-    assert.ok(await view.waitInFrame(inSheets, `!!document.querySelector('textarea[aria-label="Formula bar"]')`), 'the sheet did not draw');
-    await view.inFrame<boolean>(inSheets, `document.querySelector('textarea[aria-label="Formula bar"]').focus(), true`);
+    await focusFormulaBar(view, inSheets);
     await view.type('Ferry');
     await view.inFrame<boolean>(
       inSheets,

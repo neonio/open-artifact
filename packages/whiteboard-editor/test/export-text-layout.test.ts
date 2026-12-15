@@ -153,6 +153,14 @@ describe('layoutRasterTextLines', () => {
     assert.equal(line?.rtl, true);
   });
 
+  it('keeps struck and underlined words marked through wrapping, so the picture draws their lines', () => {
+    const lines = layoutRasterTextLines(fakeContext(), '~~old plan~~ <u>new</u>', { px: 16, weight: 400 }, 90, 'left');
+    assert.deepEqual(
+      lines.map((line) => line.pieces.map((piece) => [piece.text, piece.struck === true, piece.under === true])),
+      [[['old plan', true, false]], [['new', false, true]]],
+    );
+  });
+
   it('respects the line limit', () => {
     const lines = layoutRasterTextLines(fakeContext(), 'a\nb\nc\nd', { px: 16, weight: 400 }, 200, 'left', 2);
     assert.equal(lines.length, 2);

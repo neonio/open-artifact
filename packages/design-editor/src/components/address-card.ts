@@ -56,6 +56,8 @@ export function addressCardKeys({ saved, close, guardDelete }: AddressCardOption
     if (event.key === 'Tab') {
       if (event.altKey || event.ctrlKey || event.metaKey) return;
       event.preventDefault();
+      // The card's Tab is its own: on the canvas, Tab would select the next element.
+      event.stopPropagation();
       if (event.repeat && !card.contains(document.activeElement)) return;
       const stops = [...card.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const next = cardTabTarget(stops.length, stops.indexOf(document.activeElement as HTMLElement), event.shiftKey);

@@ -1,13 +1,22 @@
 import { useReducedMotion } from '../kit/platform.ts';
+import { MODIFIER_KEYS } from '../state/escape.ts';
 import * as React from 'react';
 import { isImportPlanComing, importPlanSoFar } from './import-review.ts';
 import { isCompactLayout, useCoarsePointerMedia } from '../app/media-queries.ts';
 import { SIDE_PANE_DEFAULT_WIDTH } from '../ui/side-pane/side-pane.tsx';
-import { importDestinationSort } from './settings-to-check.ts';
+import { isImportWithoutRoom } from '../chips/calendar-under-cell.tsx';
 import { NOTHING_DRAWN_ANYWAY, importColumnsOutOfDrawing, importDrawnPositions, importRecordCount, importColumnsOverLimit } from './bring-in.ts';
 import { useImportPicture, importColumnWidth, importColumnWidthOf, ImportShimmer, ImportProposalOverlay } from './import-picture.tsx';
 import { importPictureLineCount } from './picture-lines-and-focus.ts';
-import type { CellThatStaysText, ImportPictureSize, LinesAndColumnsUnfolded, PlayedImportPicture } from './import-picture.tsx';
+import { peoplePickerMessages } from '../i18n/chip-labels.ts';
+import { addOptionsLabel } from '../i18n/menu-labels.ts';
+import { Avatar } from '../kit/avatar.tsx';
+import { PERSON_AVATAR_LOOK } from '../chips/person-avatar-look.ts';
+import { cachedOptionChipColors } from '../format/cell-colors.ts';
+import { FieldOfChips, type ChipInField, type FieldOfChipsProps } from '../chips/field-of-chips.tsx';
+import type { ProfileOfPerson } from '../chips/people-list.ts';
+import type { DropdownOption } from '@openartifactsai/sheets-core';
+import type { CellThatStaysText, ImportPictureSize, LinesAndColumnsUnfolded } from './import-picture.tsx';
 import type { ImportFile, ImportOfAFile, ImportPreview, PageState } from '../state/initial-state.ts';
 import type { GridOfPage, ListedSheet } from '../view/page-view.ts';
 /** The agent's plan shown coming in column by column, over the table it is a plan of. */
@@ -34,7 +43,7 @@ export interface ImportOnGrid {
   zoom: number;
   proposal: React.ReactElement | null;
   shimmer: React.ReactElement | null;
-  isPlanDrawn: boolean;
+  isPlanDrawn?: boolean;
   cannotBeDrawn: boolean;
   columnsRevealed: number | null;
   lastRow: number;
@@ -55,6 +64,16 @@ export interface ImportOnGridDialog {
   onConfirmed: (plansHeardCount: number) => void;
   onDropped: () => void;
   onEscaped: (isWishTyped: boolean) => void;
+}
+/** The sheet coming in, kept from when the import was confirmed until the sheet is made. */
+interface SheetAtConfirm {
+  of: ImportOfAFile;
+  sheetCountBefore: number;
+}
+export interface ChipPickerListProps extends Omit<FieldOfChipsProps, 'mostWidth' | 'chips' | 'hint'> {
+  people: readonly ProfileOfPerson[] | null;
+  options: readonly DropdownOption[] | null;
+  chipGoneTo: string | null;
 }
 interface ImportOnGridWanted {
   open: ImportOfAFile | null;
@@ -137,6 +156,20 @@ export function useColumnsReveal(open: ImportOfAFile | null) {
     );
     return () => clearTimeout(timer);
   }, [reveal, columnsKnown, columnCount, isAwaited]);
+  let isRevealing = reveal !== null && !isAwaited;
+  React.useEffect(() => {
+    if (!isRevealing) return;
+    let endReveal = (event: Event) => {
+      if (event instanceof KeyboardEvent && MODIFIER_KEYS.has(event.key)) return;
+      setReveal(null);
+      setTableRevealed(table);
+    };
+    let eventTypes = ['keydown', 'pointerdown', 'click'];
+    for (let eventType of eventTypes) document.addEventListener(eventType, endReveal, true);
+    return () => {
+      for (let eventType of eventTypes) document.removeEventListener(eventType, endReveal, true);
+    };
+  }, [isRevealing, table]);
   return reveal === null || reveal.of !== table || isPlanByHand ? null : reveal;
 }
 export function importGridRoomGuess() {
@@ -180,9 +213,8 @@ export function useImportOnGrid({
   onDropped,
   onEscaped,
 }: ImportOnGridWanted) {
-  let importKind = open === null ? null : importDestinationSort(open);
-  let isChangesToASheet = importKind === 'changesToASheet';
-  let sheetToCome = importKind === 'sheetToCome' ? open : null;
+  let isWithoutRoom = open !== null && isImportWithoutRoom(open);
+  const sheetToCome = isWithoutRoom ? null : open;
   let [measuredRoom, setMeasuredRoom] = React.useState<ImportGridRoom | null>(null);
   let { density } = sizeOfGrid;
   let isSheetToCome = sheetToCome !== null;
@@ -264,37 +296,14 @@ export function useImportOnGrid({
     () => columnsPointedAt.flatMap((columnIndex) => columnDrawnIndex(columnIndex, leftOutColumns) ?? []),
     [columnsPointedAt, leftOutColumns],
   );
-  let sheetsWithSheetToCome = React.useMemo((): ListedSheet[] => {
-    let [firstSheet] = listedSheets;
-    if (sheetToCome === null || firstSheet === undefined) return listedSheets;
-    let sheetsHidden = listedSheets.map(
-      (sheet) => ({
-        ...sheet,
-        isShown: false,
-      }),
-    );
-    let sheetToComeIndex =
-      sheetToCome.newSheet?.comesFirst === true ? 0 : listedSheets.findIndex(({ isShown }) => isShown) + 1;
-    let sheetToComeEntry = {
-      ...firstSheet,
-      sheetId: SHEET_TO_COME_ID,
-      name: isImportPlanComing(sheetToCome)
-        ? importPlanSoFar(sheetToCome).plan.sheetName
-        : (sheetToCome.newSheet?.name ?? importPlanSoFar(sheetToCome).plan.sheetName),
-      isShown: true,
-      isHidden: false,
-      hasTab: true,
-      holdsOpenEntry: false,
-      renaming: null,
-      facesOfOthers: [],
-      openCommentCount: 0,
-      isWhereAgentWorks: isImportPlanComing(sheetToCome),
-    };
-    return [...sheetsHidden.slice(0, sheetToComeIndex), sheetToComeEntry, ...sheetsHidden.slice(sheetToComeIndex)];
-  }, [listedSheets, sheetToCome]);
-  const [sheetsAtConfirm, setSheetsAtConfirm] = React.useState<ListedSheet[] | null>(null);
-  const isSheetListHeld = pictureOverGrid !== null && sheetsAtConfirm !== null && listedSheets.length < sheetsAtConfirm.length;
-  if (sheetsAtConfirm !== null && pictureAfterImport === null) setSheetsAtConfirm(null);
+  const [sheetAtConfirm, setSheetAtConfirm] = React.useState<SheetAtConfirm | null>(null);
+  let sheetCount = listedSheets.length;
+  const isSheetToComeShown = pictureOverGrid !== null && sheetAtConfirm !== null && sheetCount <= sheetAtConfirm.sheetCountBefore;
+  if (sheetAtConfirm !== null && pictureAfterImport === null) setSheetAtConfirm(null);
+  let sheetsShown = React.useMemo(
+    () => (isSheetToComeShown ? sheetsWithIncomingSheet(listedSheets, sheetAtConfirm.of) : listedSheets),
+    [isSheetToComeShown, listedSheets, sheetAtConfirm],
+  );
   let mostRecords = sheetToCome === null ? 0 : importColumnWidth(sheetToCome);
   let recordsDrawn =
     mostRecords + unfoldedRowsAndColumns.rowNumbers.filter((rowNumber) => rowNumber > mostRecords + 1).length;
@@ -336,9 +345,9 @@ export function useImportOnGrid({
     if (firstUnfoldedRow !== undefined && unfolded !== NOTHING_DRAWN_ANYWAY) showRow(firstUnfoldedRow);
     else if (firstColumnLit !== undefined) showRow(1);
   }, [firstUnfoldedRow, unfolded, firstColumnLit, showRow]);
-  let isOnGrid = sheetToCome !== null;
+  const isOnGrid = sheetToCome !== null;
   let played = React.useMemo(
-    (): PlayedImportPicture | null =>
+    () =>
       columnsRevealed === null || plainPicture === null
         ? null
         : {
@@ -372,14 +381,13 @@ export function useImportOnGrid({
     ],
   );
   let dialogOnGrid = React.useMemo(
-    (): ImportOnGrid | null =>
+    () =>
       isOnGrid
         ? {
             picture,
             zoom: importZoom,
             proposal,
             shimmer,
-            isPlanDrawn: (isPlanDrawn || cannotBeDrawn) && columnsRevealed === null,
             cannotBeDrawn,
             columnsRevealed,
             lastRow,
@@ -400,7 +408,6 @@ export function useImportOnGrid({
       picture,
       proposal,
       shimmer,
-      isPlanDrawn,
       cannotBeDrawn,
       columnsRevealed,
       lastRow,
@@ -411,29 +418,94 @@ export function useImportOnGrid({
       firstTextCells,
     ],
   );
-  let sheetsWithSheetToComeRef = React.useRef(sheetsWithSheetToCome);
-  React.useEffect(() => {
-    sheetsWithSheetToComeRef.current = sheetsWithSheetToCome;
-  });
   let confirmImportOnGrid = React.useCallback(
     (plansHeardCount: number) => {
-      if (isOnGrid) setPictureAfterImport(unfoldedInPicture === NOTHING_DRAWN_ANYWAY ? pictureFromTheTop(sizeOfGrid) : null);
-      if (isOnGrid) setSheetsAtConfirm(sheetsWithSheetToComeRef.current);
+      if (isOnGrid)
+        setPictureAfterImport(
+          isPlanDrawn && unfoldedInPicture === NOTHING_DRAWN_ANYWAY ? pictureFromTheTop(sizeOfGrid) : null,
+        );
+      if (isOnGrid)
+        setSheetAtConfirm({
+          of: sheetToCome,
+          sheetCountBefore: sheetCount,
+        });
       onConfirmed(plansHeardCount);
     },
-    [isOnGrid, unfoldedInPicture, pictureFromTheTop, sizeOfGrid, onConfirmed],
+    [isOnGrid, isPlanDrawn, unfoldedInPicture, pictureFromTheTop, sizeOfGrid, sheetToCome, sheetCount, onConfirmed],
   );
   return {
     pictureOverGrid: <ImportProposalOverlay picture={pictureOverGrid} columnInHand={null} columnsLit={NO_COLUMN_INDEXES} rowsUnfolded={NO_COLUMN_INDEXES} columnsUnfolded={NO_COLUMN_INDEXES} columnsNotDrawn={0} recordsDrawn={recordsDrawn} recordsNotDrawn={0} zoom={zoom} endOfTable={null} />,
-    listedSheets: isSheetListHeld ? sheetsAtConfirm : listedSheets,
+    listedSheets: sheetsShown,
     dialog: {
-      onGrid: isChangesToASheet ? IMPORT_ON_GRID_IDLE : dialogOnGrid,
+      onGrid: isWithoutRoom ? IMPORT_ON_GRID_IDLE : dialogOnGrid,
       onConfirmed: confirmImportOnGrid,
       onDropped,
       onEscaped,
     } satisfies ImportOnGridDialog,
   };
 }
+
+export function addPeopleOrOptionsLabel({ people, options }: Pick<ChipPickerListProps, 'people' | 'options'>): string {
+  if ((people ?? options ?? []).length > 0) return peoplePickerMessages.addMore();
+  return options === null ? peoplePickerMessages.addPeople() : addOptionsLabel();
+}
+export function ChipPickerList({ people, options, chipGoneTo, ...fieldProps }: ChipPickerListProps) {
+  let chips = React.useMemo(
+    (): ChipInField[] => [
+      ...(people ?? []).map(({ userId, name, avatarUrl }) => ({
+        key: userId,
+        name,
+        isGoneTo: userId === chipGoneTo,
+        chip: {
+          optionPaints: null,
+          shows: 'people' as const,
+          before: <Avatar {...PERSON_AVATAR_LOOK} name={name} src={avatarUrl} size="xs" aria-hidden={!0} />,
+          children: name,
+        },
+      })),
+      ...(options ?? []).map(({ optionId, label, color }) => ({
+        key: optionId,
+        name: label,
+        isGoneTo: optionId === chipGoneTo,
+        chip: {
+          optionPaints: cachedOptionChipColors(color),
+          children: label,
+        },
+      })),
+    ],
+    [people, options, chipGoneTo],
+  );
+  return <FieldOfChips mostWidth={IMPORT_ON_GRID_MAX_WIDTH} chips={chips} hint={addPeopleOrOptionsLabel({
+      people,
+      options,
+    })} {...fieldProps} />;
+}
+export function sheetsWithIncomingSheet(listedSheets: ListedSheet[], incoming: ImportOfAFile): ListedSheet[] {
+  let [firstSheet] = listedSheets;
+  if (firstSheet === void 0) return listedSheets;
+  let sheetsHidden = listedSheets.map((sheet) => ({
+      ...sheet,
+      isShown: !1,
+    })),
+    { comesFirst } = incoming.newSheet,
+    sheetToComeIndex = comesFirst ? 0 : listedSheets.findIndex(({ isShown }) => isShown) + 1,
+    sheetToComeEntry = {
+      ...firstSheet,
+      sheetId: SHEET_TO_COME_ID,
+      name: isImportPlanComing(incoming) ? importPlanSoFar(incoming).plan.sheetName : incoming.newSheet.name,
+      isShown: !0,
+      isHidden: !1,
+      hasTab: !0,
+      holdsOpenEntry: !1,
+      renaming: null,
+      facesOfOthers: [],
+      openCommentCount: 0,
+      isChangedSinceSeen: !1,
+      isWhereAgentWorks: isImportPlanComing(incoming),
+    };
+  return [...sheetsHidden.slice(0, sheetToComeIndex), sheetToComeEntry, ...sheetsHidden.slice(sheetToComeIndex)];
+}
+export const IMPORT_ON_GRID_MAX_WIDTH = 480;
 export const COLUMN_REVEAL_STEP_MS = 140;
 export const COLUMN_REVEAL_EXPECTED_MS = 2500;
 export const LAST_COLUMN_REVEAL_MS = 440;
@@ -456,7 +528,6 @@ export const IMPORT_ON_GRID_IDLE: ImportOnGrid = {
   zoom: 1,
   proposal: null,
   shimmer: null,
-  isPlanDrawn: true,
   cannotBeDrawn: false,
   columnsRevealed: null,
   lastRow: 0,

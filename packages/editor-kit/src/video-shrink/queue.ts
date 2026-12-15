@@ -67,6 +67,10 @@ export interface ShrinkTicket {
   id: number;
   result: Promise<ShrunkVideo>;
   placed(): void;
+  /** Lets a shrunk video go from the queue while placing it waits on the person: it stops showing and holding the tab. */
+  rest(): void;
+  /** Takes a resting video up again as being placed; `false` once it was placed or cancelled. */
+  resume(): boolean;
 }
 
 /** Whether this browser can shrink videos at all. */
@@ -318,7 +322,25 @@ export function queueShrink(file: File): ShrinkTicket {
   releaseGuard ??= holdTab();
   publish();
   startNext();
-  return { id: job.entry.id, result, placed: () => remove(job) };
+  let placed = false;
+  return {
+    id: job.entry.id,
+    result,
+    placed: () => {
+      placed = true;
+      remove(job);
+    },
+    rest: () => remove(job),
+    resume: () => {
+      if (placed || job.abort.signal.aborted) return false;
+      if (!queue.includes(job)) {
+        queue.push(job);
+        releaseGuard ??= holdTab();
+        publish();
+      }
+      return true;
+    },
+  };
 }
 
 /** Marks a shrunk video as held until the text box is left (the notice says so). */

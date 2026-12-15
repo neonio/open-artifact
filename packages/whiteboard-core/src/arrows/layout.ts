@@ -18,11 +18,13 @@
  */
 
 import { wbGeom, type WbGeom } from '@openartifactsai/wasm-wb-geom';
-import { elementTurn, type ArrowElement, type ArrowSide, type BoardElement, type ElementId } from '../schema.ts';
+import { arrowBow, elementTurn, findArrowSide, type ArrowElement, type ArrowSide, type BoardElement, type ElementId } from '../schema.ts';
 import type { LineSegment } from '../shape-paths.ts';
 import { SIDE_ORDER, decodePoints, encodePoints, kindCode, sideCode } from '../geom-codec.ts';
 import { MANUAL_ARROW_STRAIGHTEN_LIMIT, sidesForBends, type RouteBox, type RoutePoint } from './routing.ts';
 import { routeObstacles, sidesAroundBlocks, type RouteObstacle } from './steer.ts';
+import { bowedArrowGeometry } from './bow.ts';
+import { partRouting } from './part-ends.ts';
 
 /* -------------------------------------------------------------------------- */
 /* Types                                                                       */
@@ -47,7 +49,7 @@ export type BoardIndex = ReadonlyMap<ElementId, BoardElement>;
 export type ElementLayoutBoxResolver = (element: BoardElement) => RouteBox | undefined;
 
 /** The route-relevant fields of an arrow (a stored arrow or a draft being drawn). */
-export type ArrowRouteFields = Pick<ArrowElement, 'from' | 'to' | 'fromSide' | 'toSide' | 'jog' | 'bends'> & { id?: ElementId };
+export type ArrowRouteFields = Pick<ArrowElement, 'from' | 'to' | 'fromSide' | 'toSide' | 'jog' | 'bends' | 'bow' | 'bowAt'> & { id?: ElementId };
 
 /** How an arrow's ends spread along their sides and how its Z middle leg staggers. */
 export interface ArrowSpread {
@@ -94,7 +96,13 @@ export interface ArrowEndSideUses {
   flat: boolean;
 }
 
-/** Where an arrow is drawn: a straight line, or the points of an elbow route. */
+/** A bowed arrow's curve: its control point and the curve as close points, ends included. */
+export interface ArrowCurve {
+  c: ArrowEndPoint;
+  points: RoutePoint[];
+}
+
+/** Where an arrow is drawn: a straight line, the points of an elbow route, or a curve. */
 export interface ArrowGeometry {
   x1: number;
   y1: number;
@@ -103,6 +111,7 @@ export interface ArrowGeometry {
   elbow?: RoutePoint[];
   /** Routed through manual bends. */
   bent?: true;
+  curve?: ArrowCurve;
 }
 
 /* -------------------------------------------------------------------------- */
@@ -180,8 +189,8 @@ export function boxSideTowardPoint(box: RouteBox, x: number, y: number): ArrowSi
 /** The sides an arrow leaves and enters: its own, or the sides facing each other. */
 export function arrowEndSides(arrow: Pick<ArrowRouteFields, 'fromSide' | 'toSide'>, from: ArrowEndGeometry, to: ArrowEndGeometry): [ArrowSide, ArrowSide] {
   return [
-    (isBoxEnd(from) ? arrow.fromSide : undefined) ?? boxSideTowardPoint(arrowEndAsBox(from), arrowEndCenter(to).x, arrowEndCenter(to).y),
-    (isBoxEnd(to) ? arrow.toSide : undefined) ?? boxSideTowardPoint(arrowEndAsBox(to), arrowEndCenter(from).x, arrowEndCenter(from).y),
+    (isBoxEnd(from) ? findArrowSide(arrow.fromSide) : undefined) ?? boxSideTowardPoint(arrowEndAsBox(from), arrowEndCenter(to).x, arrowEndCenter(to).y),
+    (isBoxEnd(to) ? findArrowSide(arrow.toSide) : undefined) ?? boxSideTowardPoint(arrowEndAsBox(to), arrowEndCenter(from).x, arrowEndCenter(from).y),
   ];
 }
 
@@ -244,8 +253,8 @@ function encodeArrow(
   record[0] = elementIndex;
   encodeEnd(record, 1, arrow.from, indexOf);
   encodeEnd(record, 5, arrow.to, indexOf);
-  record[9] = sideCode(sides?.[0] ?? arrow.fromSide);
-  record[10] = sideCode(sides?.[1] ?? arrow.toSide);
+  record[9] = sideCode(sides?.[0] ?? findArrowSide(arrow.fromSide));
+  record[10] = sideCode(sides?.[1] ?? findArrowSide(arrow.toSide));
   record[11] = arrow.jog !== undefined ? 1 : 0;
   record[12] = arrow.jog ?? 0;
   const bends = arrow.bends ? Float64Array.from(arrow.bends.slice(1) as number[]) : new Float64Array(0);
@@ -317,6 +326,12 @@ function encodeBoard(board: BoardIndex, layoutBox: ElementLayoutBoxResolver): Bo
   let bendCount = 0;
   elements.forEach((element, index) => {
     if (element.type !== 'arrow') return;
+    for (const end of [element.from, element.to]) {
+      const target = typeof end === 'string' ? indexOf.get(end) : undefined;
+      if (target !== undefined) boxed[target] = 1;
+    }
+    // Bowed arrows go straight or curve between their ends: no route, no share of a side.
+    if (arrowBow(element) !== undefined) return;
     arrowSlots.set(element.id, arrows.length);
     arrows.push(element);
     const sides = sidesAroundBlocksFor(element, board, layoutBox, obstaclesOnBoard);
@@ -324,10 +339,6 @@ function encodeBoard(board: BoardIndex, layoutBox: ElementLayoutBoxResolver): Bo
     const encoded = encodeArrow(element, index, lookup, sides);
     records.push(encoded);
     bendCount += encoded.bends.length;
-    for (const end of [element.from, element.to]) {
-      const target = typeof end === 'string' ? indexOf.get(end) : undefined;
-      if (target !== undefined) boxed[target] = 1;
-    }
   });
   elements.forEach((element, index) => encodeElement(element, boxed[index] && element.type !== 'arrow' ? layoutBox(element) : undefined, encodedElements, index * 10));
   const arrowValues = new Float64Array(records.length * 15);
@@ -364,7 +375,7 @@ function sidesAroundBlocksFor(
     const bendSides = sidesForBends(from, to, first, values.map((value, index) => value + origins[index]!));
     if (bendSides[0] === usual[0] && bendSides[1] === usual[1]) return undefined;
   }
-  return sidesAroundBlocks(from, to, usual, [arrow.fromSide, arrow.toSide], obstacles);
+  return sidesAroundBlocks(from, to, usual, [findArrowSide(arrow.fromSide), findArrowSide(arrow.toSide)], obstacles);
 }
 
 /** The encoded board (cached per board map and resolver). */
@@ -590,14 +601,14 @@ const draftBoardCache = new WeakMap<BoardIndex, Array<{ key: string; board: Boar
 export function boardWithDraftArrow(board: BoardIndex, draft: ArrowRouteFields & Partial<Omit<ArrowElement, 'type' | 'id'>>): BoardIndex {
   const recent = draftBoardCache.get(board) ?? [];
   draftBoardCache.set(board, recent);
-  const key = JSON.stringify([draft.id, draft.from, draft.to, draft.fromSide, draft.toSide, draft.jog, draft.bends]);
+  const key = JSON.stringify([draft.id, draft.from, draft.to, draft.fromSide, draft.toSide, draft.jog, draft.bends, draft.bow, draft.bowAt]);
   const hit = recent.find((entry) => entry.key === key);
   if (hit) {
     recent.unshift(...recent.splice(recent.indexOf(hit), 1));
     return hit.board;
   }
   const existing = draft.id !== undefined ? board.get(draft.id) : undefined;
-  const { fromSide: _fromSide, toSide: _toSide, jog: _jog, bends: _bends, ...base }: ArrowElement = existing?.type === 'arrow' ? existing : { ...DRAFT_ARROW, id: draft.id ?? DRAFT_ARROW.id };
+  const { fromSide: _fromSide, toSide: _toSide, jog: _jog, bends: _bends, bow: _bow, bowAt: _bowAt, ...base }: ArrowElement = existing?.type === 'arrow' ? existing : { ...DRAFT_ARROW, id: draft.id ?? DRAFT_ARROW.id };
   const { id: _draftId, ...draftProps } = draft;
   const nextBoard = new Map(board).set(base.id, { ...base, ...draftProps } as ArrowElement);
   recent.unshift({ key, board: nextBoard });
@@ -608,7 +619,7 @@ export function boardWithDraftArrow(board: BoardIndex, draft: ArrowRouteFields &
 /** The spread plan of one arrow (a stored arrow or a draft), planned with the rest of the board. */
 export function routePlanForArrow(arrow: ArrowRouteFields, board: BoardIndex, layoutBox: ElementLayoutBoxResolver): ArrowSpread {
   const stored = arrow.id !== undefined ? board.get(arrow.id) : undefined;
-  const routeKey = (candidate: ArrowRouteFields): string => JSON.stringify([candidate.from, candidate.to, candidate.fromSide, candidate.toSide, candidate.jog, candidate.bends]);
+  const routeKey = (candidate: ArrowRouteFields): string => JSON.stringify([candidate.from, candidate.to, candidate.fromSide, candidate.toSide, candidate.jog, candidate.bends, candidate.bow, candidate.bowAt]);
   const unchanged = stored === arrow || (stored?.type === 'arrow' && routeKey(stored) === routeKey(arrow));
   return planBoardArrows(unchanged ? board : boardWithDraftArrow(board, arrow), layoutBox).get(arrow.id ?? DRAFT_ARROW.id) ?? NO_ARROW_SPREAD;
 }
@@ -676,6 +687,14 @@ export function insetArrowEndsToOutline(
  * all the board's arrows, computed in one call and cached with the board.
  */
 export function arrowGeometry(arrow: ArrowRouteFields, board: BoardIndex, layoutBox: ElementLayoutBoxResolver): ArrowGeometry | undefined {
+  const parts = partRouting(arrow, board, layoutBox);
+  if (parts !== undefined) return parts.finish(arrowGeometry(parts.arrow, parts.board, layoutBox));
+  const bow = arrowBow(arrow);
+  if (bow !== undefined) {
+    const from = resolveArrowEndGeometry(arrow.from, board, layoutBox);
+    const to = resolveArrowEndGeometry(arrow.to, board, layoutBox);
+    return from && to ? bowedArrowGeometry(arrow, bow, from, to, board, layoutBox) : undefined;
+  }
   let geom = boardGeom(board, layoutBox);
   if (arrow.id !== undefined && board.get(arrow.id) === arrow) {
     if (!storedArrowIsCurrent(geom, board, arrow as ArrowElement)) {

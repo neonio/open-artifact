@@ -3,9 +3,11 @@
  * voice one reading at a time (at most 100 lines and some 30 minutes; Next reads on), and follows where the voice is.
  */
 
-export const READ_FAILED_MESSAGE = 'Can’t read aloud right now. Try again in a bit.';
+import { uiText } from '../i18n/locale.ts';
+
+export const READ_FAILED_MESSAGE = uiText('Can\u2019t read aloud right now. Try again in a bit.');
 export const READ_CAP_NOTE =
-  'That’s as much as one reading takes. The rest is on the page; Next reads on, though the voice may first need a while.';
+  uiText('That\u2019s as much as one reading takes. The rest is on the page; Next reads on, though the voice may first need a while.');
 
 /** Ends of a reading that say nothing to the reader. */
 const QUIET_READ_END_CODES = ['hidden', 'interrupted', 'time_limit', 'stopped', 'replaced'];

@@ -9,9 +9,11 @@ import {
   FONT_SLOTS,
   buildFilmFaces,
   builtinFontsCoverText,
+  filmLineTypefaces,
   isBuiltinFontRequest,
   prepareFilmFonts,
   readFilmFontSlots,
+  resolveRequestedFont,
   usableFontFaces,
   type FilmFaces,
   type FontByteResult,
@@ -37,16 +39,22 @@ export interface FilmFontsIo {
 
 export interface FilmFacesResult {
   faces: StageFaces | null;
+  /** The faces as loaded, for the menus that offer weights and typefaces. */
+  loaded: LoadedFilmFaces | null;
   prepared: PreparedFilmFonts | null;
   warnings: string[];
   infos: string[];
 }
 
-/** True when the film asks for a family that is not built in, or has fetched families stored. */
+/** The typefaces a film was loaded with: each slot's family, the faces declared, and the lines' picks. */
+export type LoadedFilmFaces = Pick<FilmFaces, 'slots' | 'fonts' | 'picks'>;
+
+/** True when the film or a line picked by hand asks for a family that is not built in, or has fetched families stored. */
 export function asksForFetchedFonts(modules: readonly FontModule[]): boolean {
   if (modules.some((module) => module.name === FETCHED_FONTS_MODULE)) return true;
   const { other } = readFilmFontSlots(modules, 'asked');
-  return FONT_SLOTS.some((slot) => other[slot] !== undefined && !isBuiltinFontRequest(other[slot]));
+  if (FONT_SLOTS.some((slot) => other[slot] !== undefined && !isBuiltinFontRequest(other[slot]))) return true;
+  return filmLineTypefaces(modules).some(({ id }) => typeof resolveRequestedFont(id) === 'string');
 }
 
 export function toStageFace(face: RenderFontFace): StageFace {
@@ -72,10 +80,11 @@ export function chooseFilmFaces(
   urlOf: (file: string) => string,
 ): { faces: FilmFaces | null; lacks: boolean } {
   const requested = prepared?.faces ?? {};
-  const faces = buildFilmFaces(modules, urlOf, requested);
+  const picks = prepared?.picks ?? new Map();
+  const faces = buildFilmFaces(modules, urlOf, requested, true, picks);
   if (faces === null || faces.shipped === null) return { faces, lacks: false };
   if (builtinFontsCoverText([{ name: CUT_SOURCE_NAME, kind: 'js', text: script }, ...modules])) return { faces, lacks: false };
-  return { faces: buildFilmFaces(modules, urlOf, requested, false), lacks: true };
+  return { faces: buildFilmFaces(modules, urlOf, requested, false, picks), lacks: true };
 }
 
 /** Prepares fetched families, loads the built-in files the faces use, and gives the stage its faces. */
@@ -99,7 +108,7 @@ export async function filmStageFaces(script: string, modules: readonly FontModul
   try {
     chooseFilmFaces(script, modules, prepared, (file) => (files.add(file), ''));
   } catch {
-    return { faces: null, prepared, warnings: [...warnings, 'The typefaces could not be put on, so the film is in the system’s fonts.'], infos: prepared?.asides ?? [] };
+    return { faces: null, loaded: null, prepared, warnings: [...warnings, 'The typefaces could not be put on, so the film is in the system’s fonts.'], infos: prepared?.asides ?? [] };
   }
   const uris = new Map<string, string>();
   await Promise.all(
@@ -112,6 +121,9 @@ export async function filmStageFaces(script: string, modules: readonly FontModul
   if (missing.length > 0) warnings.push(`The built-in font files ${missing.join(', ')} could not be loaded, so the text they set is in the system’s fonts.`);
   const { faces, lacks } = chooseFilmFaces(script, modules, prepared, (file) => uris.get(file) ?? '');
   if (lacks) warnings.push('The built-in typefaces lack a letter the film shows, so none of those is in use. They have Western European letters only.');
-  if (faces === null) return { faces: null, prepared, warnings, infos: prepared?.asides ?? [] };
-  return { faces: { slots: faces.slots, fonts: usableFontFaces(faces.fonts).map(toStageFace) }, prepared, warnings, infos: prepared?.asides ?? [] };
+  if (faces === null) return { faces: null, loaded: null, prepared, warnings, infos: prepared?.asides ?? [] };
+  const picks = faces.picks !== undefined ? { picks: faces.picks } : {};
+  const usable = usableFontFaces(faces.fonts);
+  const stage: StageFaces = { slots: faces.slots, fonts: usable.map(toStageFace), ...picks };
+  return { faces: stage, loaded: { slots: faces.slots, fonts: usable, ...picks }, prepared, warnings, infos: prepared?.asides ?? [] };
 }

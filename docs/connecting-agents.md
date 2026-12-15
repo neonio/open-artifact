@@ -135,6 +135,10 @@ offered this keeps working for everything else, but it may not change sharing un
 and you approve it once more (the site answers it `scope_missing`). A token made in advance (`link-token`, below) does
 not carry it either.
 
+The panel can show inherited access without granting control of the parent folder. A live sync may be
+private. When sharing by link for the first time, the computer requests just the selected role (viewer by
+default). Check higher roles separately before sending an invitation.
+
 **Without a browser at all (tests only).** The approval is an ordinary form post, so a script that holds a session
 cookie of the person can approve the code. This is how the run for this guide approved it, with the owner key the
 site printed at start-up; it is for testing a site you run yourself, never for approving on someone's behalf:
@@ -307,6 +311,7 @@ agents' commands and refuses `publish`, `unpublish`, `remote add`, `remote remov
 | `HERMES_AGENT`, `HERMES_SESSION_KEY` | Hermes Agent |
 | `PI_CODING_AGENT`, `PI_SESSION_ID` | Pi |
 | `OMP_BASH_SESSION` | OMP |
+| `OPENCODE_SESSION_ID` | OpenCode |
 | `DOUBAO_OFFICE_AGENT_NAME`, `MCP_VM_CONVERSATION_ID` | Doubao Work |
 | `KIMI_CODE_SESSION_ID` | Kimi Work |
 | the `markers` and `sessionEnv` of each agent app profile | the profiles in `<OPEN_ARTIFACTS_HOME>/harnesses/*.json` and the ones shipped with Open Artifacts (the shipped ones add none beyond the above) |
@@ -348,6 +353,12 @@ Its live data was not published: the page there shows no figures until the perso
 Inside an agent session (when `agentMayPublish` let the publish through) the line ends "An agent session never
 publishes a dashboard's data." The dashboard lines are read from `packages/daemon/src/agent-session.ts`, not run (no
 dashboard with a live connector was published while writing this guide).
+
+### Rename a published artifact
+
+For a live copy, **Rename** on this computer asks the site to save the name and syncs the result back.
+If the site is offline, reconnect before renaming. If it runs an older version without this Link operation,
+open the artifact on the site to rename it there.
 
 ## The default site and publishing by itself
 
@@ -524,6 +535,9 @@ When in doubt, `preset.json` works for every app.
 
 ## Remote MCP
 
+The owner can let editors send comments to the agent in **Share**. A Page can queue a request while the agent
+is away. A queued request is still waiting for pickup. Saving a comment without sending it creates no request.
+
 An agent that cannot run Open Artifacts on its computer (a hosted agent, a phone app) can use the site directly at
 `<app origin>/mcp` (MCP over streamable HTTP). It acts as the person who approves it, with that person's roles.
 
@@ -560,7 +574,12 @@ example a "custom connector" or `mcp add --transport http`), see the app's docum
 What it can and cannot do: there is no picture made on the site. `Artifact {action: "call", name: "snapshot"}` answers
 with a read-only page address valid for 5 minutes (`page_url`, 1440×900) for a client that can open pages itself.
 Exports and PDFs need a person's browser or a connected computer. A browser-based client must call from the app origin
-or an origin listed in `OA_MCP_ORIGINS`.
+or an origin listed in `OA_MCP_ORIGINS`. Library folders: `list` gives each artifact's `library_folder` (the path is
+made of folders the person can see), `list` with `scope: "folders"` lists the person's folders, and `move` files one of
+their own artifacts in a folder or at the top level (`library_folder` on a create too). A move into or out of a folder
+shared with others changes who can open the artifact, so it is refused (`not_granted`): the person does it with
+**Move to** on the site ([Folders on a site](library.md#folders-on-a-site)). The agent does not make, rename, delete or
+share folders there.
 
 Types people published to the site: `Artifact {action: "list", scope: "types"}` and `quickstart` show the ones the
 person may list beside the built-in types, each with `source: "site"`, `published_by`, its `version` and a
@@ -574,6 +593,21 @@ Comments and requests sent to the agent reach a remote MCP client in the next to
 revision `2026-07-28` with the Events extension can have them pushed as `artifact.feedback` events instead: by
 `events/poll`, an `events/stream`, or, when the site offers `webhook`, signed POSTs to a URL. A connection gets the
 feedback on artifacts it read or wrote, once. [MCP events](integrating/mcp-events.md) has the details.
+
+## Comments with marks
+
+A comment someone posts on the site with marks reaches the agent with the same lines as on a computer
+([Comment numbers and marks](integrating/wake.md#comment-numbers-and-marks-n-annotation-and-picture)): `Comment: #n`,
+`Where:`, the marks in words (`Marks (N)`) and `Picture:`. Where the picture can be opened depends on how the agent
+reaches the site:
+
+- **Through a linked computer**, `Picture:` is a PNG in the working copy,
+  `<folder>/_comments/<message id>/marked.png`. The daemon syncs the artifact before it tells the agent, so the file
+  is there when the agent opens it with its own file tools.
+- **Through the site's remote MCP**, `Picture:` (and `picture` in an `artifact.feedback` event) is the path under the
+  artifact folder, `_comments/<message id>/marked.png`: the site has no folder on the agent's computer.
+  `ArtifactComments read` gives the same path, and `Artifact read` of it answers that it is a binary file without
+  showing it. Such an agent works from the marks in words; the person and the others see the picture on the page.
 
 ## Dashboards and their data
 

@@ -1,12 +1,18 @@
 import { SNAPSHOT_SETTINGS, type PlaySeconds } from '@openartifactsai/motion-core';
 import { STAGE_SANDBOX, openStagePort, stageDocument } from '../host.ts';
 import type { StagePort } from '../host.ts';
-import { OFFLINE_RUNTIME_ID } from '../offline/data.ts';
+import { ANIM_PLAYER_ID, MOTIFS_ID, OFFLINE_RUNTIME_ID } from '../offline/data.ts';
+import { namesMotifs } from '../runtime/kit/motif-names.ts';
+import { namesAnimFile } from '../runtime/anim/names.ts';
 import { STAGE_PROTOCOL_VERSION } from '../protocol.ts';
 import type { HostToStage, NarrationReport, PlayedScore, StageFilm, StageMeta, StageToHost } from '../protocol.ts';
 import { drawSnapshot, makeHoldFirstDraw, whyNoDecode } from '../raster.ts';
+import { createFlashAnalyzer, FLASH_RASTER_SCALE, FLASH_SAMPLE_FPS, flashesTooFast } from '@openartifactsai/wasm-motion';
+import { spaceStep } from '../runtime/look/space.ts';
+import { firstFlashSpan, flashSpans, MOST_FLASH_SECONDS, MOST_MISSED_PICTURES, type FlashScan } from './flash-spans.ts';
 import { toolsFilm } from './film.ts';
-import { sceneLevels } from './levels.ts';
+import { narrationHolds } from './holds.ts';
+import { sceneLevels, sceneSound } from './levels.ts';
 import { scoreReport } from './score.ts';
 import { TOOLS_GLOBAL } from './types.ts';
 import type { FilmTools, ToolsFiles, ToolsLoad, ToolsLogLine } from './types.ts';
@@ -29,6 +35,7 @@ interface Loaded {
   meta: StageMeta;
   score: PlayedScore | null;
   narration: NarrationReport | null;
+  clips: { at: number; dur: number }[];
 }
 
 interface Mounted {
@@ -85,7 +92,7 @@ function hear(own: Mounted, message: StageToHost): void {
       if (message.version !== STAGE_PROTOCOL_VERSION) own.settle.reject(new Error('the stage speaks version ' + message.version + ', not ' + STAGE_PROTOCOL_VERSION));
       return;
     case 'ready':
-      own.settle.resolve({ meta: message.meta, score: message.score, narration: message.narration });
+      own.settle.resolve({ meta: message.meta, score: message.score, narration: message.narration, clips: message.clips ?? [] });
       return;
     case 'presented':
       for (const [at, waiter] of own.shows) {
@@ -121,12 +128,14 @@ function hear(own: Mounted, message: StageToHost): void {
     case 'navigating':
       unmount('the stage navigated away, so the film is gone');
       return;
+    case 'pong':
     case 'texts':
     case 'layers':
     case 'looked':
     case 'link':
     case 'clip-sound':
     case 'titles':
+    case 'typed':
       return;
     default: {
       const never: never = message;
@@ -168,9 +177,9 @@ function ready(): { own: Mounted; loaded: Loaded } {
 
 const within = (t: number, meta: StageMeta): PlaySeconds => Math.max(0, Math.min(meta.duration, Number.isFinite(t) ? t : 0)) as PlaySeconds;
 
-/** The snapshot drawn as an export draws it, read back as a PNG. */
-function raster(reply: FrameReply, waitMs: number): Promise<string> {
-  return new Promise<string>((resolve, reject) => {
+/** The snapshot drawn as an export draws it, on a canvas of its own. */
+function drawnCanvas(reply: FrameReply, waitMs: number): Promise<HTMLCanvasElement> {
+  return new Promise<HTMLCanvasElement>((resolve, reject) => {
     const picture = new Image();
     picture.onload = () => {
       holdFirstDraw(reply.svg, waitMs, () => {
@@ -185,7 +194,7 @@ function raster(reply: FrameReply, waitMs: number): Promise<string> {
               canvas.close();
               canvas = copy;
             }
-            resolve(canvas.toDataURL('image/png'));
+            resolve(canvas);
           })
           .catch((error: unknown) => reject(new Error('the snapshot could not be drawn: ' + messageOf(error))));
       });
@@ -193,6 +202,73 @@ function raster(reply: FrameReply, waitMs: number): Promise<string> {
     picture.onerror = () => reject(new Error('snapshot decode failed (foreignObject)' + whyNoDecode(reply.svg)));
     picture.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(reply.svg);
   });
+}
+
+/** Asks the stage for the frame at `t`, drawn as `ask` says. */
+/** How small a scan's frames are drawn: the scan reads the stage itself, not the picture. */
+const SPACE_SCALE = 0.05;
+
+function pull(own: Mounted, t: PlaySeconds, ask: Omit<FrameAsk, 'type' | 'seq' | 't'>): Promise<HTMLCanvasElement> {
+  const at = ++seq;
+  const reply = wait(own.pulls, at, FRAME_TIMEOUT_MS, 'the stage did not answer for the frame at ' + t + ' s in time');
+  own.port?.send({ type: 'frame', seq: at, t, ...ask });
+  return reply.then((frame) => drawnCanvas(frame, own.film.clippedTextWaitMs));
+}
+
+/** The film's pixels at `t`, small, for the flash analysis; small media pictures unless `small` is false. */
+async function smallPixels(own: Mounted, t: PlaySeconds, small: boolean): Promise<{ pixels: Uint8ClampedArray; width: number }> {
+  const canvas = await pull(own, t, { scale: FLASH_RASTER_SCALE, smallMedia: small, readFx: SNAPSHOT_SETTINGS.fx === 'read', smooth: false });
+  const pixels = canvas.getContext('2d')?.getImageData(0, 0, canvas.width, canvas.height).data;
+  if (pixels === undefined) throw new Error('the frame at ' + t + ' s could not be read');
+  return { pixels, width: canvas.width };
+}
+
+/** Scans the loaded film for flashing until `going()` stops holding, around `first` (played seconds) first when given. */
+async function scanForFlashes(going: () => boolean, first?: number): Promise<FlashScan> {
+  const { own, loaded } = ready();
+  const meta = loaded.meta;
+  const scenes = meta.parts.map((part) => ({ at: part.p0, length: part.dur }));
+  const lead = first === undefined || !Number.isFinite(first) ? null : firstFlashSpan(first, meta.duration);
+  let small = true;
+  let pictures = 0;
+  let missed = 0;
+  for (const [from, to] of [...(lead === null ? [] : [lead]), ...flashSpans(meta.duration, scenes)]) {
+    const start = Math.floor(from * FLASH_SAMPLE_FPS + 1e-6);
+    const count = Math.floor(to * FLASH_SAMPLE_FPS + 1e-6) - start + 1;
+    const analyzer = createFlashAnalyzer({ fromFrame: 0, toFrame: count - 1 });
+    try {
+      for (let index = 0; index < count; index++) {
+        if (!going() || mounted !== own) return { found: null, done: false, pictures };
+        const t = within((start + index) / FLASH_SAMPLE_FPS, meta);
+        let frame: { pixels: Uint8ClampedArray; width: number } | null = null;
+        try {
+          frame = await smallPixels(own, t, small);
+        } catch {
+          // Small pictures of the film's media are a saving: without them, the media's own.
+          if (small) {
+            small = false;
+            frame = await smallPixels(own, t, false).catch(() => null);
+          }
+        }
+        if (frame === null) {
+          if (++missed >= MOST_MISSED_PICTURES) return { found: null, done: false, pictures };
+          continue;
+        }
+        missed = 0;
+        pictures++;
+        analyzer.add(frame.pixels, frame.width);
+        const report = analyzer.report();
+        if (report.fastest !== null && flashesTooFast(report.span)) {
+          const at = Math.round(((start + report.fastest.first) / FLASH_SAMPLE_FPS) * 100) / 100;
+          const scene = meta.parts.filter((part) => part.p0 <= at + 1e-6).at(-1)?.key ?? null;
+          return { found: { at, scene }, done: false, pictures };
+        }
+      }
+    } finally {
+      analyzer.dispose();
+    }
+  }
+  return { found: null, done: true, pictures };
 }
 
 const tools: FilmTools = {
@@ -204,7 +280,16 @@ const tools: FilmTools = {
     if (runtime === null) return { error: { message: 'this page has no stage runtime' }, problems: [] };
     const read = toolsFilm(files);
     if (read.film === null) return { error: { message: read.problems[0] ?? 'the film cannot be read' }, problems: read.problems.slice(1) };
-    const { own, ready: loading } = mount(read.film, runtime);
+    const film = read.film;
+    if (namesAnimFile([film.script, ...film.modules.map((module) => module.text)])) {
+      const player = document.getElementById(ANIM_PLAYER_ID)?.textContent;
+      if (player) film.animPlayer = player;
+    }
+    if (namesMotifs([film.script, ...film.modules.map((module) => module.text)])) {
+      const drawn = document.getElementById(MOTIFS_ID)?.textContent;
+      if (drawn) film.motifs = drawn;
+    }
+    const { own, ready: loading } = mount(film, runtime);
     try {
       const loaded = await loading;
       own.loaded = loaded;
@@ -225,23 +310,68 @@ const tools: FilmTools = {
     const { own, loaded } = ready();
     const scale = options.scale ?? 1;
     if (!(scale > 0 && scale <= 4)) throw new Error('scale must be above 0 and at most 4, not ' + String(options.scale));
-    const at = ++seq;
-    const reply = wait(own.pulls, at, FRAME_TIMEOUT_MS, 'the stage did not answer for the frame at ' + t + ' s in time');
-    const ask: FrameAsk = {
-      type: 'frame',
-      seq: at,
-      t: within(t, loaded.meta),
+    const canvas = await pull(own, within(t, loaded.meta), {
       scale,
       smallMedia: false,
       readFx: SNAPSHOT_SETTINGS.fx === 'read',
       smooth: false,
-    };
-    own.port?.send(ask);
-    return raster(await reply, own.film.clippedTextWaitMs);
+      ...(options.check ? { check: true, toDraw: (options.toDraw ?? []).map((later) => within(later, loaded.meta)) } : {}),
+    });
+    return canvas.toDataURL('image/png');
+  },
+  flashes(waitMs, options = {}) {
+    const until = performance.now() + Math.min(MOST_FLASH_SECONDS * 1000, Math.max(0, Number(waitMs) || 0));
+    return scanForFlashes(() => performance.now() < until, options.first);
+  },
+  async space(waitMs) {
+    const { own, loaded } = ready();
+    if (!own.film.motifs) return null;
+    const until = performance.now() + Math.max(0, Number(waitMs) || 0);
+    const length = loaded.meta.duration;
+    const step = spaceStep(length);
+    const count = Math.max(1, Math.floor(length / step));
+    let frames = 0;
+    for (let i = 0; i <= count; i++) {
+      const last = i === count || performance.now() >= until;
+      // Each moment is read in the middle of its step, the last a little before the film's end.
+      const t = Math.min(length - 0.02, i * step);
+      await pull(own, within(t, loaded.meta), { scale: SPACE_SCALE, smallMedia: true, readFx: false, smooth: false, space: last ? 'end' : 'read' }).catch(() => null);
+      frames++;
+      if (last) return { done: i === count, frames };
+    }
+    return { done: true, frames };
   },
   scoreReport() {
     const loaded = mounted?.loaded ?? null;
     return loaded === null ? null : scoreReport(loaded.score, loaded.narration);
+  },
+  async holds(waitMs) {
+    const { own, loaded } = ready();
+    const finish = performance.now() + Math.min(6000, Math.max(waitMs, 0));
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return [];
+    return narrationHolds(
+      loaded.meta,
+      loaded.narration,
+      async (t, w, h) => {
+        canvas.width = w;
+        canvas.height = h;
+        const frame = await pull(own, within(t, loaded.meta), {
+          scale: Math.min(1, (2 * w) / loaded.meta.width),
+          smallMedia: true,
+          readFx: true,
+          smooth: false,
+        });
+        ctx.drawImage(frame, 0, 0, w, h);
+        return ctx.getImageData(0, 0, w, h).data;
+      },
+      () => mounted !== own || performance.now() > finish,
+    );
+  },
+  async sound() {
+    const { loaded } = ready();
+    return sceneSound(loaded.meta, loaded.score, loaded.clips);
   },
   async soundLevels() {
     const loaded = mounted?.loaded ?? null;

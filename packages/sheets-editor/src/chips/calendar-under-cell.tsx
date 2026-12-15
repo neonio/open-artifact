@@ -1,22 +1,25 @@
 import { FieldError, FieldRoot } from '../kit/field.tsx';
 import { TextInput } from '../kit/text-input.tsx';
-import { Calendar } from '../kit/calendar.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
+import { watchCompositionAfterFocus } from '../ui/toolbar-tooltip.tsx';
+import { isImportPlanComing } from '../import/import-review.ts';
 import { Popover } from '../kit/popover.tsx';
+import type { PopoverRootProps } from '../kit/popover.tsx';
 import { Button } from '../kit/button.tsx';
 import * as React from 'react';
 import { timeTypedAs, secondsOfTime } from './time-of-day.ts';
 import { enterTimeHint, timeValueLabel } from '../i18n/grid-action-labels.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import { offerKeyboardWhenReady } from '../ui/keyboard-handoff.ts';
 import { comboboxAriaProps } from '../ui/list-under-cell.tsx';
 import { isoDayOfDate, EARLIEST_ISO_DAY, LATEST_ISO_DAY } from './calendar.ts';
-import { useCoveredUnderCells, popupCollisionPadding } from '../shell/bottom-insets.ts';
+import { useCoveredUnderCells, popupCollisionPadding, useFunctionWords } from '../shell/bottom-insets.ts';
 import { useOnPhone } from '../app/media-queries.ts';
-import { DOUBLE_TAP_GAP_MS } from '../selection/finger-taps.ts';
 import { calendarLabel } from '../i18n/ui-labels.ts';
+import { Skeleton } from '../kit/skeleton.tsx';
 import type { CalendarAfterTime, CalendarTime } from './calendar.ts';
-import type { CalendarOpen, PageState, TimeOfDay } from '../state/initial-state.ts';
+import type { CalendarOpen, ImportOfAFile, PageState, TimeOfDay } from '../state/initial-state.ts';
 import type { AnchorOnPage, ListboxIds } from './people-list-view.tsx';
+import { SHUTS_LAYER_ATTRIBUTE, Layers, KeyboardHideButton } from '../ui/repeated-key-guards.tsx';
 /** How a time typed in the calendar was given: by a press outside it, the Tab key, or the Enter key. */
 export type TimeChosenBy = 'pressOutside' | 'tabKey' | 'enterKey';
 export interface CalendarTimeRowProps {
@@ -26,12 +29,11 @@ export interface CalendarTimeRowProps {
   onTimeChosen: (time: TimeOfDay, how: TimeChosenBy) => void;
   onShut: () => void;
 }
-export interface CalendarKeyWatcherProps {
+export interface CalendarUnderCellBodyProps {
   doesDayTakeIt: boolean;
   isShut: boolean;
-  onShut: () => void;
-  onKeyBroughtIt: (event: KeyboardEvent) => void;
 }
+export type CalendarOpenChange = Parameters<NonNullable<PopoverRootProps['onOpenChange']>>[1];
 /** What the calendar under the cell shows, and what it has seen of the page since it last opened. */
 export interface CalendarUnderCellState {
   calendar: PageState['calendar'];
@@ -48,21 +50,24 @@ export interface CalendarUnderCellState {
 export interface CalendarUnderCellProps extends Pick<CalendarUnderCellState, 'calendar' | 'isEntryOpen' | 'timesAsked'> {
   popupRef: React.RefObject<HTMLDivElement | null>;
   anchor: AnchorOnPage;
-  whatHasCaretAfter: () => HTMLElement | false;
   isKeyboardLeftOutside: () => boolean;
   onGivenUp: (ifStill: CalendarOpen) => void;
-  onShut: () => void;
+  onShut: (ifStill?: CalendarOpen) => void;
   onDayChosen: (day: string, time: TimeOfDay | null) => void;
   onTimeChosen: (time: TimeOfDay, today: string, thenCalendar: CalendarAfterTime) => void;
   onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => void;
-  onKeyBroughtCaret: (event: KeyboardEvent) => void;
-  onCaretCame: () => void;
 }
 export function wrapTabInCalendar(event: React.KeyboardEvent<HTMLElement>) {
   if (event.key !== 'Tab') return;
-  let focusables = [...event.currentTarget.querySelectorAll<HTMLElement>('button:enabled, [tabindex="0"], input:enabled')];
-  let [edgeElement, wrapTo] = event.shiftKey ? [focusables.at(0), focusables.at(-1)] : [focusables.at(-1), focusables.at(0)];
-  if (edgeElement !== event.currentTarget.ownerDocument.activeElement) return;
+  let focusables = [...event.currentTarget.querySelectorAll<HTMLElement>(
+      `button:enabled:not([${SHUTS_LAYER_ATTRIBUTE}]), [tabindex="0"], input:enabled`,
+    ),
+  ];
+  let [edgeElement, wrapTo] = event.shiftKey
+    ? [focusables.at(0), focusables.at(-1)]
+    : [focusables.at(-1), focusables.at(0)];
+  let elementWithCaret = event.currentTarget.ownerDocument.activeElement;
+  if (edgeElement !== elementWithCaret && elementWithCaret?.hasAttribute(SHUTS_LAYER_ATTRIBUTE) !== true) return;
   event.preventDefault();
   wrapTo?.focus({
     preventScroll: true,
@@ -140,7 +145,7 @@ export function CalendarTimeRow({
                   isLeavingByTabRef.current = false;
                 }} onKeyDown={(event) => {
                   if (event.key !== 'Tab') event.stopPropagation();
-                  if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+                  if (isAddressComposing(event.nativeEvent)) return;
                   let timeNotEntered = timeNotEnteredRef.current;
                   if (event.key === 'Escape') startTyping(null);
                   if (event.key === 'Tab') {
@@ -153,32 +158,6 @@ export function CalendarTimeRow({
                   else onShut();
                 }} />)}</div>{timeRefusal !== null &&
         <FieldError match>{timeRefusal}</FieldError>}<p role="alert" className="sr-only">{timeRefusal}</p></FieldRoot>;
-}
-export function CalendarKeyWatcher(props: CalendarKeyWatcherProps) {
-  let markerRef = React.useRef<HTMLSpanElement>(null);
-  let [doesDayTakeKeys] = React.useState(props.doesDayTakeIt);
-  let { isShut } = props;
-  let onShutEvent = React.useEffectEvent(props.onShut);
-  let onKeyBroughtItEvent = React.useEffectEvent(props.onKeyBroughtIt);
-  React.useEffect(() => {
-    let calendarBox = markerRef.current?.parentElement ?? null;
-    if (calendarBox === null || !doesDayTakeKeys || isShut) return;
-    let focusDay = () =>
-      calendarBox.querySelector<HTMLElement>('[role="grid"] [tabindex="0"]')?.focus({
-        preventScroll: true,
-      });
-    let isInsideCalendar = ({ target }: Event) =>
-      target instanceof Node && calendarBox.closest(`#${CALENDAR_UNDER_CELL_ID}`)?.contains(target) === true;
-    return offerKeyboardWhenReady(calendarBox, focusDay, {
-      keys: {
-        onShut: onShutEvent,
-        handOn: (event: KeyboardEvent) => {
-          if (!isInsideCalendar(event)) onKeyBroughtItEvent(event);
-        },
-      },
-    });
-  }, [doesDayTakeKeys, isShut]);
-  return <span ref={markerRef} hidden />;
 }
 export function nextCalendarUnderCellState(
   state: CalendarUnderCellState,
@@ -209,8 +188,27 @@ export function nextCalendarUnderCellState(
     timesAsked,
   };
 }
+
+export function CalendarUnderCellBody(props: CalendarUnderCellBodyProps) {
+  let markerRef = React.useRef<HTMLSpanElement>(null),
+    [doesDayTakeKeys] = React.useState(props.doesDayTakeIt),
+    { isShut } = props;
+  return (
+    React.useLayoutEffect(() => {
+      let calendarBox = markerRef.current?.parentElement ?? null;
+      if (calendarBox === null || !doesDayTakeKeys || isShut) return;
+      (calendarBox.querySelector<HTMLElement>('[role="grid"] [tabindex="0"], [data-days-to-come]')?.focus({
+        preventScroll: !0,
+      }),
+        watchCompositionAfterFocus(calendarBox));
+    }, [doesDayTakeKeys, isShut]),
+    (<span ref={markerRef} hidden={!0} />)
+  );
+}
+
+export const isImportWithoutRoom = (importOfAFile: Pick<ImportOfAFile, 'soFar' | 'newSheet'>): boolean =>
+  !isImportPlanComing(importOfAFile) && !importOfAFile.newSheet.hasRoom;
 export const CALENDAR_UNDER_CELL_ID = 'calendar-under-cell';
-export const CALENDAR_REOPEN_DELAY_MS = 50;
 export const CALENDAR_GIVE_UP_EVENTS = ['focus', 'pointerdown', 'click', 'keydown'];
 export const calendarCellComboboxProps = (
   isOpen: boolean,
@@ -252,23 +250,20 @@ export const CalendarUnderCell = React.memo(function ({
   anchor,
   isEntryOpen,
   timesAsked,
-  whatHasCaretAfter,
   isKeyboardLeftOutside,
   onGivenUp,
   onShut,
   onDayChosen,
   onTimeChosen,
   onKeyDown,
-  onKeyBroughtCaret,
-  onCaretCame,
 }: CalendarUnderCellProps) {
-  let [calendarState, setCalendarState] = React.useState(
-    () =>
+  let functionWords = useFunctionWords(calendar !== null),
+    [calendarState, setCalendarState] = React.useState(() =>
       initialCalendarUnderCellState({
         isEntryOpen,
         timesAsked,
       }),
-  );
+    );
   if (!(calendar === calendarState.calendar && isEntryOpen === calendarState.isEntryOpen && timesAsked === calendarState.timesAsked))
     setCalendarState(
       nextCalendarUnderCellState(
@@ -289,113 +284,87 @@ export const CalendarUnderCell = React.memo(function ({
     let controller = new AbortController();
     for (let eventType of CALENDAR_GIVE_UP_EVENTS)
       window.addEventListener(eventType, giveUp, {
-        capture: true,
+        capture: !0,
         signal: controller.signal,
       });
     return () => controller.abort();
   }, [isGivenUp, calendar, onGivenUp]);
   let onKeyDownInCalendar = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
-      wrapTabInCalendar(event);
-      onKeyDown(event);
-    },
-    [onKeyDown],
-  );
-  let isKeyFreshRef = React.useRef(false);
-  let onBlurInCalendar = React.useCallback(
-    ({ currentTarget, relatedTarget }: React.FocusEvent<HTMLDivElement>) => {
-      if (relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) isKeyFreshRef.current = false;
-      onCaretCame();
-    },
-    [onCaretCame],
-  );
-  let swallowHeldKeys = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
-    if (!event.repeat) isKeyFreshRef.current = true;
-    else if (!isKeyFreshRef.current) swallowKeyEvent(event);
-  }, []);
-  let noteCaretOnDays = React.useCallback(
-    () =>
-      setCalendarState(
-        (shown) =>
+      (event: React.KeyboardEvent<HTMLDivElement>) => {
+        (wrapTabInCalendar(event), onKeyDown(event));
+      },
+      [onKeyDown],
+    ),
+    isKeyFreshRef = React.useRef(!1),
+    onBlurInCalendar = React.useCallback(({ currentTarget, relatedTarget }: React.FocusEvent<HTMLDivElement>) => {
+      if (relatedTarget instanceof Node && !currentTarget.contains(relatedTarget)) isKeyFreshRef.current = !1;
+    }, []),
+    swallowHeldKeys = React.useCallback((event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!event.repeat) isKeyFreshRef.current = !0;
+      else if (!isKeyFreshRef.current) swallowKeyEvent(event);
+    }, []),
+    noteCaretOnDays = React.useCallback(
+      () =>
+        setCalendarState((shown) =>
           shown.isCaretOnDays
             ? shown
             : {
                 ...shown,
-                isCaretOnDays: true,
+                isCaretOnDays: !0,
               },
-      ),
-    [],
-  );
-  let noteCaretLeftDays = React.useCallback(({ currentTarget, relatedTarget }: React.FocusEvent<HTMLDivElement>) => {
-    if (!(relatedTarget instanceof Node && currentTarget.contains(relatedTarget)))
-      setCalendarState(
-        (shown) =>
+        ),
+      [],
+    ),
+    noteCaretLeftDays = React.useCallback(({ currentTarget, relatedTarget }: React.FocusEvent<HTMLDivElement>) => {
+      if (!(relatedTarget instanceof Node && currentTarget.contains(relatedTarget)))
+        setCalendarState((shown) =>
           shown.isCaretOnDays
             ? {
                 ...shown,
-                isCaretOnDays: false,
+                isCaretOnDays: !1,
               }
             : shown,
-      );
-  }, []);
-  let timeNotEnteredRef = React.useRef<TimeOfDay | null>(null);
-  let chooseDay = React.useCallback((day: string) => onDayChosen(day, timeNotEnteredRef.current), [onDayChosen]);
-  let chooseToday = React.useCallback(() => chooseDay(isoDayOfDate(new Date())), [chooseDay]);
-  let chooseTime = React.useCallback(
-    (time: TimeOfDay, how: TimeChosenBy) => {
-      let today = isoDayOfDate(new Date());
-      if (how === 'tabKey')
-        setCalendarState(
-          (shown) =>
+        );
+    }, []),
+    timeNotEnteredRef = React.useRef<TimeOfDay | null>(null),
+    chooseDay = React.useCallback((day: string) => onDayChosen(day, timeNotEnteredRef.current), [onDayChosen]),
+    chooseToday = React.useCallback(() => chooseDay(isoDayOfDate(new Date())), [chooseDay]),
+    chooseTime = React.useCallback(
+      (time: TimeOfDay, how: TimeChosenBy) => {
+        let today = isoDayOfDate(new Date());
+        if (how === 'tabKey')
+          setCalendarState((shown) =>
             shown.day === null
               ? {
                   ...shown,
                   dayThatCameWithTime: today,
                 }
               : shown,
-        );
-      onTimeChosen(time, today, how === 'enterKey' ? 'shuts' : 'stays');
-    },
-    [onTimeChosen],
-  );
-  let onOpenChange = React.useCallback(
-    (isOpen: boolean) => {
-      if (!isOpen) onShut();
-    },
-    [onShut],
-  );
-  let coveredUnderCells = useCoveredUnderCells();
-  let isOnPhone = useOnPhone();
-  let { timesOpened } = calendarState;
-  let [shownTimesOpened, setShownTimesOpened] = React.useState(timesOpened);
-  let isReopenHeld = isOnPhone && shownTimesOpened !== timesOpened;
-  React.useEffect(() => {
-    if (!isReopenHeld) return;
-    let showReopened = () => setShownTimesOpened(timesOpened);
-    let timer = setTimeout(showReopened, DOUBLE_TAP_GAP_MS);
-    let controller = new AbortController();
-    let listenerOptions = {
-      capture: true,
-      signal: controller.signal,
-    };
-    window.addEventListener('pointerdown', () => clearTimeout(timer), listenerOptions);
-    let restartTimer = () => {
-      clearTimeout(timer);
-      timer = setTimeout(showReopened, CALENDAR_REOPEN_DELAY_MS);
-    };
-    for (let eventType of ['pointerup', 'pointercancel']) window.addEventListener(eventType, restartTimer, listenerOptions);
-    return () => {
-      clearTimeout(timer);
-      controller.abort();
-    };
-  }, [isReopenHeld, timesOpened]);
-  let calendarKey = `${timesOpened} ${calendarState.timesAnswered} ${calendarState.day === calendarState.dayThatCameWithTime ? null : calendarState.day}`;
-  return <Popover.Root open={calendar !== null && !calendarState.isGivenUp && !isReopenHeld} onOpenChange={onOpenChange}><Popover.Popup ref={popupRef} id={CALENDAR_UNDER_CELL_ID} anchor={anchor} align="start" collisionPadding={popupCollisionPadding(coveredUnderCells)} padding="sm" aria-label={calendarLabel()} initialFocus={false} finalFocus={whatHasCaretAfter} keepFocus onFocusCapture={onBlurInCalendar} onKeyDownCapture={swallowHeldKeys} onKeyDown={onKeyDownInCalendar}><div className="flex flex-col gap-sm"><div className="contents" onFocus={noteCaretOnDays} onBlur={noteCaretLeftDays}><Calendar key={calendarKey} aria-label={sheetMessages.dateToPick()} value={calendarState.day} onChange={chooseDay} minDate={EARLIEST_ISO_DAY} maxDate={LATEST_ISO_DAY} /><CalendarKeyWatcher key={`after ${calendarKey}`} doesDayTakeIt={!calendarState.isGivenUp &&
-                    doesCalendarDayTakeKeys({
-                      ...calendarState,
-                      isEntryOpen,
-                      timesAsked,
-                    })} isShut={calendar === null || calendarState.isGivenUp} onShut={onShut} onKeyBroughtIt={onKeyBroughtCaret} /></div>{calendarState.time === null
-            ? <div className="sheet-divider-over-group pt-sm"><Button variant="secondary" size="sm" onClick={chooseToday}>{sheetMessages.today()}</Button></div>
-            : <CalendarTimeRow key={calendarState.timesOpened} time={calendarState.time} timeNotEnteredRef={timeNotEnteredRef} onTodayChosen={chooseToday} onTimeChosen={chooseTime} onShut={onShut} />}</div></Popover.Popup></Popover.Root>;
+          );
+        onTimeChosen(time, today, how === 'enterKey' ? 'shuts' : 'stays');
+      },
+      [onTimeChosen],
+    ),
+    onOpenChange = React.useCallback(
+      (isOpen: boolean, details: CalendarOpenChange) => {
+        let { type: eventType, target } = details.event,
+          isPressOnCell = target instanceof Element && target.closest('.sheet-cell') !== null;
+        if (eventType === 'mousedown' && isPressOnCell) details.cancel();
+        else if (!isOpen && calendar !== null) onShut(details.reason === 'focus-out' ? calendar : void 0);
+      },
+      [onShut, calendar],
+    ),
+    coveredUnderCells = useCoveredUnderCells(),
+    isOnPhone = useOnPhone(),
+    calendarKey = `${functionWords === null} ${calendarState.timesOpened} ${calendarState.timesAnswered} ${calendarState.day === calendarState.dayThatCameWithTime ? null : calendarState.day}`;
+  return <Popover.Root key={String(isEntryOpen && !isOnPhone)} open={calendar !== null && !calendarState.isGivenUp} onOpenChange={onOpenChange}><Layers.Card mode="takes" ref={popupRef} id={CALENDAR_UNDER_CELL_ID} anchor={anchor} align="start" collisionPadding={popupCollisionPadding(coveredUnderCells)} padding="sm" aria-label={calendarLabel()} closeLabel={sheetMessages.closeCalendar()} initialFocus={!1} keepFocus={!0} onFocusCapture={onBlurInCalendar} onKeyDownCapture={swallowHeldKeys} onKeyDown={onKeyDownInCalendar}><div className="flex flex-col gap-sm"><KeyboardHideButton name={sheetMessages.closeCalendar()} at="top" /><div className="contents" onFocus={noteCaretOnDays} onBlur={noteCaretLeftDays}>{functionWords === null
+                  ? <div data-days-to-come={!0} tabIndex={-1} className="outline-none"><Skeleton width={196} height={208} /></div>
+                  : <functionWords.Calendar key={calendarKey} aria-label={sheetMessages.dateToPick()} value={calendarState.day} onChange={chooseDay} minDate={EARLIEST_ISO_DAY} maxDate={LATEST_ISO_DAY} />}<CalendarUnderCellBody key={`after ${calendarKey}`} doesDayTakeIt={!calendarState.isGivenUp &&
+                      doesCalendarDayTakeKeys({
+                        ...calendarState,
+                        isEntryOpen,
+                        timesAsked,
+                      })} isShut={calendar === null || calendarState.isGivenUp} /></div>{calendarState.time === null
+              ? <div className="sheet-divider-over-group pt-sm"><Button variant="secondary" size="sm" onClick={chooseToday}>{sheetMessages.today()}</Button></div>
+              : <CalendarTimeRow key={calendarState.timesOpened} time={calendarState.time} timeNotEnteredRef={timeNotEnteredRef} onTodayChosen={chooseToday} onTimeChosen={chooseTime} onShut={onShut} />}</div></Layers.Card></Popover.Root>;
 });

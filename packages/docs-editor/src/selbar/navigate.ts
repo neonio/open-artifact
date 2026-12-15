@@ -9,6 +9,8 @@ import { showTab } from '../app/start.ts';
 import { getDocs } from '../app/store.ts';
 import { useEditor } from '../editor/format.ts';
 import { type DocPlace, findPlace, parseDocHref, placeFragment } from './fragments.ts';
+import { revealSuggestion } from '../suggest/decide.ts';
+import { firstPosOf } from '../suggest/positions.ts';
 import { washPlace } from './place-wash.ts';
 
 const WAIT_MS = 10_000;
@@ -28,6 +30,16 @@ function editorOf(tab: string): Promise<EditorView | null> {
       stop();
       resolve(state.view);
     });
+  });
+}
+
+function openCard(view: EditorView, id: string): void {
+  if (firstPosOf(view.state.doc, id) === null) {
+    toast.add({ title: 'This suggestion is no longer pending' });
+    return;
+  }
+  requestAnimationFrame(() => {
+    if (!view.isDestroyed && view === useEditor.getState().view) revealSuggestion(id, true);
   });
 }
 
@@ -77,6 +89,7 @@ async function goTo(place: DocPlace): Promise<void> {
   if (!target) return;
   const view = await editorOf(tab);
   if (!view) return;
+  if (place.suggestion) return openCard(view, place.suggestion);
   const pos = findPlace(view.state.doc, place);
   if (pos === null) {
     toast.add({ title: 'That section no longer exists in this document' });
@@ -129,12 +142,13 @@ export function followAddressOnce(): void {
   const hash = location.hash;
   if (hash.length < 2) return;
   const place = parseDocHref(hash);
-  if (!place || (!place.block && !place.slug)) return;
+  if (!place || (!place.block && !place.slug && !place.suggestion)) return;
   const stop = useEditor.subscribe(state => {
     if (!state.view || !state.tab) return;
     stop();
     if (place.tab && state.tab !== place.tab) return;
     const view = state.view;
+    if (place.suggestion) return void openCard(view, place.suggestion);
     const pos = findPlace(view.state.doc, place);
     const tab = state.tab;
     if (pos !== null) requestAnimationFrame(() => { if (!view.isDestroyed) showPlace(view, tab, place, pos); });

@@ -65,7 +65,10 @@ export interface ToolAnnotations {
 }
 
 /** `Artifact` actions. */
-export const ARTIFACT_ACTIONS = ['quickstart', 'list', 'publish', 'read', 'open', 'call', 'adopt', 'import', 'delete', 'share'] as const;
+export const ARTIFACT_ACTIONS = ['quickstart', 'list', 'publish', 'move', 'read', 'open', 'call', 'adopt', 'import', 'delete', 'share'] as const;
+
+/** `Artifact move`'s `library_folder` (and `from`) for the top level of the library, out of every folder. */
+export const LIBRARY_TOP = 'top';
 /** `ArtifactData` actions. */
 export const DATA_ACTIONS = ['get', 'list', 'query', 'set', 'update', 'delete', 'str_replace', 'batch'] as const;
 /** `ArtifactComments` actions. */
@@ -121,7 +124,7 @@ export function publishFilesOfList(list: readonly unknown[]): { entries: Array<[
 export interface ArtifactArgs {
   action?: ArtifactAction;
   intent?: string;
-  scope?: 'types' | 'mine' | 'all';
+  scope?: 'types' | 'mine' | 'all' | 'folders';
   type_url?: string;
   title?: string;
   folder?: string;
@@ -132,11 +135,14 @@ export interface ArtifactArgs {
    */
   location?: 'home' | 'workspace';
   /**
-   * publish without url: the library folder to file the new artifact in (`fld_…`, `folders.ts`): how the person
-   * organizes the library page, not where its files go (`folder`). Only when the person or the prompt gave the id; a
-   * folder that is not there is refused (`not_found`) before anything is made. Other calls ignore it.
+   * The library folder (`fld_…`, `folders.ts`): how the person organizes the library page, not where files go
+   * (`folder`). publish without url: the folder to file the new artifact in, checked before anything is made. move:
+   * where to file the artifact, or {@link LIBRARY_TOP}. Only when the person asked; a folder that is not there is
+   * refused (`not_found`). A write (publish with url) refuses it: filing an artifact that exists is `move`.
    */
   library_folder?: string;
+  /** move: only when the artifact is in this folder now (`fld_…`, or {@link LIBRARY_TOP}); else `moved_elsewhere`. */
+  from?: string;
   /**
    * import: the copy link of an artifact shared to the web (`https://<host>/a/<id>/copy`), or its share page
    * (`https://<host>/a/<id>`); or the link of a design canvas, a slide deck, a design system or a page shared on
@@ -150,7 +156,7 @@ export interface ArtifactArgs {
   paths?: string[];
   /** list: only artifacts of this type (id or type_url). quickstart: the type already chosen; no matching. */
   type?: string;
-  /** list: only artifacts whose title contains it. quickstart: same as intent. */
+  /** list: only artifacts whose title (or a page's description) contains it. quickstart: same as intent. */
   query?: string;
   /** list: page size (default 50, at most 200). read (file list): page size (default and at most 400). */
   limit?: number;
@@ -367,7 +373,7 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
     action: {
       type: 'string',
       enum: ARTIFACT_ACTIONS,
-      description: 'What to do: quickstart, list, publish, read, open, call, adopt, import, delete or share. Omitted: publish.',
+      description: 'What to do: quickstart, list, publish, move, read, open, call, adopt, import, delete or share. Omitted: publish.',
     },
     intent: {
       type: 'string',
@@ -375,14 +381,14 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
     },
     scope: {
       type: 'string',
-      enum: ['types', 'mine', 'all'],
-      description: "list: types (the installed types), mine (this session's and this project's artifacts; the default) or all (every artifact).",
+      enum: ['types', 'mine', 'all', 'folders'],
+      description: "list: types (the installed types), mine (this session's and this project's artifacts; the default), all (every artifact) or folders (the person's library folders: id, name, path, parent, shared).",
     },
     type: {
       type: 'string',
       description: 'list: only artifacts of this type (an id, or open-artifacts://type/<id>). quickstart: the type already chosen (an id), to get its create call and steps without matching.',
     },
-    query: { type: 'string', description: 'list: only artifacts whose title contains this text.' },
+    query: { type: 'string', description: 'list: only artifacts whose title (or, for a page, its description) contains this text.' },
     limit: { type: 'integer', description: 'list: how many to return (default 50, at most 200). read (file list): how many files (default and at most 400).' },
     cursor: { type: 'string', description: 'list / read (file list): the next_cursor of the previous page.' },
     type_url: {
@@ -404,7 +410,11 @@ const ARTIFACT_SCHEMA: ToolInputSchema = {
     library_folder: {
       type: 'string',
       description:
-        'publish without url: the library folder (fld_..., a folder of the library page that organizes artifacts) to file the new artifact in. Not a folder on disk: that is folder. Only when the person or the prompt gave a folder id; never guess one or file artifacts on your own. A folder that is not there is refused (not_found) and nothing is made.',
+        'A library folder (fld_..., a folder of the library page that organizes artifacts; list scope "folders" gives each one\'s id). Not a folder on disk: that is folder. publish without url: the folder to file the new artifact in. move: where to file the artifact, or "top" for the top level. Only when the person asked for a folder; never guess an id or file artifacts on your own. A folder that is not there is refused (not_found) and nothing is made or moved. publish with url refuses it: use move.',
+    },
+    from: {
+      type: 'string',
+      description: 'move: only when the artifact is in this library folder now (fld_..., or "top"); otherwise it is refused (moved_elsewhere) and says where it is.',
     },
     source: {
       type: 'string',
@@ -492,7 +502,7 @@ const COMMENTS_SCHEMA: ToolInputSchema = {
   properties: {
     action: { type: 'string', enum: COMMENTS_ACTIONS, description: 'What to do: read, reply, resolve, reopen or wait.' },
     url: { type: 'string', description: 'The artifact (open-artifacts://artifact/<id>). wait: optional.' },
-    thread_id: { type: 'string', description: 'read / reply / resolve / reopen: the full thread ID (after ";thread=" in the message), a unique prefix of at least three characters, or a Request ID ("ask_…") for reply.' },
+    thread_id: { type: 'string', description: 'read / reply / resolve / reopen: the full thread ID (after ";thread=" in the message), the thread\'s number as "#12" (its pin shows it), a unique prefix of at least three characters, or a Request ID ("ask_…") for reply.' },
     text: { type: 'string', description: 'reply: the answer.' },
     resolve: { type: 'boolean', description: 'reply: resolve the thread too.' },
     all: { type: 'boolean', description: 'read: resolved threads too.' },
@@ -515,8 +525,9 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   Artifact: [
     'Make and change artifacts: typed folders of files that open as live pages the person can view, edit, comment on and export. Actions:',
     '- quickstart {intent, type?}: call first for a new artifact; recommends a type (or takes the one given) and returns the call that creates it, the steps for this app and similar artifacts that already exist.',
-    '- list {scope: "mine" | "all" | "types", type?, query?}: find existing artifacts, or the installed types.',
+    '- list {scope: "mine" | "all" | "types" | "folders", type?, query?}: find existing artifacts (each with its library_folder when it is in one), the installed types, or the person\'s library folders.',
     "- publish {type_url, title, folder?, open?}: create an artifact; the result carries its root folder and the type's instructions. publish {url, files, if_match?, check?}: write files when you have no file tools of your own. A page artifact also takes capabilities (on create or write): the runtime capabilities its page may use.",
+    '- move {url, library_folder, from?}: file an artifact in a library folder (fld_..., from list scope "folders"), or at the top level ("top"). Only when the person asks.',
     "- read {url, path? | paths?, limit?, cursor?}: the artifact's record, files and actions, or some of its files with their sha256 (file listings page with limit and cursor). read {type_url}: a type's instructions, before creating; with path (reference/<file>), one of the reference files those instructions name.",
     '- open {url, panel?}: show it to the person in the computer\'s browser (or the app, when it shows pages), once its content is written. When your app has a built-in browser, open view_url there instead. panel "share" or "export" opens its Share panel or Export tab for them.',
     "- call {url, name, args?}: run one of the type's actions (check, upload, ...). A long one answers {task, pending: true}; its result comes later as a message.",
@@ -528,7 +539,7 @@ export const TOOL_DESCRIPTIONS: Record<ToolName, string> = {
   ArtifactData:
     'Read and write the document store of an artifact whose type keeps one (its instructions say so). get, list and query read documents with their sha256; set, update, delete, str_replace and batch write them. update merges fields, and {"__delete__": true} removes one; str_replace changes one passage of a long text field. Replacing or deleting an existing document needs if_match: the sha256 you read, or "*". Your writes show live on open pages.',
   ArtifactComments:
-    'Comments and Ask-pane requests the person leaves on their artifact\'s page, kept on this computer (no outside service). read lists the threads; reply answers one (thread_id is after ";thread=" in the message, or a Request ID "ask_…" from the Ask pane), with resolve: true when a comment thread is done; resolve and reopen change a thread\'s state. A thread or request sent to you is the person asking for your answer in it, so replying there is what they asked for. Answer only threads or requests sent to you, in one or two lines. wait blocks until the next message for this session: use it only when nothing else can wake you.',
+    'Comments and Ask-pane requests the person leaves on their artifact\'s page, kept on this computer (no outside service). read lists the threads, each with its stable number n (#12 on its pin); a message the person drew on carries annotation: marks in the artifact\'s own units (space), the things they touch (targets), and picture, the path of a PNG in the artifact folder with the marks on it (on this computer, open it with your file tools). reply answers one (thread_id is after ";thread=" in the message, the thread\'s "#12", or a Request ID "ask_…" from the Ask pane), with resolve: true when a comment thread is done; resolve and reopen change a thread\'s state. A thread or request sent to you is the person asking for your answer in it, so replying there is what they asked for. Answer only threads or requests sent to you, in one or two lines. wait blocks until the next message for this session: use it only when nothing else can wake you.',
 };
 
 /**
@@ -550,7 +561,7 @@ export const TOOL_ANNOTATIONS: Record<ToolName, ToolAnnotations> = {
  * their `effect` instead, wherever they are listed.
  */
 export const TOOL_ACTION_KINDS: Record<ToolName, Record<string, ActionKind>> = {
-  Artifact: { quickstart: 'read', list: 'read', read: 'read', publish: 'write', call: 'write', import: 'write', open: 'ui', delete: 'remove', adopt: 'remove', share: 'person' },
+  Artifact: { quickstart: 'read', list: 'read', read: 'read', publish: 'write', move: 'write', call: 'write', import: 'write', open: 'ui', delete: 'remove', adopt: 'remove', share: 'person' },
   // `delete` removes one document inside the artifact (an element of a board): an edit, not removing the artifact.
   ArtifactData: { get: 'read', list: 'read', query: 'read', set: 'write', update: 'write', str_replace: 'write', batch: 'write', delete: 'write' },
   ArtifactComments: { read: 'read', wait: 'read', reply: 'write', resolve: 'write', reopen: 'write' },

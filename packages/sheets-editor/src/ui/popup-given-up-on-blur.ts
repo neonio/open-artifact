@@ -1,24 +1,23 @@
 import * as React from 'react';
-export function giveUpPopupAround(element: unknown) {
-  for (let node = isElementLike(element) ? element : null; node !== null; node = node.parentElement) {
-    let giveUp = popupGiveUpHandlers.get(node);
-    if (giveUp !== undefined) return giveUp();
-  }
+import { listenToPlaceholderPopup } from '../charts/chart-placeholders-values.ts';
+import type { PlaceholderPopupHandler } from '../charts/chart-placeholders-values.ts';
+/** What a popup that gives up when the caret is taken from it gets: whether it gave up, where to hold it, and how to note it took the caret. */
+export interface PopupGivenUpOnBlur {
+  isGivenUp: boolean;
+  holdPopup: (popup: HTMLElement | null) => void;
+  noteFocus: () => void;
 }
-export function usePopupGivenUpOnBlur(isOpen: boolean, giveUp: () => void) {
+export function usePopupGivenUpOnBlur(isOpen: boolean, giveUp: () => void): PopupGivenUpOnBlur {
   let [isGivenUp, setIsGivenUp] = React.useState(false);
   if (!isOpen && isGivenUp) setIsGivenUp(false);
   let wasFocusedRef = React.useRef(false);
-  let latestRef = React.useRef({
-    isOpen,
-    giveUp,
+  let popupRef = React.useRef<HTMLElement | null>(null);
+  let giveUpUnlessFocused = React.useEffectEvent(() => {
+    if (!isOpen || wasFocusedRef.current) return;
+    setIsGivenUp(true);
+    giveUp();
   });
-  React.useLayoutEffect(() => {
-    latestRef.current = {
-      isOpen,
-      giveUp,
-    };
-  });
+  React.useLayoutEffect(() => listenToPlaceholderPopup(popupRef, () => giveUpUnlessFocused()), []);
   React.useLayoutEffect(() => {
     if (!isOpen) return;
     wasFocusedRef.current = false;
@@ -29,12 +28,7 @@ export function usePopupGivenUpOnBlur(isOpen: boolean, giveUp: () => void) {
   let [handlers] = React.useState(
     () => ({
       holdPopup: (popup: HTMLElement | null) => {
-        if (popup === null) return;
-        registerPopupGiveUp(popup, () => {
-          if (!latestRef.current.isOpen || wasFocusedRef.current) return;
-          setIsGivenUp(true);
-          latestRef.current.giveUp();
-        });
+        popupRef.current = popup;
       },
       noteFocus: () => {
         wasFocusedRef.current = true;
@@ -46,39 +40,7 @@ export function usePopupGivenUpOnBlur(isOpen: boolean, giveUp: () => void) {
     ...handlers,
   };
 }
-export function useShutOnWindowBlur(isOpen: boolean, shut: () => void) {
-  let [isShut, setIsShut] = React.useState(false);
-  if (!isOpen && isShut) setIsShut(false);
-  let wasFocusedRef = React.useRef(false);
-  let shutUnlessFocused = React.useEffectEvent(() => {
-    if (wasFocusedRef.current || document.activeElement instanceof HTMLIFrameElement) return;
-    setIsShut(true);
-    shut();
-  });
-  React.useLayoutEffect(() => {
-    if (!isOpen) return;
-    wasFocusedRef.current = false;
-    let onBlur = () => shutUnlessFocused();
-    let onFocus = () => setIsShut(false);
-    window.addEventListener('blur', onBlur);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      window.removeEventListener('blur', onBlur);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [isOpen]);
-  let [noteFocus] = React.useState(
-    () => () => {
-      wasFocusedRef.current = true;
-    },
-  );
-  return {
-    isShut,
-    noteFocus,
-  };
-}
-export const CanTakeFocusContext = React.createContext<() => boolean>(() => false);
 /** Whether a value has a parent element to walk up from (the `this` of a call to `focus` may be the window). */
 export const isElementLike = (input: unknown): input is Node => typeof input === 'object' && input !== null && 'parentElement' in input;
-export const popupGiveUpHandlers = new WeakMap<Node, () => void>();
-export const registerPopupGiveUp = (popup: Node, giveUp: () => void) => void popupGiveUpHandlers.set(popup, giveUp);
+/** The popups listening for the caret being taken from a placeholder in them. */
+export const popupGiveUpHandlers = new Set<PlaceholderPopupHandler>();

@@ -24,6 +24,7 @@ import {
 } from './pane-state.ts';
 import { lightenedFillColor } from '../cell-colors.ts';
 import { matchesOfRules, canRulesRunToSheetEnd, withRuleRangesMapped, originalOfStretchedRules, rangeStretchedToRow } from './selection-target.ts';
+import { conditionalFormatSuggestionsOf } from './agent-prompts.ts';
 import { mergedAreaOrCellOf } from '../../selection/model.ts';
 import { tableAtCellIfAny } from '../../model/workbook.ts';
 import { rangesOfAreas } from './editor-edits.ts';
@@ -296,7 +297,7 @@ export function dropdownColorSuggestions(
       let canRunTo = (endRowId: RowId | null) => canRulesRunToSheetEnd(reads, sheetId, ruleRange.bottomRight.r, rules, matches, endRowId);
       if (canRunTo(null)) return lastRowId;
       let lastRecordRowId = tableBody.isTableDeclared
-        ? reads.conditionalFormatSuggestions(cellWithDropdown, cellWithDropdown)?.table.records.bottomRight.r
+        ? conditionalFormatSuggestionsOf(reads, cellWithDropdown, cellWithDropdown)?.table.records.bottomRight.r
         : undefined;
       return lastRecordRowId !== undefined &&
         (reads.rowIndexOf(sheetId, lastRecordRowId) ?? -1) >= ruleArea.topRowIndex + ruleArea.rowCount &&
@@ -363,7 +364,7 @@ export function suggestionsForCells(
   mergedArea: CellArea | null = null,
 ): RulesForSelection | null {
   let { sheetId } = anchorCell;
-  let suggestions = reads.conditionalFormatSuggestions(anchorCell, focusCell);
+  let suggestions = conditionalFormatSuggestionsOf(reads,anchorCell, focusCell);
   let blockSuggestions = suggestions === null ? null : suggestionsForSelectedBlock(reads, anchorCell, focusCell, suggestions);
   if (blockSuggestions !== null) return withCellsToAskAgentAbout(reads, sheetId, blockSuggestions);
   let anchorColumnIndex = reads.columnIndexOf(sheetId, anchorCell.columnId);
@@ -407,7 +408,8 @@ export function suggestionsForCells(
     .slice(0, MOST_COLUMNS_FOR_SUGGESTIONS)
     .flatMap(
       (columnId) =>
-        reads.conditionalFormatSuggestions(
+        conditionalFormatSuggestionsOf(
+          reads,
           {
             ...anchorCell,
             columnId,

@@ -134,6 +134,7 @@ export async function makeApp(options: FakeOptions = {}): Promise<TestApp> {
   const plugins = started.active;
   access = new AccessCache(catalog, config, { groupsOf: (id) => catalog.userGroups(id), ...(plugins ? { plugins } : {}) });
   const services: AppServices = {
+    titles: { writable: () => false, read: async () => undefined, write: async () => { throw new Error('No content store.'); } },
     events,
     access,
     pluginDescriptions: () => started.registry?.describe() ?? [],
@@ -155,6 +156,7 @@ export async function makeApp(options: FakeOptions = {}): Promise<TestApp> {
     connected: (id) => online.get(id) ?? [],
     async uiFile(pathname) {
       if (pathname === '/_open-artifacts/shell/assets/index-Ab12.js') return new Response('/* shell */', { headers: { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=31536000, immutable' } });
+      if (pathname === '/_open-artifacts/shell/assets/events-worker-0123456789ab.js') return new Response('/* events worker */', { headers: { 'content-type': 'text/javascript', 'cache-control': 'public, max-age=31536000, immutable' } });
       return null;
     },
     version: '0.0.0-test',

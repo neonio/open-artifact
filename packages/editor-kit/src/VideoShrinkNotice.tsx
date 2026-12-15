@@ -6,7 +6,7 @@
  */
 
 import { useEffect, useRef, type ReactNode } from 'react';
-import { toast } from '@openartifactsai/ui';
+import { toast, useControlLabels } from '@openartifactsai/ui';
 import { SHRINK_WORDS } from './video-shrink/plan.ts';
 import { cancelShrink, leadingShrink, useVideoShrink, type ShrinkEntry } from './video-shrink/queue.ts';
 
@@ -19,6 +19,8 @@ export function shrinkStatus(job: ShrinkEntry): string {
 }
 
 function Details({ job, waitingCount }: { job: ShrinkEntry; waitingCount: number }): ReactNode {
+  const words = useControlLabels();
+  const { uiText } = words;
   const percent = Math.round(job.progress * 100);
   const showBar = job.phase !== 'placing' && !job.waiting;
   return (
@@ -27,7 +29,7 @@ function Details({ job, waitingCount }: { job: ShrinkEntry; waitingCount: number
         <span className="flex items-center gap-2">
           <span
             role="progressbar"
-            aria-label={SHRINK_WORDS.progressLabel}
+            aria-label={uiText(SHRINK_WORDS.progressLabel)}
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={percent}
@@ -39,14 +41,15 @@ function Details({ job, waitingCount }: { job: ShrinkEntry; waitingCount: number
         </span>
       ) : null}
       <span>
-        {SHRINK_WORDS.limit()} {SHRINK_WORDS.keepOpen}
-        {waitingCount > 0 ? ` ${SHRINK_WORDS.queued(waitingCount)}` : ''}
+        {SHRINK_WORDS.limit(words)} {uiText(SHRINK_WORDS.keepOpen)}
+        {waitingCount > 0 ? ` ${SHRINK_WORDS.queued(waitingCount, words)}` : ''}
       </span>
     </span>
   );
 }
 
 export function VideoShrinkNotice(): null {
+  const { uiText } = useControlLabels();
   const jobs = useVideoShrink((state) => state.jobs);
   const toastId = useRef<string | null>(null);
   const dismissed = useRef(false);
@@ -63,21 +66,25 @@ export function VideoShrinkNotice(): null {
     }
     if (dismissed.current) return;
     const id = job.id;
+    const cancel = () => {
+      cancelShrink(id);
+      toast.add({ title: uiText('Cancelled. The video wasn\u2019t added.') });
+    };
     const options = {
-      title: shrinkStatus(job),
+      title: uiText(shrinkStatus(job)),
       description: <Details job={job} waitingCount={jobs.length - 1} />,
       timeout: 0,
       actionProps: {
-        children: SHRINK_WORDS.cancel,
+        children: uiText(SHRINK_WORDS.cancel),
         onPointerDown: () => {
           cancelledOnPress.current = job.waiting;
-          if (cancelledOnPress.current) cancelShrink(id);
+          if (cancelledOnPress.current) cancel();
         },
         onPointerCancel: () => {
           cancelledOnPress.current = false;
         },
         onClick: () => {
-          if (!cancelledOnPress.current) cancelShrink(id);
+          if (!cancelledOnPress.current) cancel();
           cancelledOnPress.current = false;
         },
       },
@@ -88,7 +95,7 @@ export function VideoShrinkNotice(): null {
     };
     if (toastId.current) toast.update(toastId.current, options);
     else toastId.current = toast.add(options);
-  }, [job, jobs.length]);
+  }, [job, jobs.length, uiText]);
 
   useEffect(
     () => () => {

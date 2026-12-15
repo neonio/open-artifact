@@ -45,6 +45,31 @@ names a real column and its key exactly one row.
 
 What a person selects is named to you by the nearest `id` in the HTML, so give headings, tabs, cards and charts one.
 
+## Linking to a chart or table
+
+Choose a short id that survives sorting, filtering and redraws. Mark the whole reading unit. Keep the source on
+the mark it describes so one chart on a tab can have a different source from its neighbor.
+
+```html
+<section id="breakdown" role="tabpanel" aria-labelledby="open-counts" hidden>
+  <figure id="traffic" data-embeddable>
+    <figcaption>Bikes crossing each bridge, morning count</figcaption>
+    <div data-source="bikes" id="bars"></div>
+    <p>Blue bars count riders between 7 and 9 am.</p>
+  </figure>
+</section>
+```
+
+Give the matching tab button `id="open-counts"`, `role="tab"` and `aria-controls="breakdown"`. Wire a click to
+reveal that panel, update `aria-selected` and redraw at the available width. Leave hidden panels mounted.
+On startup, select the tab named by `location.hash` if it is a tab. Otherwise render the default tab and let
+the viewer locate a card such as `#traffic`. Reapply the initial tab on reload even if it was last set by your
+own code. Call `dash.setLink` on user navigation and avoid replacing a card link during initialization.
+
+Use a unique, literal id in the page markup. The allowed characters and reserved names are in `SKILL.md`.
+Check the link in a fresh tab and at a narrow width. A chart which only works after another tab was opened
+needs its draw or visibility handler fixed.
+
 ## What scripts get
 
 Scripts get `d3` v7 (all but d3-dsv, d3-fetch, d3-polygon and d3-random) and `dash`:
@@ -60,8 +85,9 @@ Scripts get `d3` v7 (all but d3-dsv, d3-fetch, d3-polygon and d3-random) and `da
 - `dash.calc(id, {inputs, fn, title, description})` declares a value worked out from datasets, such as a share or a
   total. It is read like a dataset. One that returns rows is marked as a dataset is, so several numbers can be one row
   of one calc. One that returns a single value is marked by its id alone, and a record's fields can't be marked. `fn`
-  gets each input's rows and returns plain data. A source that holds a value instead of rows (a JSON object, say)
-  gives that value, as another calc does, and a text file `[]`. It runs again when an input changes, and when a
+  gets each input's rows and returns plain data. List each source `fn` reads once in `inputs`; one that takes no
+  arguments and reads no source can leave `inputs` out or pass `[]`. A source that holds a value instead of rows (a
+  JSON object, say) gives that value, as another calc does, and a text file `[]`. It runs again when an input changes, and when a
   filter does if `fn` calls `dash.params()`. Anything else it
   uses goes stale in silence. Readers see `fn`'s text, so name its parameters, as in `(signups, targets) =>`. An
   input that didn't load stops it with status `"error"`, except that when every input that stopped it is `"connect"`

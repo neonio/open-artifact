@@ -31,6 +31,45 @@ export function readJsonFile(file: string): unknown {
   }
 }
 
+/**
+ * A JSONC settings file (line and block comments, trailing commas) as plain JSON text. Strings are left alone; a
+ * comment becomes nothing (its line breaks stay).
+ */
+export function stripJsonc(source: string): string {
+  let out = '';
+  let i = source.charCodeAt(0) === 0xfeff ? 1 : 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (ch === '"') {
+      let j = i + 1;
+      while (j < source.length && source[j] !== '"') j += source[j] === '\\' ? 2 : 1;
+      out += source.slice(i, j + 1);
+      i = j + 1;
+    } else if (ch === '/' && source[i + 1] === '/') {
+      while (i < source.length && source[i] !== '\n') i++;
+    } else if (ch === '/' && source[i + 1] === '*') {
+      const end = source.indexOf('*/', i + 2);
+      const stop = end < 0 ? source.length : end + 2;
+      out += source.slice(i, stop).replace(/[^\r\n]/g, '');
+      i = stop;
+    } else {
+      out += ch;
+      i++;
+    }
+  }
+  // A comma before a closing bracket goes; the pattern takes each string whole first, so a comma inside one stays.
+  return out.replace(/"(?:[^"\\]|\\.)*"|,(\s*[\]}])/g, (match, closing?: string) => (closing === undefined ? match : closing));
+}
+
+/** A JSON or JSONC file's value, or `null` when it is missing or cannot be read. */
+export function readJsoncFile(file: string): unknown {
+  try {
+    return JSON.parse(stripJsonc(readFileSync(file, 'utf8'))) as unknown;
+  } catch {
+    return null;
+  }
+}
+
 /** A file's text, or `null`. */
 export function readText(file: string): string | null {
   try {

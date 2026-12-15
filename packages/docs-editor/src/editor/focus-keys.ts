@@ -2,13 +2,14 @@
  * Keys that move focus between the text and the bars around it: Escape leaves the text for the page's bar, F6 (or
  * Mod-F6, Alt-F10) goes to the bar of what the cursor is in, or the page's bar, and from any bar F6 comes back.
  */
+import { focusAnnotateToolbar } from '@openartifactsai/editor-kit';
 import type { EditorView } from 'prosemirror-view';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 
 /** The page's bars: the toolbar at its foot (or a phone's bar), else the cards at its top. */
 const PAGE_BARS = ['[role="toolbar"][aria-label="Page"]', '[data-doc-page-card]'];
 /** Bars over the text that keep Escape for themselves. */
-const COVERING_BARS = ['[data-selbar]', '[data-image-bar]', '[role="toolbar"][aria-label="Cell actions"]'];
+const COVERING_BARS = ['[data-selbar]', '[data-image-bar]', '[data-visual-bar]', '[role="toolbar"][aria-label="Cell actions"]'];
 /** A block's own bar sits beside it: F6 reaches it, Escape still goes to the page's bar. */
 const CURSOR_BARS = [...COVERING_BARS, '[role="toolbar"][data-contents-bar]'];
 const CONTROL = 'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -30,6 +31,8 @@ function focusFirstControl(bar: Element | null): boolean {
 }
 
 function focusPageBar(doc: Document): boolean {
+  // In comment mode the annotation toolbar takes the page's toolbar's place.
+  if (focusAnnotateToolbar(doc)) return true;
   return PAGE_BARS.some(selector => [...doc.querySelectorAll<HTMLElement>(selector)].some(bar => shown(bar) && focusFirstControl(bar)));
 }
 

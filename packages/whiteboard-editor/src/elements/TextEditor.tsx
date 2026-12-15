@@ -23,21 +23,38 @@
  * format bar (or a menu it opens) does not.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useLayoutEffect, useRef, type ClipboardEvent, type DragEvent, type FormEvent, type KeyboardEvent, type MouseEvent } from 'react';
 import {
   MAX_HTML_CHARS,
   MAX_LABEL_CHARS,
+  MAX_LIST_INDENT_LEVEL,
   autoFitPatchWithRoom,
+  boardPageAnchor,
+  clipboardTextIsFileNames,
+  copiedItemsText,
   escapeInlineMarkdown,
   normalizeArrowLabel,
+  pageLinkMarkup,
+  pastedFormattedText,
   textCutNotice,
   textLimitNotice,
+  textWithListPrefixes,
   truncateChars,
   truncateMarkdownText,
   type ElementId,
   type TextProfile,
 } from '@openartifactsai/whiteboard-core';
-import { notify } from '../services/announce.ts';
+import { LINK_EDIT_MESSAGES, announce, notify } from '../services/announce.ts';
+import { stepTextSize } from '../services/actions.ts';
+import { stepEditField } from '../services/edit-field-undo.ts';
+import { undoKeyCommand } from '../services/keyboard.ts';
+import { pasteFilesFromText, pastedBoardPage } from '../services/clipboard.ts';
+import { isImageFile } from '../lib/media.ts';
+import { pastingPlainText } from '../lib/plain-paste.ts';
+import { splitTypingAtPauses } from './typing-pauses.ts';
+import { textSizeKeyStep } from '../lib/text-size-step.ts';
+import { layerOrderShortcutOf } from '../lib/tools.ts';
 import { updateElements, useBoard } from '../state/board.ts';
 import { currentMeasures } from '../state/measures.ts';
 import { useSelection, type TextEditTarget } from '../state/selection.ts';
@@ -46,32 +63,42 @@ import { RICH_TEXT_CLIPBOARD_TYPE } from '../lib/rich-clipboard.ts';
 import { linkClickAction } from '../lib/link-card.ts';
 import { focusLinkCard, hideLinkCard, linkCardFromEditor, openLink } from '../services/link-card.ts';
 import {
-  BULLETS_PRESS_EVENT,
+  LIST_PRESS_EVENT,
+  STORED_WORDS_EVENT,
   LINK_CHORD_EVENT,
   attachTextArrowAutoformat,
   autoformatListShortcut,
   caretListItem,
   copyEditorSelection,
+  elementOf,
   selectedLinkChip,
   indentListSelection,
   isEditorChromeTarget,
   isRunningFormatCommand,
+  linkEditCostInRange,
+  linkRunAround,
+  linkSelectionTo,
   lockEditorLinks,
   needsWholeBulletToggle,
   pastePlainText,
   pasteStoredText,
   placeCaretAtEnd,
+  relinkLink,
   renderIntoEditor,
   runEditCommand,
   selectAllOf,
   selectedListItem,
+  selectionListChoice,
   textBeforeCaret,
   toggleInlineStyle,
+  toggleLineMark,
   toggleListAtCaret,
   toggleListPreservingCaret,
+  type ListPress,
   type MarkLocks,
 } from './rich-dom.ts';
-import { serializeEditorText, storedTextCost, toggleBulletLines, type ListKind } from './rich-text.ts';
+import { BOLD_ELEMENT_SELECTOR, ITALIC_ELEMENT_SELECTOR, normalizeTextLinkUrl, serializeEditorText, setListLines, storedTextCost, toggleBulletLines, type ListKind } from './rich-text.ts';
+import { isBareWebAddress, linkTypedAddresses } from './typed-links.ts';
 import type { ViewStyle } from './style.ts';
 
 /* ------------------------------------------------------------------------ */
@@ -105,7 +132,7 @@ export function writeElementText(id: ElementId, text: string): void {
           return element;
       }
     },
-    { coalesce: editCoalesceKey(id), label: 'Edit text' },
+    { coalesce: editCoalesceKey(id), label: uiText('Edit text') },
   );
 }
 
@@ -121,7 +148,7 @@ export function writeArrowLabel(id: ElementId, text: string, final = false): voi
       const { label: _dropped, ...rest } = element;
       return rest;
     },
-    { coalesce: editCoalesceKey(id), label: 'Edit label' },
+    { coalesce: editCoalesceKey(id), label: uiText('Edit label') },
   );
 }
 
@@ -438,6 +465,7 @@ const FOCUS_SETTLE_MS = 150;
 const BOLD_STYLE_WEIGHT = 600;
 
 /** Whether a key event is a letter shortcut (by its character, or its key position on other layouts). */
+/** The board's page a pasted link (`#page-<id>`, or a page URL of the Shell) leads to, if the board has it. */
 function isLetterKey(event: KeyboardEvent, letter: string): boolean {
   const key = event.key.toLowerCase();
   return key === letter || (!/^[a-z]$/.test(key) && event.code === `Key${letter.toUpperCase()}`);
@@ -482,6 +510,7 @@ function RichTextEditor({
   const locks = (): MarkLocks => ({
     bold: profile.marks !== 'on' || box.current?.hasAttribute('data-bold-off') === true,
     italic: profile.marks !== 'on',
+    lines: profile.marks !== 'on',
   });
 
   /** Whether inserting `text` over the selection keeps the stored text within the cap. */
@@ -518,22 +547,40 @@ function RichTextEditor({
     else toggleListAtCaret(root, kind);
   };
 
-  /**
-   * The bullets button and ⌘⇧8: a bulleted list on the selected lines, or,
-   * when the surface holds chips the browser's list command would break,
-   * on the whole text (not in table cells, whose bar hides the button then).
-   */
-  const bullets = () => {
-    const root = box.current;
-    if (!root || !profile.lists) return;
-    if (!needsWholeBulletToggle(root)) return toggleList('ul');
-    if (target.kind === 'cell') return;
-    const next = toggleBulletLines(session.latest.current);
+  /** Apply whole-text changes without letting the browser break link and code chips. */
+  const replaceListLines = (root: HTMLElement, next: string) => {
     if ([...next].length > limit) return notifyOnce(textLimitNotice(limit));
     renderIntoEditor(root, next, profile);
     lockEditorLinks(root);
     placeCaretAtEnd(root);
     write();
+  };
+
+  const pressList = (action: ListPress) => {
+    const root = box.current;
+    if (!root || !profile.lists) return;
+    if (action === 'ol') return toggleList('ol');
+    if (action === 'ul') {
+      if (!needsWholeBulletToggle(root)) return toggleList('ul');
+      if (target.kind !== 'cell') replaceListLines(root, toggleBulletLines(session.latest.current));
+      return;
+    }
+    const { set, whole } = action;
+    if (whole || needsWholeBulletToggle(root) || (set === 'none' && selectionListChoice(root) === null)) {
+      if (target.kind === 'cell') return;
+      // A list on an empty item needs a live caret so its first words can be typed.
+      if (root.textContent === '' && set !== 'none') return toggleList(set);
+      replaceListLines(root, setListLines(session.latest.current, set));
+      if (whole) session.finish();
+      return;
+    }
+    if (set !== 'none') return toggleList(set);
+    // The browser may lift an item only one level at a time.
+    for (let depth = 0; depth <= MAX_LIST_INDENT_LEVEL; depth++) {
+      const kind = selectionListChoice(root);
+      if (!kind || kind === 'none') break;
+      toggleList(kind);
+    }
   };
 
   /** Inserts pasted or dropped plain text, within the cap. */
@@ -550,12 +597,47 @@ function RichTextEditor({
   };
 
   /** Inserts formatted text copied from a field, when it fits; `false` to paste it as plain text instead. */
-  const insertStored = (stored: string): boolean => {
+  /** Inserts stored text formatted: `'long'` when it would pass the cap, `'plain'` when it has nothing to show formatted here. */
+  const insertStored = (stored: string): 'done' | 'long' | 'plain' => {
     const root = box.current;
-    if (!root) return false;
+    if (!root) return 'plain';
     const selected = storedTextCost(doc().getSelection()?.toString() ?? '', profile);
     const room = limit - [...session.latest.current].length + selected;
-    return storedTextCost(stored, profile) <= room && pasteStoredText(root, stored, profile);
+    if (storedTextCost(stored, profile) > room) return 'long';
+    return pasteStoredText(root, stored, profile) ? 'done' : 'plain';
+  };
+
+  /** Links the selection to a web address, within the cap; `false` when it cannot. */
+  const linkSelectionToAddress = (address: string): boolean => {
+    const root = box.current;
+    const selection = doc().getSelection();
+    const href = profile.marks === 'on' ? normalizeTextLinkUrl(address) : null;
+    if (!root || href === null || !selection || selection.rangeCount === 0) return false;
+    const added = linkEditCostInRange(root, selection.getRangeAt(0), href);
+    if ([...session.latest.current].length + added > limit || !linkSelectionTo(href, doc())) return false;
+    root.dispatchEvent(new Event('input', { bubbles: true }));
+    announce(LINK_EDIT_MESSAGES.added);
+    return true;
+  };
+
+  /** A web address pasted over words on one line links them, or points the link they are in at it. */
+  const pasteAddressOver = (pasted: string): boolean => {
+    const root = box.current;
+    const selection = doc().getSelection();
+    const chosen = selection?.toString().trim() ?? '';
+    const address = pasted.trim();
+    if (!root || !selection || selection.rangeCount === 0 || chosen === '' || chosen.includes('\n') || isBareWebAddress(chosen) || !isBareWebAddress(address)) return false;
+    const range = selection.getRangeAt(0);
+    const holder = elementOf(range.commonAncestorContainer)?.closest<HTMLElement>('a, code');
+    if (holder == null) return range.cloneContents().querySelector('a, code') === null && linkSelectionToAddress(address);
+    const href = normalizeTextLinkUrl(address);
+    if (holder.tagName !== 'A' || href === null || isBareWebAddress(holder.textContent ?? '')) return false;
+    const run = linkRunAround(root, holder);
+    const grows = run.length * (href.length - (holder.dataset.href ?? '').length);
+    if ([...session.latest.current].length + grows > limit || !run.map((chip) => relinkLink(chip, href, doc())).some(Boolean)) return false;
+    root.dispatchEvent(new Event('input', { bubbles: true }));
+    announce(LINK_EDIT_MESSAGES.changed);
+    return true;
   };
 
   // Fill the surface, focus it and place the caret once, when the edit starts.
@@ -576,14 +658,14 @@ function RichTextEditor({
       // Older engines make paragraphs their own way; the reader takes both.
     }
     if (target.kind === 'element' && target.selectAll) selectAllOf(root);
-    else placeCaretAtEnd(root);
+    else if (!(target.kind === 'element' && target.caretAt !== undefined && placeCaretOnTextAt(root, target.caretAt.x, target.caretAt.y))) placeCaretAtEnd(root);
     if (initial !== undefined) handlers.current.onChange(text);
     // The edit session is keyed by its target; the text is only read at the start.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Native listeners: input checks (before the arrow drawing, so a refused
-  // insert draws nothing), the bullets button, and presses on editor chrome.
+  // insert draws nothing), list choices, picked page links, and presses on editor chrome.
   useLayoutEffect(() => {
     const root = box.current;
     if (!root) return;
@@ -602,11 +684,19 @@ function RichTextEditor({
     const onBeforeInput = (event: InputEvent) => {
       if (isRunningFormatCommand()) return;
       const type = event.inputType;
+      // The Edit menu's Undo and Redo take back a change made from the format bar first, as ⌘Z does.
+      if ((type === 'historyUndo' || type === 'historyRedo') && event.cancelable && stepEditField(type === 'historyUndo' ? 'undo' : 'redo')) {
+        event.preventDefault();
+        return;
+      }
       if (type.startsWith('delete')) setTimeout(settleEmptied, 0);
       if (type.startsWith('format')) {
         event.preventDefault();
         event.stopImmediatePropagation();
         if (type === 'formatBold' || type === 'formatItalic') toggleInlineStyle(type === 'formatBold' ? 'bold' : 'italic', locks(), root.ownerDocument);
+        // The browser's own underline and strikethrough (a menu, a key it knows) go through the board's.
+        const line = type === 'formatUnderline' ? 'underline' : type === 'formatStrikeThrough' ? 'strike' : undefined;
+        if (line !== undefined && !locks().lines) toggleLineMark(line, root.ownerDocument);
         return;
       }
       if (type === 'insertOrderedList' || type === 'insertUnorderedList') {
@@ -630,18 +720,34 @@ function RichTextEditor({
         notifyOnce(textLimitNotice(limit));
       }
     };
-    const onBullets = () => bullets();
+    const onList = (event: Event) => pressList((event as CustomEvent<ListPress>).detail ?? 'ul');
     const onPress = (event: PointerEvent) => {
       lastPress.current = { target: event.target, time: event.timeStamp };
     };
     root.addEventListener('beforeinput', onBeforeInput);
     const stopArrows = attachTextArrowAutoformat(root);
-    root.addEventListener(BULLETS_PRESS_EVENT, onBullets);
+    const stopPauses = splitTypingAtPauses(root);
+    // A finished address becomes a link, unless it has brackets or is typed in bold or italic words.
+    const stopTypedLinks = linkTypedAddresses(root, (href) => {
+      const marked = elementOf(root.ownerDocument.getSelection()?.anchorNode)?.closest(`${BOLD_ELEMENT_SELECTOR},${ITALIC_ELEMENT_SELECTOR}`);
+      if (!/[[\]]/.test(href) && marked == null) linkSelectionToAddress(href);
+    });
+    const onStoredWords = (event: Event) => {
+      const stored = event instanceof CustomEvent ? String(event.detail) : '';
+      const outcome = stored === '' ? 'done' : insertStored(stored);
+      if (outcome === 'long') notifyOnce(textLimitNotice(limit));
+      else if (outcome === 'plain') insertPlain(textWithListPrefixes(stored, profile));
+    };
+    root.addEventListener(LIST_PRESS_EVENT, onList);
+    root.addEventListener(STORED_WORDS_EVENT, onStoredWords);
     root.ownerDocument.addEventListener('pointerdown', onPress, true);
     return () => {
       root.removeEventListener('beforeinput', onBeforeInput);
       stopArrows();
-      root.removeEventListener(BULLETS_PRESS_EVENT, onBullets);
+      stopPauses();
+      stopTypedLinks();
+      root.removeEventListener(LIST_PRESS_EVENT, onList);
+      root.removeEventListener(STORED_WORDS_EVENT, onStoredWords);
       root.ownerDocument.removeEventListener('pointerdown', onPress, true);
       releaseHold.current?.();
     };
@@ -679,7 +785,10 @@ function RichTextEditor({
     // The link card first: Escape hides it, Tab moves into it; Alt+Enter opens the link at the caret.
     if ((chord === 'Escape' && linkCardFromEditor()) || (chord === 'Tab' && focusLinkCard())) {
       event.preventDefault();
-      if (chord === 'Escape') hideLinkCard();
+      if (chord === 'Escape') {
+        hideLinkCard();
+        announce(LINK_EDIT_MESSAGES.dismissed);
+      }
       return;
     }
     const caretHref = chord === 'Alt+Return' ? selectedLinkChip(root.ownerDocument)?.dataset.href : undefined;
@@ -713,21 +822,46 @@ function RichTextEditor({
       }
       return;
     }
-    if (!mod || event.altKey) return;
-    if (!event.shiftKey && isLetterKey(event, 'k')) {
+    // ⌘Z and ⇧⌘Z take back (or bring again) a change made from the format bar while the words stay as it left them.
+    const history = undoKeyCommand(event.nativeEvent);
+    if (history !== undefined && stepEditField(history)) {
       event.preventDefault();
-      if (profile.marks === 'on') root.dispatchEvent(new CustomEvent(LINK_CHORD_EVENT, { bubbles: true }));
+      return;
+    }
+    if (!mod || event.altKey) return;
+    // Where Tab indents, ⌘] and ⌘[ indent and outdent too.
+    const bracket = keyAction(keys, 'Tab') === 'indent' ? layerOrderShortcutOf(event, false, APPLE) : undefined;
+    if (bracket === 'forward' || bracket === 'backward') {
+      event.preventDefault();
+      if (profile.lists) indentListSelection(root, bracket === 'backward', fits);
+      return;
+    }
+    const sizeStep = textSizeKeyStep(event.nativeEvent, APPLE);
+    if (sizeStep !== undefined) {
+      event.preventDefault();
+      stepTextSize(sizeStep, [target.id]);
+      return;
+    }
+    // ⌘K, and ⇧⌘U as in other editors, open the link box.
+    if (event.shiftKey ? isLetterKey(event, 'u') : isLetterKey(event, 'k')) {
+      event.preventDefault();
+      if (!event.repeat && profile.marks === 'on') root.dispatchEvent(new CustomEvent(LINK_CHORD_EVENT, { bubbles: true }));
       return;
     }
     if (event.shiftKey && (event.code === 'Digit8' || event.code === 'Digit7')) {
       event.preventDefault();
-      if (event.code === 'Digit8') bullets();
-      else toggleList('ol');
+      pressList(event.code === 'Digit8' ? 'ul' : 'ol');
       return;
     }
-    if (!event.shiftKey && (isLetterKey(event, 'b') || isLetterKey(event, 'i') || isLetterKey(event, 'u'))) {
+    // ⌘U underlines, ⇧⌘X strikes through.
+    const line = event.shiftKey ? (isLetterKey(event, 'x') ? 'strike' : undefined) : isLetterKey(event, 'u') ? 'underline' : undefined;
+    if (line !== undefined) {
       event.preventDefault();
-      if (isLetterKey(event, 'u')) return;
+      if (!event.repeat && !locks().lines) toggleLineMark(line, root.ownerDocument);
+      return;
+    }
+    if (!event.shiftKey && (isLetterKey(event, 'b') || isLetterKey(event, 'i'))) {
+      event.preventDefault();
       toggleInlineStyle(isLetterKey(event, 'b') ? 'bold' : 'italic', locks(), root.ownerDocument);
     }
   };
@@ -736,10 +870,29 @@ function RichTextEditor({
     event.stopPropagation();
     event.preventDefault();
     const text = event.clipboardData.getData('text/plain');
-    if (handlers.current.onPasteText?.(text)) return;
-    const stored = event.clipboardData.getData(RICH_TEXT_CLIPBOARD_TYPE);
-    if (stored !== '' && insertStored(stored)) return;
-    insertPlain(text);
+    if (handlers.current.onPasteText?.(text) || pasteAddressOver(text)) return;
+    // ⇧⌘V pastes the words only, without the formatting copied with them.
+    const plain = pastingPlainText();
+    // Words copied from a text here, or the texts of items copied from the board.
+    const own = plain ? '' : event.clipboardData.getData(RICH_TEXT_CLIPBOARD_TYPE) || (copiedItemsText(event.clipboardData.getData('text/html')) ?? '');
+    // A link to one of the board's pages goes in as a mention of it, not as the formatting it was copied with.
+    const page = pastedBoardPage(text);
+    const formatted = own !== '' ? own : plain || profile.marks !== 'on' || page !== undefined ? undefined : pastedFormattedText(text, event.clipboardData.getData('text/html'));
+    if (formatted === undefined) {
+      const files = [...event.clipboardData.files];
+      const pictures = files.filter(isImageFile);
+      if (text === '' || (pictures.length > 0 && clipboardTextIsFileNames(pictures, text))) {
+        pasteFilesFromText(files);
+        return;
+      }
+      if (page === undefined || insertStored(pageLinkMarkup(page.name, boardPageAnchor(page.id), 'mention')) !== 'done') insertPlain(text);
+      return;
+    }
+    if (insertStored(formatted) === 'done') return;
+    // Formatting with nothing to show inline goes in as plain text: the app's own words mid-line, else the lines with their list marks.
+    const root = box.current;
+    const midLine = textBeforeCaret(doc()) !== '' || (root !== null && caretListItem(root) !== null);
+    insertPlain(own === '' && midLine ? text : textWithListPrefixes(formatted, profile));
   };
 
   const drop = (event: DragEvent<HTMLDivElement>) => {
@@ -873,6 +1026,33 @@ function RichTextEditor({
       onDoubleClick={(event) => event.stopPropagation()}
     />
   );
+}
+
+/** How near a line of text (CSS pixels) a point still counts as on it. */
+const ON_TEXT_SLOP_PX = 6;
+
+/**
+ * Puts the caret at viewport point `(x, y)` when the point is on one of `root`'s lines of text (not in the padding
+ * around them); `false` when it is not, and the caret stays where it was.
+ */
+function placeCaretOnTextAt(root: HTMLElement, x: number, y: number): boolean {
+  const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const line = root.ownerDocument.createRange();
+  let on = false;
+  for (let node = walker.nextNode(); node !== null && !on; node = walker.nextNode()) {
+    if ((node.nodeValue ?? '').replace(/\u200b/g, '').trim() === '') continue;
+    line.selectNodeContents(node);
+    on = [...line.getClientRects()].some(
+      (rect) => x >= rect.left - ON_TEXT_SLOP_PX && x <= rect.right + ON_TEXT_SLOP_PX && y >= rect.top - ON_TEXT_SLOP_PX && y <= rect.bottom + ON_TEXT_SLOP_PX,
+    );
+  }
+  if (!on) return false;
+  const at = caretRangeAt(x, y);
+  const selection = root.ownerDocument.getSelection();
+  if (at === null || selection === null || !root.contains(at.startContainer)) return false;
+  selection.removeAllRanges();
+  selection.addRange(at);
+  return true;
 }
 
 /** The caret position at a viewport point. */

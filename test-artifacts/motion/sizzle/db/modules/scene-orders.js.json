@@ -1,0 +1,1 @@
+{"kind":"js","text":"kit.scene('orders', W.section('slam', (kit) => ({ line: 'Orders land in one place', carry: W.coin(kit), things: kit.motifs.draw(['cup', 'bag', 'parcel']), screen: W.phone, lift: '.total' })));"}

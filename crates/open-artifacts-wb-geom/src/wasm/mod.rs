@@ -13,6 +13,16 @@ pub mod hit_test;
 pub mod free_space;
 pub mod geometry;
 
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wb_figure_joints(settings: &[f64]) -> Vec<f64> {
+    crate::figure::solve(settings)
+}
+
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn wb_letter_outlines(width: usize, mask: &[u8]) -> Vec<i32> {
+    crate::lettering::outlines(width, mask)
+}
+
 use crate::routing::{Pt, RouteBox, Side};
 use crate::shape_paths::Cmd;
 

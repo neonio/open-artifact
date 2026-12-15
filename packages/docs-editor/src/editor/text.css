@@ -143,6 +143,30 @@
   color: inherit;
   border-radius: 1px;
 }
+.doc-text mark[data-color="green"] {
+  background: var(--doc-mark-green);
+}
+.doc-text mark[data-color="blue"] {
+  background: var(--doc-mark-blue);
+}
+.doc-text mark[data-color="pink"] {
+  background: var(--doc-mark-pink);
+}
+.doc-text mark[data-color="purple"] {
+  background: var(--doc-mark-purple);
+}
+.doc-text mark[data-color="grey"] {
+  background: var(--doc-mark-grey);
+}
+.doc-text mark[data-color="red"] {
+  background: var(--doc-mark-red);
+}
+.doc-text mark[data-color="orange"] {
+  background: var(--doc-mark-orange);
+}
+.doc-text mark[data-color="teal"] {
+  background: var(--doc-mark-teal);
+}
 
 .doc-text [data-text-color="red"] {
   color: var(--doc-text-red);
@@ -158,6 +182,15 @@
 }
 .doc-text [data-text-color="purple"] {
   color: var(--doc-text-purple);
+}
+.doc-text [data-text-color="grey"] {
+  color: var(--doc-text-grey);
+}
+.doc-text [data-text-color="orange"] {
+  color: var(--doc-text-orange);
+}
+.doc-text [data-text-color="pink"] {
+  color: var(--doc-text-pink);
 }
 
 .doc-text ul,
@@ -266,6 +299,164 @@
   text-decoration: line-through;
 }
 
+/* A toggle: a chevron where its bullet would be; closed, only its first line shows. */
+.doc-text li.doc-toggle,
+.doc-text li[data-toggle] {
+  list-style: none;
+  position: relative;
+}
+
+.doc-text li[data-toggle-state="open"]:not(:last-child) {
+  margin-bottom: 0.75em;
+}
+
+.doc-text .doc-toggle-face {
+  position: absolute;
+  inset-inline-start: -1.35em;
+  top: calc((1lh - 1.25em) / 2);
+  width: 1.25em;
+  height: 1.25em;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  color: var(--doc-muted);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.doc-text .doc-toggle-face::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: translateX(-1.5px) rotate(-45deg);
+  transition: transform 0.12s ease;
+}
+
+.doc-text li[data-toggle-state="open"] > .doc-toggle-face::before {
+  transform: translateY(-1.5px) rotate(45deg);
+}
+
+.doc-text .doc-toggle-empty > .doc-toggle-face {
+  color: var(--doc-faint);
+}
+
+.doc-text .doc-toggle-face:disabled {
+  pointer-events: none;
+}
+
+@media (hover: hover) {
+  .doc-text .doc-toggle-face:hover {
+    background: color-mix(in srgb, currentColor 10%, transparent);
+    color: var(--doc-text);
+  }
+}
+
+/* Footnotes: a raised number in the text, and the notes at the end under a short rule. */
+.doc-text sup[data-footnote] {
+  font-size: 0.75em;
+  line-height: 0;
+  vertical-align: 0.42em;
+  white-space: pre;
+}
+
+.doc-text sup[data-footnote]::after {
+  content: attr(data-number);
+}
+
+.doc-text sup[data-footnote]:not([data-number])::after {
+  content: "*";
+}
+
+.doc-text sup[data-footnote].ProseMirror-selectednode {
+  border-radius: 2px;
+  box-shadow: 0 0 0 2px var(--doc-accent);
+}
+
+.doc-text > p[data-footnote] {
+  margin-block: 0 0.2857em;
+  color: var(--doc-secondary);
+  font-size: 0.875em;
+  line-height: 1.4286;
+}
+
+.doc-text > p[data-footnote][data-number]::before {
+  content: attr(data-number) / attr(data-footnote-name) " ";
+  margin-inline-end: 0.3em;
+  font-size: 0.8571em;
+  line-height: 0;
+  vertical-align: 0.3em;
+}
+
+.doc-text > :not([data-footnote]) + p[data-footnote],
+.doc-text > p[data-footnote]:first-child {
+  position: relative;
+  margin-top: 3.7143em;
+}
+
+.doc-text > :not([data-footnote]) + p[data-footnote]::after,
+.doc-text > p[data-footnote]:first-child::after {
+  content: "";
+  position: absolute;
+  top: -0.8571em;
+  inset-inline-start: 0;
+  width: 144px;
+  height: 1px;
+  background: var(--doc-rule);
+}
+
+.doc-text .doc-toggle-face:focus-visible {
+  outline: 2px solid var(--doc-accent);
+  outline-offset: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .doc-text .doc-toggle-face::before {
+    transition: none;
+  }
+}
+
+@media not print {
+  .doc-text .doc-toggle-hidden {
+    display: none !important;
+  }
+}
+
+.doc-text .doc-toggle-hint {
+  display: block;
+  margin-top: 0.25em;
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  color: var(--doc-faint);
+  text-align: start;
+  cursor: text;
+}
+
+.doc-text .doc-toggle-hint::before {
+  content: attr(aria-label);
+}
+
+.ProseMirror[contenteditable="true"] .doc-toggle-untitled::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  height: 0;
+  color: var(--doc-muted);
+  pointer-events: none;
+}
+
+@media print {
+  .doc-text .doc-toggle-hint,
+  .doc-text .doc-toggle-untitled::before {
+    display: none !important;
+  }
+}
+
 .doc-text blockquote {
   margin: 0.8em 0;
   padding: 0.1em 1em;
@@ -307,7 +498,7 @@
 .doc-text .tableWrapper {
   overflow-x: auto;
   margin: 2px -10px -8px -48px;
-  padding: 16px 10px 18px 48px;
+  padding: 16px 10px 32px 48px;
 }
 
 .doc-text table {
@@ -320,7 +511,7 @@
 
 .doc-text td,
 .doc-text th {
-  border: 1px solid var(--doc-table-rule);
+  border: 1px solid var(--doc-line);
   padding: 6px 10px;
   vertical-align: top;
   box-sizing: border-box;
@@ -348,8 +539,7 @@
 }
 
 /*
- * A table of its own starts at the text's left edge and may be as wide as the room beside the text, up to the comments
- * column or the page's gutter (`--table-room`, tables/fit.ts). Its wrapper reaches left to the page's gutter
+ * A table of its own can extend into both margins. The text stays put. The wrapper reaches left to the page's gutter
  * (`--table-left`), so a table too wide for that room scrolls into the space left of the text; its edge is drawn on
  * each side where it is cut off.
  */
@@ -417,7 +607,12 @@
     max-width: 100%;
   }
 
-  .doc-text .tableWrapper:is([data-fit], [data-fit-lock]) > table[style^="width:"]:has(> colgroup):not(:has([colspan])) {
+  .doc-text > .tableWrapper:is([data-fit], [data-fit-lock]) > table:not([data-align]) {
+    margin-left: var(--table-offset, 0px);
+    max-width: var(--table-limit, 100%);
+  }
+
+  .doc-text .tableWrapper:is([data-fit], [data-fit-lock]) > table[style*="width:"]:not([style*="min-width:"]):has(> colgroup):not(:has([colspan])) {
     max-width: max-content;
   }
 
@@ -459,7 +654,7 @@
   top: 0;
   bottom: -2px;
   width: 4px;
-  background-color: var(--doc-accent);
+  background-color: color-mix(in srgb, var(--doc-text) 52%, var(--doc-page));
   pointer-events: none;
   z-index: 2;
 }
@@ -552,9 +747,28 @@
   position: relative;
 }
 
-.doc-text .doc-media img {
+.doc-text .doc-media img,
+.doc-text .doc-media video {
   max-width: 100%;
   border-radius: 4px;
+}
+
+/* A video plays where it stands, as wide as it was made until it is given a size. */
+.doc-text .doc-media video {
+  display: block;
+  background: #000;
+}
+
+/* A picture set to the centre or the right stands on its own line there; the words beside it stay where they were. */
+.doc-text .doc-media[data-align] {
+  display: block;
+  width: fit-content;
+}
+.doc-text .doc-media[data-align="center"] {
+  margin-inline: auto;
+}
+.doc-text .doc-media[data-align="right"] {
+  margin-inline-start: auto;
 }
 
 .doc-text .doc-media[data-size="small"] {
@@ -570,7 +784,8 @@
   width: 100%;
 }
 
-.doc-text .doc-media[data-size] img {
+.doc-text .doc-media[data-size] img,
+.doc-text .doc-media[data-size] video {
   width: 100%;
 }
 
@@ -639,6 +854,102 @@
   box-shadow: -3px 0 0 var(--doc-del);
   background: var(--doc-del-bg);
   text-decoration: line-through;
+}
+
+/* A paragraph break's words were in the doc already: only the edge says the block is new. */
+.doc-text .doc-suggest-break[data-suggest-op="ins"] {
+  background: none;
+}
+
+.doc-text [data-suggest-op="join"] {
+  box-shadow: -3px 0 0 var(--doc-del);
+}
+
+/* A quote, list or caption proposed round blocks already there, or proposed to go: only its edge is marked. */
+.doc-text [data-suggest-op="wrap"] {
+  outline: 2px dashed color-mix(in srgb, var(--doc-ins) 60%, transparent);
+  outline-offset: 2px;
+}
+.doc-text [data-suggest-op="unwrap"] {
+  outline: 2px dashed color-mix(in srgb, var(--doc-del) 60%, transparent);
+  outline-offset: 2px;
+}
+
+/* A block whose setting is proposed (a heading level, a list's kind, a tick, a code block): drawn as it is, edged. */
+.doc-text [data-suggest-op^="set:"] {
+  box-shadow: -3px 0 0 color-mix(in srgb, var(--doc-accent) 70%, transparent);
+}
+
+/* A picture whose crop, size or alignment is proposed: drawn as it is, with a frame. */
+.doc-text .doc-suggest-set img,
+.doc-text .doc-suggest-set video,
+.doc-text .doc-suggest-set > * {
+  outline: 2px solid color-mix(in srgb, var(--doc-accent) 60%, transparent);
+  outline-offset: 2px;
+}
+
+/* Words a suggestion restyles, drawn as they would look. */
+.doc-text .doc-suggest-fmt {
+  background: color-mix(in srgb, var(--doc-accent) 10%, transparent);
+  box-shadow: inset 0 -2px 0 color-mix(in srgb, var(--doc-accent) 55%, transparent);
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="bold"] {
+  font-weight: 700;
+}
+.doc-text .doc-suggest-fmt[data-fmt-off~="bold"] {
+  font-weight: 400;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="italic"] {
+  font-style: italic;
+}
+.doc-text .doc-suggest-fmt[data-fmt-off~="italic"] {
+  font-style: normal;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="underline"] {
+  text-decoration-line: underline;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="strike"] {
+  text-decoration-line: line-through;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="underline"][data-fmt-on~="strike"] {
+  text-decoration-line: underline line-through;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="code"] {
+  font-family: var(--doc-mono);
+  font-size: 0.9em;
+}
+.doc-text .doc-suggest-fmt[data-fmt-off~="code"] {
+  font-family: inherit;
+}
+.doc-text .doc-suggest-fmt[data-fmt-on~="link"] {
+  color: var(--doc-link);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="yellow"] {
+  background: var(--doc-mark);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="green"] {
+  background: var(--doc-mark-green);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="blue"] {
+  background: var(--doc-mark-blue);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="pink"] {
+  background: var(--doc-mark-pink);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="purple"] {
+  background: var(--doc-mark-purple);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="grey"] {
+  background: var(--doc-mark-grey);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="red"] {
+  background: var(--doc-mark-red);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="orange"] {
+  background: var(--doc-mark-orange);
+}
+.doc-text .doc-suggest-fmt[data-fmt-highlight="teal"] {
+  background: var(--doc-mark-teal);
 }
 
 .doc-text [data-suggest-id].doc-suggest-focused,
@@ -1065,6 +1376,31 @@ img.ProseMirror-separator {
   margin-inline-start: auto;
 }
 
+/*
+ * A table across the whole page fills what holds it, its columns sharing it as their widths do (tables/view.ts). One of
+ * its own is never narrower than the text, and as wide as its columns ask (`--table-columns`) when that is a good deal
+ * wider, up to the room on both sides of the text; it stays centred on the text as far as the room on its left allows.
+ */
+.doc-text table[data-align="full"] {
+  width: 100%;
+  table-layout: fixed;
+}
+
+.doc-text > .tableWrapper:has(> table[data-align="full"]) {
+  overflow-x: hidden;
+}
+
+@media screen {
+  .doc-text > .tableWrapper > table[data-align="full"] {
+    --full-text: var(--table-text, 100%);
+    --full-wide: min(max(1200px, var(--table-columns, 0px)), calc(var(--table-room, 100%) + var(--table-left, 0px)));
+    --full-gain: calc(var(--full-wide) - var(--full-text));
+    --table-full: calc(var(--full-text) + max(0px, min(var(--full-gain), calc((var(--full-gain) - 96px) * 100000))));
+    width: var(--table-full);
+    margin-left: min(0px, calc(var(--table-room, 100%) - var(--table-full)), max(calc(0px - var(--table-left, 0px)), calc((var(--full-text) - var(--table-full)) / 2)));
+  }
+}
+
 .doc-text table[data-borders="none"] :is(td, th) {
   border-color: transparent;
 }
@@ -1073,10 +1409,25 @@ img.ProseMirror-separator {
   border-inline-color: transparent;
 }
 
-/* A figure: its picture centred, the caption under it in smaller, quieter text. */
+/* A figure: its picture, the caption under it in smaller, quieter text, both on the picture's side. */
 .doc-text .doc-figure {
   margin: 1em 0;
+}
+
+.doc-text .doc-figure:has(> p:first-child .doc-media[data-align="center"]) > :not(:first-child) {
   text-align: center;
+}
+
+.doc-text .doc-figure:has(> p:first-child .doc-media[data-align="right"]) > :not(:first-child) {
+  text-align: right;
+}
+
+.ProseMirror[contenteditable="true"] .doc-caption-empty::before {
+  content: attr(data-placeholder);
+  float: inline-start;
+  height: 0;
+  color: var(--doc-muted);
+  pointer-events: none;
 }
 
 .doc-text .doc-figure > p {

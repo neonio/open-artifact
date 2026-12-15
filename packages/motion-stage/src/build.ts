@@ -1,8 +1,10 @@
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { extname, resolve } from 'node:path';
 import { build } from 'esbuild';
 import { inScript } from './host.ts';
-import { OFFLINE_RUNTIME_ID } from './offline/data.ts';
+import { ANIM_PLAYER_ID, MOTIFS_ID, OFFLINE_RUNTIME_ID } from './offline/data.ts';
 
 export interface BuiltScript {
   script: string;
@@ -61,6 +63,31 @@ export function buildOfflinePlayer(): Promise<string> {
   return player;
 }
 
+let animPlayer: Promise<string> | null = null;
+
+/** The player for animation files: a script of its own, sent to the stage only for a film whose code names `kit.animFile`. */
+export function buildAnimPlayer(): Promise<string> {
+  animPlayer ??= Promise.all([bundle('./anim-player/main.ts'), readFile(createRequire(import.meta.url).resolve('lottie-web/LICENSE.md'), 'utf8')]).then(
+    ([built, license]) => '/*! lottie-web\n' + license.trim().replace(/\*\//g, '* /') + '\n*/\n' + built.script,
+    (error: unknown) => {
+      animPlayer = null;
+      throw error;
+    },
+  );
+  return animPlayer;
+}
+
+let motifs: Promise<string> | null = null;
+
+/** The motifs (`kit.motifs`): a script of their own, sent to the stage only for a film whose code names them. */
+export function buildMotifs(): Promise<string> {
+  motifs ??= bundle('./motifs/main.ts').then((built) => built.script, (error: unknown) => {
+    motifs = null;
+    throw error;
+  });
+  return motifs;
+}
+
 let driver: Promise<string> | null = null;
 
 function buildToolsDriver(): Promise<string> {
@@ -71,21 +98,26 @@ function buildToolsDriver(): Promise<string> {
   return driver;
 }
 
-/** Film code reaches nothing outside the page, and the page nothing outside itself. */
+/**
+ * Film code reaches nothing outside the page, and the page nothing outside itself. The page compiles the flash
+ * analysis's WebAssembly (the film's stage frame keeps its own, stricter policy).
+ */
 export const TOOLS_CONTENT_SECURITY_POLICY =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
+  "default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:";
 
 /**
  * The tools page: one self-contained HTML file, the stage runtime and its driver inside it, that shows no UI and
  * sets `window.filmTools` (see `./tools`) for a headless browser to load a film into and take stills from.
  */
 export async function buildToolsPage(): Promise<string> {
-  const [runtime, tools] = await Promise.all([buildStageRuntime(), buildToolsDriver()]);
+  const [runtime, tools, anim, drawn] = await Promise.all([buildStageRuntime(), buildToolsDriver(), buildAnimPlayer(), buildMotifs()]);
   return (
     '<!doctype html>\n<html lang="en"><head><meta charset="utf-8">' +
     `<meta http-equiv="Content-Security-Policy" content="${TOOLS_CONTENT_SECURITY_POLICY}">` +
     '<title>Film tools</title><style>html,body{margin:0;height:100%;overflow:hidden;background:#111}</style></head><body>' +
     `<script type="text/plain" id="${OFFLINE_RUNTIME_ID}">${inScript(runtime)}</script>` +
+    `<script type="text/plain" id="${ANIM_PLAYER_ID}">${inScript(anim)}</script>` +
+    `<script type="text/plain" id="${MOTIFS_ID}">${inScript(drawn)}</script>` +
     `<script>${inScript(tools)}</script></body></html>`
   );
 }

@@ -24,19 +24,26 @@
  * removed elements.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   nestedSectionTitleRoom,
+  noteUnderlays,
   orderElementsForReading,
   sectionGrowthForContents,
-  textBackdropColors,
+  textBackdrops,
   withoutSectionHeights,
   type BoardElement,
   type ElementId,
+  type StrokeElement,
+  type TextBackdrop,
 } from '@openartifactsai/whiteboard-core';
 import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
+import { useHighlightSettle, useSettlingStroke } from '../state/highlight-settle.ts';
+import { settlingPoints } from '../lib/highlight-snap.ts';
+import { useInteraction } from '../selection/store.ts';
 import { currentMeasures, reportMeasure, useMeasures } from '../state/measures.ts';
 import { useShown, useShownAdditions, useShownElement } from '../state/shown.ts';
 import { useTheme } from '../state/theme.ts';
@@ -50,6 +57,7 @@ import { useBoardRecovery } from '../services/load-recovery.ts';
 import { rotationStyle } from './style.ts';
 import { elementDomId, useItemProps } from './item.tsx';
 import { useElementView } from './view-state.ts';
+import { TYPING_HINT_ID, itemHintId, itemHintTexts, typingHintText, type ItemHintKey } from '../lib/item-hints.ts';
 
 /** How long an element takes to glide into place after its drawn place jumped, ms. */
 export const SETTLE_GLIDE_MS = 160;
@@ -66,7 +74,12 @@ function PausedMedia({ element }: { element: Extract<BoardElement, { type: 'imag
   const item = useItemProps(element);
   return <div {...item} className="wb-el wb-paused-media" style={{
     left: element.x, top: element.y, width: element.w, height: element.h, ...rotationStyle(element),
-  }}>{element.type === 'html' ? 'Embed paused' : 'Picture paused'}</div>;
+  }}>{element.type === 'html' ? uiText('Embed paused') : uiText('Picture paused')}</div>;
+}
+
+/** A highlight, sliding onto the line of text it was laid on just after it is drawn. */
+function HighlightView({ element }: { element: StrokeElement }) {
+  return <StrokeView element={useSettlingStroke(element)} />;
 }
 
 /** One element, drawn by the view of its type. */
@@ -85,7 +98,7 @@ export const ElementView = memo(function ElementView({ id }: { id: ElementId }) 
     case 'container':
       return <SectionView element={element} />;
     case 'stroke':
-      return <StrokeView element={element} />;
+      return element.brush === 'highlighter' ? <HighlightView element={element} /> : <StrokeView element={element} />;
     case 'arrow':
       return <ArrowView element={element} />;
     case 'image':
@@ -129,11 +142,30 @@ export function ElementsLayer() {
   return (
     <div ref={root} className="wb-elements" role="list" aria-label={BOARD_ITEMS_LIST_LABEL} aria-owns={owns.map((id) => `wb-${id}`).join(' ') || undefined}>
       <LayerBookkeeping />
+      <UnderlayBookkeeping />
       <SettleGlides />
+      <ItemHintTexts />
       {ids.map((id) => (
         <ElementView key={id} id={id} />
       ))}
     </div>
+  );
+}
+
+/** The hidden key hints the item the keyboard is on is described by. */
+function ItemHintTexts() {
+  const texts = useMemo(() => Object.entries(itemHintTexts()) as [ItemHintKey, string][], []);
+  return (
+    <>
+      {texts.map(([key, text]) => (
+        <span key={key} id={itemHintId(key)} hidden>
+          {text}
+        </span>
+      ))}
+      <span id={TYPING_HINT_ID} hidden>
+        {typingHintText()}
+      </span>
+    </>
   );
 }
 
@@ -163,10 +195,67 @@ function sameNumberMap(a: ReadonlyMap<ElementId, number>, b: ReadonlyMap<Element
   return true;
 }
 
-function sameStringMap(a: ReadonlyMap<ElementId, string>, b: ReadonlyMap<ElementId, string>): boolean {
+function sameBackdrops(a: ReadonlyMap<ElementId, TextBackdrop>, b: ReadonlyMap<ElementId, TextBackdrop>): boolean {
   if (a.size !== b.size) return false;
-  for (const [id, value] of a) if (b.get(id) !== value) return false;
+  for (const [id, value] of a) {
+    const other = b.get(id);
+    if (other?.color !== value.color || other.paper !== value.paper) return false;
+  }
   return true;
+}
+
+/**
+ * The highlights under each note's words (see core `note-underlays.ts`),
+ * the highlight being drawn included, recomputed once per frame at most.
+ */
+function UnderlayBookkeeping() {
+  useEffect(() => {
+    let frame = 0;
+    const run = (): void => {
+      frame = 0;
+      const { erasing, underlays } = useElementView.getState();
+      const stored = useBoard.getState().board.content.elements;
+      const ink = useInteraction.getState().ink;
+      const settle = useHighlightSettle.getState().settle;
+      const kept = (erasing.size === 0 ? stored : stored.filter((element) => !erasing.has(element.id))).map((element) =>
+        settle !== null && element.id === settle.id && element.type === 'stroke' ? { ...element, points: settlingPoints(element.points, settle.from, settle.share) } : element,
+      );
+      const drawing: BoardElement[] =
+        ink?.brush === 'highlighter' && ink.points !== undefined
+          ? [...kept, { type: 'stroke', id: '', x: 0, y: 0, points: [...ink.points], color: ink.color, width: ink.width, brush: 'highlighter' }]
+          : kept;
+      const next = noteUnderlays(drawing, useTheme.getState().scheme, currentMeasures(), underlays);
+      if (next.size !== underlays.size || [...next].some(([id, list]) => underlays.get(id) !== list)) useElementView.setState({ underlays: next });
+    };
+    const schedule = (): void => {
+      if (frame === 0) frame = requestAnimationFrame(run);
+    };
+    run();
+    const offBoard = useBoard.subscribe((state, previous) => {
+      if (state.board !== previous.board) schedule();
+    });
+    const offMeasures = useMeasures.subscribe(schedule);
+    const offErasing = useElementView.subscribe((state, previous) => {
+      if (state.erasing !== previous.erasing) schedule();
+    });
+    const offInk = useInteraction.subscribe((state, previous) => {
+      if (state.ink !== previous.ink && (state.ink?.brush === 'highlighter' || previous.ink?.brush === 'highlighter')) schedule();
+    });
+    const offScheme = useTheme.subscribe((state, previous) => {
+      if (state.scheme !== previous.scheme) schedule();
+    });
+    const offSettle = useHighlightSettle.subscribe(schedule);
+    return () => {
+      offBoard();
+      offMeasures();
+      offErasing();
+      offInk();
+      offScheme();
+      offSettle();
+      if (frame !== 0) cancelAnimationFrame(frame);
+    };
+  }, []);
+  return null;
 }
 
 /**
@@ -201,10 +290,10 @@ function LayerBookkeeping() {
       // Reading order and backdrops.
       const view = useElementView.getState();
       const reading = new Map(orderElementsForReading(elements, measures).map((element, index) => [element.id, index + 1] as const));
-      const backdrops = textBackdropColors(elements, measures, useTheme.getState().scheme);
+      const backdrops = textBackdrops(elements, measures, useTheme.getState().scheme);
       const patch: Partial<typeof view> = {};
       if (!sameNumberMap(view.reading, reading)) Object.assign(patch, { reading, readingSize: reading.size });
-      if (!sameStringMap(view.backdrops, backdrops)) patch.backdrops = backdrops;
+      if (!sameBackdrops(view.backdrops, backdrops)) patch.backdrops = backdrops;
       if (Object.keys(patch).length > 0) useElementView.setState(patch);
     };
     const schedule = () => {

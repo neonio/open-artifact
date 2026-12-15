@@ -9,6 +9,7 @@
  * runs its queries again, so the figures move without a reload.
  */
 
+import { uiFormat, uiLocale, uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
 import type { DbCapability, DbChangeEvent } from '@openartifactsai/runtime';
 import {
@@ -136,10 +137,10 @@ export function withLiveSnapshot(client: McpToolClient, hasMcp: () => boolean, s
 
 /* ---- words (English and Chinese, by the browser's language) ------------------------------------------------------ */
 
-const chinese = (): boolean => /^zh\b/i.test(globalThis.navigator?.language ?? '');
+const chinese = (): boolean => uiLocale('') === '' && /^zh\b/i.test(globalThis.navigator?.language ?? '');
 
 /** When the answers were taken, in the viewer's words. */
-export function formatSnapshotTime(at: string, locale = globalThis.navigator?.language): string {
+export function formatSnapshotTime(at: string, locale = uiLocale(globalThis.navigator?.language)): string {
   const date = new Date(at);
   if (Number.isNaN(date.getTime())) return at;
   try {
@@ -154,18 +155,18 @@ export function snapshotLine(status: LiveSnapshotStatus, zh = chinese()): string
   if (status.at === null) return null;
   const time = formatSnapshotTime(status.at);
   if (zh) return `数据截至 ${time}，来自${status.owner ? ` ${status.owner} 的` : '所有者的'}电脑`;
-  return `Data as of ${time}, from ${status.owner ? `${status.owner}’s` : 'the owner’s'} computer`;
+  return status.owner ? uiFormat`Data as of ${time}, from ${status.owner}\u2019s computer` : uiFormat`Data as of ${time}, from the owner\u2019s computer`;
 }
 
 /** "couldn't refresh: <reason>" (the owner's alone). */
 export function snapshotFailure(status: LiveSnapshotStatus, zh = chinese()): string | null {
   if (status.failed === undefined) return null;
-  return zh ? `刷新失败：${status.failed.reason}` : `couldn’t refresh: ${status.failed.reason}`;
+  return zh ? `\u5237\u65b0\u5931\u8d25\uff1a${status.failed.reason}` : uiFormat`couldn\u2019t refresh: ${status.failed.reason}`;
 }
 
 /** The refresh control's words. */
 export function snapshotWords(owner: string, zh = chinese()): { label: string; tip: string; sending: string; waiting: string; offline: string } {
-  const who = owner || (zh ? '所有者' : 'the owner');
+  const who = owner || (zh ? '\u6240\u6709\u8005' : uiText('the owner'));
   return zh
     ? {
         label: '刷新',
@@ -175,11 +176,11 @@ export function snapshotWords(owner: string, zh = chinese()): { label: string; t
         offline: `${who} 的电脑现在不在线：刷新请求会等它上线后执行。`,
       }
     : {
-        label: 'Refresh',
-        tip: `Ask ${owner ? `${owner}’s` : 'the owner’s'} computer to run the live queries again.`,
-        sending: 'Asking for a refresh…',
-        waiting: `Refreshing on ${owner ? `${owner}’s` : 'the owner’s'} computer…`,
-        offline: `${owner ? `${owner}’s` : 'The owner’s'} computer isn’t online: the refresh waits until it is.`,
+        label: uiText('Refresh'),
+        tip: uiFormat`Ask ${who}\u2019s computer to run the live queries again.`,
+        sending: uiText('Asking for a refresh\u2026'),
+        waiting: uiFormat`Refreshing on ${who}\u2019s computer\u2026`,
+        offline: uiFormat`${owner || uiText('The owner')}\u2019s computer isn\u2019t online: the refresh waits until it is.`,
       };
 }
 

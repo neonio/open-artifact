@@ -11,7 +11,7 @@
  *     /<type>/<token>/project/<path>   its raw files (HTML is sandboxed)
  *     /<type>/<token>/…/support.js     the artboard runtime
  *     /_blob/<id>                      uploads of any open artifact
- *     /__open-artifacts/health|open|close|list     daemon routes (Bearer OPEN_ARTIFACTS_SECRET)
+ *     /__open-artifacts/health|open|rename|close|list     daemon routes (Bearer OPEN_ARTIFACTS_SECRET)
  *     /__open-artifacts/actions[/check|upload]     the agent's `call` operations
  *     /__open-artifacts/share           LAN sharing: GET ?id= the state, POST a change (`sharing.ts`)
  *     /__open-artifacts/archive         GET|HEAD ?id=: the artifact's folder as a .zip (`archive.ts`)
@@ -34,9 +34,13 @@
  * loopback listener `listen()` opens, behind the Bearer secret.
  */
 
-import { ARTIFACT_ID, DATA_REFRESH_ACTION, SHELL_PARAMS, shellComputer, shellPath, type ShellBoot } from '@openartifactsai/protocol';
-import { refreshDataSnapshot } from './data.ts';
+import { ARTIFACT_ID, ARTIFACT_INFO_MAX_LINKS, DATA_REFRESH_ACTION, OpenArtifactsError, SHELL_PARAMS, shellComputer, shellPath, type ShellBoot, type TypeApiArtifactInfo } from '@openartifactsai/protocol';
+import { loopbackHostPort } from '@openartifactsai/protocol/local-names';
+import { MAX_TITLE_CHARS as MAX_FILM_TITLE } from '@openartifactsai/motion-core';
+import { dataPeerState, refreshDataSnapshot } from './data.ts';
 import { groupUploadRecord, prepareSystemUpload, systemUploadLimit } from './design-system-upload.ts';
+import { keepMotionPicture, MotionPictures } from './motion-pictures.ts';
+import { MotionPreviews } from './motion-previews.ts';
 import type { StoredBlob } from './store.ts';
 import { syncSystems } from './ds-sync.ts';
 import { randomBytes } from 'node:crypto';
@@ -66,19 +70,22 @@ import {
   type ServerEventName,
   type ServerEvents,
   type SessionResponse,
+  type ArtifactInfoResponse,
   type DataShareRequest,
   type DataSharedRequest,
   type DataSharedResponse,
   type DataSharesResponse,
 } from '@openartifactsai/runtime/http-api';
-import { agentPaths, agentStatus, askedAt, ASKING_MAX_MS, clearAsking, drainFolderInbox, forgetPresence, markAsking, normalizeRequest, readEdits, sendToAgent, settleTaken } from './agent.ts';
+import { agentPaths, agentStatus, askedAt, ASKING_MAX_MS, clearAsking, drainFolderInbox, forgetPresence, markAsking, normalizeRequest, readEdits, sameSession, sendToAgent, settleTaken } from './agent.ts';
 import { runCheck } from './project-check.ts';
 import type { ActionRequest, TypeServerHealth, OpenResult as OpenArtifactsOpenResult, SelectionSnapshot, WakeSender } from '@openartifactsai/protocol';
-import type { TypeApiLike } from '@openartifactsai/server-sdk';
+import type { TypeApi, TypeApiLike } from '@openartifactsai/server-sdk';
+import { docSha256 } from '@openartifactsai/server-sdk/db';
+import { agentView } from '@openartifactsai/server-sdk/comments';
 import { acceptWebSocket } from '@openartifactsai/server-sdk/ws';
 import { reportTouch } from './daemon.ts';
 import { downloadName, saveDownload } from './downloads.ts';
-import { HttpError, IMMUTABLE, isFramedNavigation, isHashedName, isLocalHost, mimeOf, readBody, readJson, send, sendBytes, sendError, sendFrameDenied, sendJson } from './http.ts';
+import { HttpError, IMMUTABLE, isFramedNavigation, isHashedName, isLocalHost, mimeOf, readBody, readJson, send, sendError, sendFrameDenied, sendJson, sendUpload } from './http.ts';
 import { ArtifactStore, MAX_BATCH_FILES, PROJECT_DIR, sha256, writeAtomic } from './store.ts';
 import { TYPES, contentDirOf, historyTracksOf, isTypeName, type TypeName } from './types.ts';
 import { motionUploadNext, motionUploadProblem } from './motion.ts';
@@ -94,13 +101,13 @@ import { ConnectorShares, ShareRefusal } from './connector-shares.ts';
 import { McpError } from './mcp-client.ts';
 import { SHEET_API, SHEET_WALKTHROUGH_EVENT, type SheetReadRequest, type SheetSendRequest, type SheetWalkthrough, type WidgetRequest } from '@openartifactsai/runtime/sheet-api';
 import { SheetRefusalError } from '@openartifactsai/sheets-core';
-import { SheetStore, type Viewer as SheetViewer } from './sheets/store.ts';
+import { SheetStore, readMeta, type Viewer as SheetViewer } from './sheets/store.ts';
 import { upgradeFilm } from './upgrade-cli.ts';
 import { SHEET_ACTIONS, SheetsCommandError, assertSheetFor, isSheetsCommand, runSheetCall, type SheetCall, type SheetCallHost } from './sheets/cli.ts';
 import { DOC_API, type DocCallRequest, type DocHistoryRequest, type DocReadRequest, type DocRestoreRequest, type DocSessionRequest, type DocVersionRequest } from '@openartifactsai/runtime/doc-api';
 import { DocHost, DocRequestError } from './docs/host.ts';
 import { DOC_ACTIONS, type DocActionName, isDocAction, runDocAction } from './docs/actions.ts';
-import { DESIGN_ACTIONS, ShowArgsError, ShownPlace, showPlaceOf } from './show.ts';
+import { dashboardPlaceOf, showActions, ShowArgsError, ShownPlace, showPlaceOf } from './show.ts';
 import { exportDocFile, importDocFile, DocTransferError } from './docs/transfer.ts';
 import { formatOf } from './docs/import.ts';
 import { SAMPLE_ROUTES, handleSample, sampleApiOf } from './sample.ts';
@@ -115,10 +122,13 @@ const BUSY_MS = 8_000;
 const MAX_UPLOAD = 25 * 1024 * 1024;
 /** Largest upload of a design served on this computer (not hosted), bytes: its videos are stored as they are up to this size. */
 export const LOCAL_DESIGN_MAX_UPLOAD = 200 * 1024 * 1024;
+/** Largest upload of a whiteboard or a slide deck served on this computer, bytes: their videos go in as they are up to this size. */
+export const LOCAL_WHITEBOARD_MAX_UPLOAD = 32 * 1024 * 1024;
 
 /** The largest upload an artifact of `type` takes, bytes; `hosted`: served by a cloud host. */
 export function uploadLimitOf(type: string, hosted: boolean): number {
-  return type === 'design' && !hosted ? LOCAL_DESIGN_MAX_UPLOAD : MAX_UPLOAD;
+  if (hosted) return MAX_UPLOAD;
+  return type === 'design' ? LOCAL_DESIGN_MAX_UPLOAD : type === 'whiteboard' || type === 'slides' ? LOCAL_WHITEBOARD_MAX_UPLOAD : MAX_UPLOAD;
 }
 
 const megabytes = (bytes: number): number => Math.round(bytes / (1024 * 1024));
@@ -134,6 +144,12 @@ const MCP_STATUS: Record<string, number> = {
   rate_limited: 429,
   upstream_error: 502,
 };
+
+/** The daemon's client when it looks up linked artifacts (a daemon of this release), else null. */
+function artifactInfoOf(daemon: unknown): Pick<TypeApi, 'artifactInfo'> | null {
+  const api = daemon as Partial<Pick<TypeApi, 'artifactInfo'>> | null;
+  return api && typeof api.artifactInfo === 'function' ? (api as Pick<TypeApi, 'artifactInfo'>) : null;
+}
 
 /** A connector failure as the page API answers it. */
 function mcpHttpError(error: unknown): HttpError {
@@ -157,7 +173,7 @@ export const SERVER_ACTIONS = [
     name: 'upload',
     title: 'Store a file as an upload (args.file: an absolute path); returns its /_blob/<id> url',
     effect: 'write',
-    schema: { type: 'object', properties: { file: { type: 'string', description: 'Absolute path of the file, at most 25 MB (200 MB for a design).' }, group: { type: 'string', description: 'Required asset group for a design system.' } }, required: ['file'] },
+    schema: { type: 'object', properties: { file: { type: 'string', description: 'Absolute path of the file, at most 25 MB (32 MB for a whiteboard, 200 MB for a design).' }, group: { type: 'string', description: 'Required asset group for a design system.' } }, required: ['file'] },
   },
   {
     name: 'context',
@@ -211,7 +227,7 @@ export interface TypeAction {
  * types a server hosts; this is the list per type, for a caller that must know whose action is whose.
  */
 export function actionsOfType(type: TypeName): readonly TypeAction[] {
-  const own: readonly TypeAction[] = type === 'sheets' ? SHEET_ACTIONS : type === 'docs' ? DOC_ACTIONS : type === 'design' ? DESIGN_ACTIONS : type === 'motion' ? MOTION_ACTIONS : [];
+  const own: readonly TypeAction[] = type === 'sheets' ? SHEET_ACTIONS : type === 'docs' ? DOC_ACTIONS : type === 'motion' ? MOTION_ACTIONS : showActions(type === 'design', type === 'data');
   return [...SERVER_ACTIONS, ...own];
 }
 
@@ -462,6 +478,8 @@ function pinReferrerPolicy(res: ServerResponse): (policy: string) => void {
 
 /** One open artifact. */
 class OpenArtifacts {
+  motionPreviews?: MotionPreviews;
+  motionPictures?: MotionPictures;
   readonly store: ArtifactStore;
   readonly clients = new Map<string, Client>();
   /** When each page last connected or told its presence: the owner's latest is the one a walkthrough goes to. */
@@ -482,7 +500,7 @@ class OpenArtifacts {
   externalAt = 0;
   /** Last agent status sent. */
   agent: AgentStatus = { available: false, busy: false, name: 'Agent' };
-  /** A design: the place the agent last asked its pages to show (`show`). */
+  /** The place the agent last asked these pages to show. */
   readonly shown = new ShownPlace();
   watcher: FSWatcher | null = null;
   rescanTimer: NodeJS.Timeout | null = null;
@@ -603,8 +621,9 @@ async function readArtifactMeta(root: string, files?: WorkspaceDirectory): Promi
 async function indexTitle(root: string, type: TypeName, files?: Pick<WorkspaceDirectory, 'resolve'>): Promise<string | undefined> {
   try {
     const path = join(root, contentDirOf(type), TYPES[type].marker);
-    const index = JSON.parse(await readFile(files?.resolve(path) ?? path, 'utf8')) as { title?: unknown };
-    return typeof index.title === 'string' && index.title.trim() ? index.title.trim() : undefined;
+    const index = JSON.parse(await readFile(files?.resolve(path) ?? path, 'utf8')) as { title?: unknown; name?: unknown };
+    const title = type === 'docs' ? index.name : index.title;
+    return typeof title === 'string' && title.trim() ? title.trim() : undefined;
   } catch {
     return undefined;
   }
@@ -661,8 +680,21 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
    * host says ({@link TypeServerHosting.mayExport}: the role and the owner's setting); on this computer nobody else.
    */
   const mayExport = (id: string, who: Viewer): boolean => who.role === 'owner' || hosting?.mayExport?.(id, who) === true;
-  /** What a viewer hears of the agent: only a page that may send to it sees it available. */
-  const agentFor = (id: string, who: Viewer, status: AgentStatus): AgentStatus => (mayAskAgent(id, who) ? status : { ...status, available: false });
+  /**
+   * The agent status as one viewer gets it: one who may not ask gets it as unavailable. The owner session's name, model
+   * and effort (`session`) go only to the owner's pages on this computer, never to a guest or from a hosted server.
+   */
+  const agentFor = (id: string, who: Viewer, status: AgentStatus): AgentStatus => {
+    const { session, ...rest } = status;
+    // The owner's temporary filter values are not part of what they share.
+    if (who.role !== 'owner' && rest.shows?.filters) {
+      const { at, in: section, n } = rest.shows;
+      if (at || section) rest.shows = { n, ...(at ? { at } : {}), ...(section ? { in: section } : {}) };
+      else delete rest.shows;
+    }
+    const shown = session && !hosting && who.role === 'owner' ? { ...rest, session } : rest;
+    return mayAskAgent(id, who) ? shown : { ...shown, available: false };
+  };
   /** Who sent something to the agent, when not the owner: named in the agent's message. */
   const senderOf = (who: Viewer): WakeSender | undefined => (who.role === 'owner' ? undefined : { name: who.name, role: who.role });
   /**
@@ -743,33 +775,43 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     return holder === undefined || holder === viewer.id;
   };
 
+  /** A read started before a rename cannot put the previous name back into the live session. */
+  const refreshIndexTitle = async (artifact: OpenArtifacts): Promise<void> => {
+    const before = artifact.title;
+    const title = await indexTitle(artifact.root, artifact.type, artifact.store);
+    if (title && artifact.title === before) artifact.title = title;
+  };
+
   /** The document store and comments of a db-backed artifact, wired to its pages and the agent. */
   const makeDbHost = (artifact: OpenArtifacts): DbHost => {
+    if (artifact.type === 'motion') artifact.motionPreviews = new MotionPreviews(artifact.store);
     const host = new DbHost({
       root: artifact.root,
       workspace: artifact.workspace,
       // A project-style type with comments gets the comment store alone.
       documents: TYPES[artifact.type].store === 'db',
+      ...(TYPES[artifact.type].documentProblem ? { documentProblem: TYPES[artifact.type].documentProblem } : {}),
       ...(TYPES[artifact.type].writesProblem ? { writesProblem: TYPES[artifact.type].writesProblem } : {}),
       ...(TYPES[artifact.type].commenterWrites ? { commenterWrites: TYPES[artifact.type].commenterWrites } : {}),
       viewerName: ownerOf(artifact.id).name,
       ...(eventsMode ? { watch: 'events' as const } : {}),
       commentLock,
+      localAgent: !hosting,
       emit: (name, payload, except) => emit(artifact, name, payload, except),
       onExternal: (paths) => {
+        artifact.motionPreviews?.changed(host, paths);
+        artifact.motionPictures?.changed(paths);
         artifact.history?.recordDocs(paths, HISTORY_AGENT);
         artifact.externalAt = Date.now();
         void refreshStatus(artifact).catch(() => undefined);
-        void indexTitle(artifact.root, artifact.type, artifact.store).then((title) => {
-          if (title) artifact.title = title;
-        });
+        void refreshIndexTitle(artifact);
       },
       onWrite: (paths, client) => {
+        artifact.motionPreviews?.changed(host, paths);
+        artifact.motionPictures?.changed(paths);
         artifact.history?.recordDocs(paths, personOf(artifact.clients.get(client)?.viewer ?? ownerOf(artifact.id)));
         void reportTouch(daemon, artifact.id, 'owner', paths.map((path) => `db/${path}.json`));
-        void indexTitle(artifact.root, artifact.type, artifact.store).then((title) => {
-          if (title) artifact.title = title;
-        });
+        void refreshIndexTitle(artifact);
       },
       sendThread: async (thread, how) => {
         const request = normalizeRequest(
@@ -778,9 +820,11 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
             title: `Comment: ${thread.label}`.slice(0, 80),
             ...(how?.userText ? { userText: how.userText } : {}),
             ...(how?.selectionSnapshot !== undefined ? { selectionSnapshot: how.selectionSnapshot as SelectionSnapshot } : {}),
-            context: { comment: { id: thread.id, where: thread.label, location: thread.location, messages: thread.messages.map((m) => ({ from: m.author?.kind ?? 'user', name: m.author?.name ?? '', text: m.text })) } } },
+            context: { comment: { id: thread.id, ...(typeof thread.n === 'number' ? { n: thread.n } : {}), where: thread.label, ...(thread.detail ? { detail: thread.detail } : {}), location: thread.location, messages: thread.messages.map((m) => ({ from: m.author?.kind ?? 'user', name: m.author?.name ?? '', text: m.text })) } } },
           'send',
         );
+        // What the agent reads of the thread: its number, place, marks and picture as lines (the context stays for hosts).
+        request.comment = agentView(thread, host.agentViewOptions());
         const result = await sendToAgent({ root: artifact.root, artifactId: artifact.id, request, daemon, ...(how?.from ? { from: how.from } : {}) });
         // Put in the conversation for the person to send there: delivered, and the page says so.
         if (result.status === 'delivered') return 'drafted' in result && result.drafted ? 'drafted' : 'delivered';
@@ -789,6 +833,13 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       log,
     });
     host.start();
+    if (artifact.type === 'motion') {
+      artifact.motionPictures = new MotionPictures(artifact.store, host);
+      artifact.motionPictures.start();
+      const assets = host.list('assets').map((doc) => doc.path);
+      artifact.motionPictures.changed(assets);
+      artifact.motionPreviews?.changed(host, assets);
+    }
     return host;
   };
 
@@ -946,7 +997,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       status.waitingForPerson !== was.waitingForPerson ||
       status.queued !== was.queued ||
       requestsKey(status.requests) !== requestsKey(was.requests) ||
-      status.shows?.n !== was.shows?.n
+      status.shows?.n !== was.shows?.n ||
+      !sameSession(status.session, was.session)
     ) {
       artifact.agent = status;
       emit(artifact, 'agent', status);
@@ -1006,6 +1058,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       if (Object.keys(changes).length === 0) return;
       artifact.externalAt = Date.now();
       log(`${artifact.id}: ${Object.keys(changes).length} file(s) changed outside the page`);
+      if (`${PROJECT_DIR}/${TYPES[artifact.type].marker}` in changes) await refreshIndexTitle(artifact);
       emit(artifact, 'files', { changes, author: 'agent' });
       await artifact.history?.recordFiles(Object.keys(changes), HISTORY_AGENT);
       await refreshStatus(artifact);
@@ -1108,16 +1161,21 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     return at.origin + at.pathname;
   };
 
-  const open = async (request: OpenRequest): Promise<OpenResult> => {
+  const open = async (request: OpenRequest, forRename = false): Promise<OpenResult> => {
     if (!request || typeof request.root !== 'string' || !request.root) throw new HttpError(400, 'invalid', 'root is required.');
     const identity = request.workspaceDirectory;
     const workspace = identity ? new WorkspaceDirectory(identity.root, identity) : request.id ? byId.get(request.id)?.workspace : undefined;
     const root = workspace?.resolve(request.root) ?? resolve(request.root);
-    const files = workspace ? new WorkspaceDirectory(root) : undefined;
+    const files = workspace || forRename ? new WorkspaceDirectory(root) : undefined;
     const meta = await readArtifactMeta(root, files);
     const type = request.type ?? (await detectType(root, files)) ?? (hosted.size === 1 ? [...hosted][0]! : null);
     if (!type || !hosted.has(type)) throw new HttpError(400, 'invalid', `This server hosts ${[...hosted].join(', ')}; pass a type.`);
     const id = request.id ?? meta.id ?? folderId(root);
+    if (forRename) {
+      const limit = type === 'motion' ? MAX_FILM_TITLE : 200;
+      if (Array.from(request.title ?? '').length > limit) throw new HttpError(400, 'invalid_argument', `A ${TYPES[type].title} title can have at most ${limit} characters.`);
+      if (meta.type && type !== meta.type) throw new HttpError(409, 'conflict', 'The artifact type changed. Refresh before renaming it.');
+    }
     let shell: string | undefined;
     if (request.shell) {
       try {
@@ -1128,19 +1186,31 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     }
 
     // A new artifact gets its type's empty index.
-    const marker = join(root, contentDirOf(type), TYPES[type].marker);
+    const dir = join(root, contentDirOf(type));
+    const marker = join(dir, TYPES[type].marker);
     try {
       await stat(files?.resolve(marker) ?? marker);
-    } catch {
+    } catch (error) {
+      // Publishing without opening can leave the content directory empty. Never replace a lost index over existing work.
+      if (forRename) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        const entries = await readdir(files!.resolve(dir)).catch((e: NodeJS.ErrnoException) => {
+          if (e.code !== 'ENOENT') throw e;
+          return [];
+        });
+        if (entries.length) throw new HttpError(409, 'conflict', 'The artifact index is missing. Restore it before renaming.');
+      }
       const title = request.title?.trim() || meta.title || basename(root);
-      const dir = join(root, contentDirOf(type));
       for (const [path, content] of Object.entries(TYPES[type].scaffold(title, dir))) {
         const target = join(dir, path);
         await writeAtomic(files?.resolve(target, false) ?? target, content);
       }
     }
 
-    const title = request.title?.trim() || meta.title || (await indexTitle(root, type, files)) || basename(root);
+    // SheetStore normally creates a fresh workbook for invalid metadata. A rename may never do that.
+    if (forRename && type === 'sheets' && !readMeta(dir, files)) throw new HttpError(409, 'conflict', 'The workbook index is damaged.');
+    // A folder's original label can outlive a rename. Prefer the current index when no host supplied the name.
+    const title = (!forRename && request.title?.trim()) || (await indexTitle(root, type, files)) || meta.title || basename(root);
     let artifact = byId.get(id);
     if (artifact && (artifact.root !== root || artifact.type !== type)) {
       close(id);
@@ -1148,14 +1218,15 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     }
     if (!artifact) {
       artifact = new OpenArtifacts(id, randomBytes(16).toString('hex'), type, root, title, workspace);
-      byId.set(id, artifact);
-      byToken.set(artifact.token, artifact);
       // A Sheet keeps its own versions: its edit log. A doc keeps its own versions, per tab.
       if (TYPES[type].store === 'workbook') artifact.sheet = makeSheetStore(artifact);
       else if (TYPES[type].store === 'doc') artifact.doc = makeDocHost(artifact);
       else artifact.history = makeHistoryHost(artifact);
       if (TYPES[type].store === 'db' || TYPES[type].comments) artifact.db = makeDbHost(artifact);
-    } else {
+      byId.set(id, artifact);
+      byToken.set(artifact.token, artifact);
+    } else if (!forRename && !hosting) {
+      // A hosted open can carry an older catalog name than a concurrent rename in this session.
       artifact.title = title;
     }
     // A later open without an address (the CLI's `--shell`) keeps the one the Shell gave.
@@ -1164,10 +1235,90 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     if (!hosting) await refreshReadOnly(artifact);
     // Shared before (`.sharing.json`): back on the network, so the links handed out work again. Not hosted: the host
     // keeps its own links.
-    if (!hosting) await sharing.attach(artifact).catch((error: unknown) => log(`sharing ${id}: ${error instanceof Error ? error.message : String(error)}`));
+    if (!hosting && !forRename) await sharing.attach(artifact).catch((error: unknown) => log(`sharing ${id}: ${error instanceof Error ? error.message : String(error)}`));
     // Opened by the host or for an action, with nobody on it yet: it closes again unless someone comes.
     considerIdle(artifact);
     return { id, type, url: pageUrl(artifact, shell), pageUrl: pageUrl(artifact) };
+  };
+
+  /**
+   * The Library owns the catalog update and its notification. Save just the title through the same stores as an
+   * editor, telling all open pages, including the page which asked its Shell for the rename.
+   */
+  const rename = async (req: IncomingMessage): Promise<{ title: string }> => {
+    if (req.method !== 'POST') throw new HttpError(405, 'invalid_argument', 'POST required.');
+    const { id, root, type, workspaceDirectory, title: given, expectedTitle, viewer: actor } = await readJson<{
+      id: string; root: string; type?: TypeName; workspaceDirectory?: WorkspaceDirectoryIdentity;
+      title: string; expectedTitle?: string; viewer?: Viewer;
+    }>(req, 64 * 1024);
+    const title = typeof given === 'string' ? given.trim() : '';
+    if (!id || typeof id !== 'string' || typeof root !== 'string' || !isAbsolute(root) || !title) {
+      throw new HttpError(400, 'invalid_argument', 'An id, absolute root and non-empty title are required.');
+    }
+    const who = actor ?? (hosting ? undefined : viewer);
+    if (!who || typeof who.id !== 'string' || typeof who.name !== 'string' || !canEdit(who.role)) {
+      throw new HttpError(403, 'not_granted', 'Only the owner and editors can rename an artifact.');
+    }
+    const conflict = () => new HttpError(409, 'conflict', 'The artifact changed. Refresh before renaming it.');
+    const changed = (current: unknown): boolean => {
+      if (current !== undefined && typeof current !== 'string') throw conflict();
+      if (current === title) return false;
+      if (expectedTitle !== undefined && current?.trim() !== expectedTitle) throw conflict();
+      return true;
+    };
+    await open({ id, root, type, workspaceDirectory, title }, true);
+    const artifact = byId.get(id);
+    if (!artifact) throw conflict();
+    return artifact.run(async () => {
+      requireAuthorized(artifact);
+      if (byId.get(id) !== artifact) throw conflict();
+      if (artifact.readOnly) throw new HttpError(403, 'not_granted', 'This artifact is read-only.');
+      const { doc, sheet, db, store, history } = artifact;
+      // A rename can be the very first change made before a page ever connected. Keep a complete initial version.
+      if (history?.history.empty) await history.catchUp();
+      const definition = TYPES[artifact.type];
+      const author = who.role === 'owner' ? 'owner' : `guest:${who.name}`;
+      if (doc) {
+        doc.exclusive(() => {
+          if (doc.store.manifest.locked) throw new HttpError(423, 'not_granted', 'This document is locked. Unlock it before renaming it.');
+          if (changed(doc.title)) {
+            doc.store.rename(title);
+            // Mark the new name before the project frame so it doesn't also send a second, asynchronous touch.
+            artifact.title = title;
+            doc.announce({ project: true }, { by: 'person' });
+          }
+        });
+      } else if (sheet) {
+        if (!sheet.setTitle(title, expectedTitle)) throw conflict();
+      } else if (definition.store === 'db' && db) {
+        const path = definition.marker.replace(/\.json$/, '');
+        const meta = db.get(path);
+        if (!meta) throw conflict();
+        if (changed(meta.title)) {
+          const paths = db.write([{ op: 'update', path, patch: { title }, ifMatch: docSha256(meta) }], author);
+          history?.recordDocs(paths, personOf(who));
+        }
+      } else {
+        const path = `${PROJECT_DIR}/${definition.marker}`;
+        const { bytes, sha256 } = await store.read(path);
+        let index: Record<string, unknown>;
+        try {
+          index = JSON.parse(bytes.toString('utf8'));
+        } catch {
+          throw conflict();
+        }
+        if (!index || typeof index !== 'object' || Array.isArray(index)) throw conflict();
+        if (changed(index.title)) {
+          const content = JSON.stringify({ ...index, title }, null, 2) + '\n';
+          const changes = await store.publish({ [path]: { content, ifMatch: sha256 } });
+          artifact.listing[path] = { sha256: changes[path]!, size: Buffer.byteLength(content) };
+          await history?.recordFiles([path], personOf(who));
+          emit(artifact, 'files', { changes, author });
+        }
+      }
+      artifact.title = title;
+      return { title };
+    });
   };
 
   /** Asks the daemon whether the artifact is read-only here; a page already open with a writer's role reconnects. */
@@ -1196,6 +1347,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     if (!artifact) return false;
     stopIdle(artifact);
     stopWatching(artifact);
+    artifact.motionPictures?.stop();
     artifact.db?.stop();
     artifact.sheet?.close();
     for (const client of artifact.clients.values()) client.end();
@@ -1269,16 +1421,15 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
   /* Static files                                                           */
   /* ---------------------------------------------------------------------- */
 
-  /** A file from disk; `req` (when given) may ask for a byte span (uploads, so videos can seek). */
-  const serveFile = async (res: ServerResponse, file: string, headers: Record<string, string> = {}, req?: IncomingMessage): Promise<void> => {
+  /** A static file from the built editor or shell. */
+  const serveFile = async (res: ServerResponse, file: string, headers: Record<string, string> = {}): Promise<void> => {
     let bytes: Buffer;
     try {
       bytes = await readFile(file);
     } catch {
       throw new HttpError(404, 'not_found', 'Not found.');
     }
-    if (req) sendBytes(req, res, bytes, mimeOf(file), headers);
-    else send(res, 200, bytes, mimeOf(file), headers);
+    send(res, 200, bytes, mimeOf(file), headers);
   };
 
   /** Resolves `rel` inside `dir`, refusing anything that escapes it. */
@@ -1368,7 +1519,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         if (hosting && url.searchParams.get('format') === 'pdf') throw unsupported('A PDF export');
         const owner = ownerOf(artifact.id);
         doc.store.sync();
-        const file = await exportDocFile(doc.store, { id: owner.id, name: owner.name }, url.searchParams);
+        const file = await exportDocFile(doc.store, { id: owner.id, name: owner.name }, url.searchParams, !hosting);
         return send(res, 200, file.bytes, file.mime, {
           'content-disposition': `attachment; filename="${file.name.replace(/[^\x20-\x7e]|"/g, '_')}"; filename*=UTF-8''${encodeURIComponent(file.name)}`,
           'x-doc-export-notes': encodeURIComponent(JSON.stringify(file.notes)),
@@ -1441,12 +1592,15 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       if (route === API.mcpTools || route === API.mcpCall) throw unsupported('Connectors');
       if (route === API.downloads) throw unsupported('Saving a download');
       if (route === API.systemCopy) throw unsupported('Syncing an installed design system');
+      if (route === API.artifactInfo) throw unsupported('Looking up linked artifacts');
       if (SAMPLE_ROUTES.has(route)) throw unsupported('Asking a model');
     }
     // Connectors run on this computer with the owner's credentials: no guest reaches them.
     if ((route === API.mcpTools || route === API.mcpCall) && who.role !== 'owner') throw new HttpError(403, 'not_granted', 'Only the owner can use connectors.');
     // The person's model sources are theirs too.
     if (SAMPLE_ROUTES.has(route) && who.role !== 'owner') throw new HttpError(403, 'not_granted', 'Only the owner can ask a model.');
+    // What else is on this computer is the owner's to know.
+    if (route === API.artifactInfo && who.role !== 'owner') throw new HttpError(403, 'not_granted', 'Only the owner can look up linked artifacts.');
     if (method !== 'GET') {
       assertSameOrigin(artifact, req);
       // A guest's role decides what they may write (their page only hides the rest).
@@ -1472,6 +1626,25 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         const state = !diff || diff.skipped ? 'unavailable' : diff.missing ? 'missing' : changed || removed ? 'behind' : 'current';
         return sendJson(res, 200, { state, changed, removed });
       }
+      case API.artifactInfo: {
+        const api = artifactInfoOf(daemon);
+        if (!api) throw new HttpError(404, 'not_found', 'No linked artifacts are looked up here: this server was not started by an Open Artifacts daemon.');
+        if (method !== 'POST') throw new HttpError(405, 'invalid', 'POST required.');
+        const { links } = await readJson<{ links?: unknown }>(req, 1024 * 1024);
+        if (!Array.isArray(links) || links.length > ARTIFACT_INFO_MAX_LINKS || !links.every((link) => typeof link === 'string' && link.length <= 4096)) {
+          throw new HttpError(400, 'invalid', `links: up to ${ARTIFACT_INFO_MAX_LINKS} addresses.`);
+        }
+        let answer: TypeApiArtifactInfo;
+        try {
+          answer = await api.artifactInfo(artifact.id, links);
+        } catch (error) {
+          // A daemon from before linked artifacts were looked up has no such route.
+          if (error instanceof OpenArtifactsError && error.code === 'not_found') throw new HttpError(404, 'not_found', 'This computer’s Open Artifacts does not look up linked artifacts.');
+          throw error;
+        }
+        const body: ArtifactInfoResponse = { artifacts: answer.artifacts ?? {} };
+        return sendJson(res, 200, body);
+      }
       case API.session: {
         const agent = agentFor(artifact.id, who, await refreshStatus(artifact));
         const body: SessionResponse = {
@@ -1481,6 +1654,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
           uploadMaxBytes: uploadLimitOf(artifact.type, hosting !== null),
           stores: {
             ...(artifact.type === 'design' && who.role === 'owner' && !hosting ? { systemCopy: true } : {}),
+            ...(who.role === 'owner' && !hosting && artifactInfoOf(daemon) ? { artifactInfo: true } : {}),
             ...(artifact.db ? { db: artifact.db.documents, comments: TYPES[artifact.type].comments === true } : {}),
             ...(artifact.history ? { history: true } : {}),
             ...(artifact.sheet ? { sheet: true } : {}),
@@ -1500,7 +1674,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       case API.file: {
         const path = url.searchParams.get('path') ?? '';
         const { bytes, sha256: hash } = await artifact.store.read(path);
-        return send(res, 200, bytes, mimeOf(path), { [SHA_HEADER]: hash });
+        return send(res, 200, bytes, mimeOf(path, bytes), { [SHA_HEADER]: hash });
       }
 
       case API.publish: {
@@ -1520,8 +1694,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
           emit(artifact, 'files', { changes: hashes, author }, typeof body.client === 'string' ? body.client : undefined);
           void reportTouch(daemon, artifact.id, who.role === 'owner' ? 'owner' : who.name, Object.keys(hashes));
           // The index title may have changed.
-          const title = await indexTitle(artifact.root, artifact.type, artifact.store);
-          if (title) artifact.title = title;
+          await refreshIndexTitle(artifact);
         }
         return sendJson(res, 200, { hashes });
       }
@@ -1534,6 +1707,13 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         const bytes = await readBody(req, artifact.type === 'design-system' ? systemUploadLimit(name, type) : uploadLimitOf(artifact.type, hosting !== null));
         if (!bytes.length) throw new HttpError(400, 'invalid', 'Empty upload.');
         const blob = await artifact.store.putBlob(bytes, type);
+        if (name === 'motion-preview.mp4') artifact.motionPreviews?.uploaded(blob.id);
+        if (artifact.motionPictures && blob.contentType === 'image/jpeg') {
+          if (name === 'motion-look.jpg' && who.role === 'owner') await artifact.motionPictures.uploaded(blob.id, bytes);
+          else keepMotionPicture(artifact.store, blob.id);
+        }
+        // A doc remembers who added each file and when, for its file list.
+        artifact.doc?.noteUpload(blob.id, who);
         return sendJson(res, 200, { id: blob.id, url: `${BLOB_PREFIX}${blob.id}`, sizeBytes: blob.size, contentType: blob.contentType });
       }
 
@@ -1579,8 +1759,15 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         if (who.role !== 'owner') throw new HttpError(403, 'not_granted', 'Only the owner can share connector access.');
         const body = await readJson<Partial<DataShareRequest>>(req, MAX_MCP_ARGS);
         if (typeof body.connector !== 'string' || !Array.isArray(body.calls)) throw new HttpError(400, 'invalid', 'connector and calls are required.');
+        const shares = connectorShares();
+        if (body.ifSharedAt !== undefined) {
+          const previous = shares.list(artifact.id).find(({ connector }) => connector === body.connector);
+          if (previous?.at !== body.ifSharedAt || previous.sharer.id !== who.id) {
+            throw new HttpError(409, 'share_changed', 'Sharing changed. Check the connector in Sources.');
+          }
+        }
         try {
-          return sendJson(res, 200, connectorShares().share(artifact.id, body.connector, body.calls, { id: who.id, name: who.name }));
+          return sendJson(res, 200, shares.share(artifact.id, body.connector, body.calls, { id: who.id, name: who.name }));
         } catch (error) {
           if (error instanceof ShareRefusal) throw new HttpError(400, 'invalid_argument', error.message);
           throw error;
@@ -1664,7 +1851,13 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
             if (typeof reporter?.context === 'function') void reporter.context(artifact.id, at).catch(() => undefined);
           }
         }
-        artifact.peers.set(body.client, { ...peer, state });
+        // Writing agent context may have overlapped a newer position from the same page.
+        if (artifact.type === 'data') {
+          const current = artifact.peers.get(body.client);
+          if (current && !('data' in body.patch) && current.name === who.name) return sendJson(res, 200, { ok: true });
+          const position = dataPeerState(who.id, canEdit(who.role), current?.state ?? {}, body.patch);
+          artifact.peers.set(body.client, { ...peer, state: position });
+        } else artifact.peers.set(body.client, { ...peer, state });
         emit(artifact, 'peers', peerList(artifact));
         return sendJson(res, 200, { ok: true });
       }
@@ -1771,7 +1964,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     if (name.startsWith('open-artifacts.comments.') && !TYPES[type].comments) throw new HttpError(404, 'unknown_action', `No action ${name}: this type has no comments.`);
     if (!name.startsWith('open-artifacts.comments.') && TYPES[type].store !== 'db') throw new HttpError(404, 'unknown_action', `No action ${name}: this type keeps no document store.`);
     const args = body.args && typeof body.args === 'object' ? body.args : {};
-    const host = open?.db ?? new DbHost({ root, documents: TYPES[type].store === 'db', ...(TYPES[type].writesProblem ? { writesProblem: TYPES[type].writesProblem } : {}), viewerName: ownerOf(open?.id ?? opened?.id).name, commentLock, emit: () => undefined, log });
+    const host = open?.db ?? new DbHost({ root, documents: TYPES[type].store === 'db', ...(TYPES[type].documentProblem ? { documentProblem: TYPES[type].documentProblem } : {}), ...(TYPES[type].writesProblem ? { writesProblem: TYPES[type].writesProblem } : {}), viewerName: ownerOf(open?.id ?? opened?.id).name, commentLock, localAgent: !hosting, emit: () => undefined, log });
     if (name === DATA_REFRESH_ACTION) return sendJson(res, 200, await refreshData(type, host, open, args));
     const run = () => host.runReserved(name, args);
     try {
@@ -1951,13 +2144,15 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
       // Server paths (import's file, export's out), Chrome (a PDF), and a copy beside the folder (no artifact of the host's).
       if (name === 'import' || (name === 'export' && args.out !== undefined)) throw unsupported(`A file path in the doc's ${name}`);
       if (name === 'export' && args.format === 'pdf') throw unsupported('A PDF export');
+      const call = args.call as { engine?: unknown; payload?: { kind?: unknown } } | undefined;
+      if (name === 'read' && call?.engine === 'widget' && call.payload?.kind === 'screenshot') throw unsupported('A drawing screenshot');
       if (name === 'duplicate') throw unsupported("The doc's duplicate");
     }
     const named = ownerOf(open?.id ?? (typeof body.id === 'string' ? body.id : undefined));
     const owner = { id: named.id, name: named.name };
     const answer = open?.doc
-      ? await open.run(async () => runDocAction(name, args, { root, owner, host: open.doc!, workspace: open.workspace }))
-      : await runDocAction(name, args, { root, owner, workspace: open?.workspace });
+      ? await open.run(async () => runDocAction(name, args, { root, owner, host: open.doc!, workspace: open.workspace, hosted: !!hosting }))
+      : await runDocAction(name, args, { root, owner, workspace: open?.workspace, hosted: !!hosting });
     if (open?.doc) {
       open.externalAt = Date.now();
       void refreshStatus(open).catch(() => undefined);
@@ -1966,16 +2161,17 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     return sendJson(res, answer.status, answer.body);
   };
 
-  /** A design's `show`: its open pages bring the place into view (they follow the agent there). */
+  /** Ask the open pages to bring a dashboard element or a place on the canvas into view. */
   const runShow = async (body: Partial<ActionRequest>, res: ServerResponse): Promise<void> => {
     const { root, open, type } = await callTargetOf(body);
-    if (type !== 'design' || !hosted.has(type)) throw new HttpError(404, 'unknown_action', `No action show: ${root} is not a design.`);
+    if ((type !== 'design' && type !== 'data') || !hosted.has(type))
+      throw new HttpError(404, 'unknown_action', `No action show for ${root}.`);
     if (!open) throw new HttpError(409, 'not_open', `${root} is not open here: open it first, then show.`);
     const args = body.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
     if (args.done === true) open.shown.set(null);
     else {
       try {
-        open.shown.set(showPlaceOf(args));
+        open.shown.set(type === 'data' ? dashboardPlaceOf(args) : showPlaceOf(args));
       } catch (error) {
         if (error instanceof ShowArgsError) throw new HttpError(400, 'invalid_argument', `show: ${error.message}`);
         throw error;
@@ -2042,8 +2238,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     }
     if (name === 'check') {
       // Hosted: no stale-copy notes, which read the folder a design system was installed from.
-      const { findings } = await runCheck(root, type, hosting ? { staleCopies: false } : {});
-      return sendJson(res, 200, { check: { problems: findings.filter((f) => f.level === 'error').length, findings } });
+      const { findings, pageCheck } = await runCheck(root, type, hosting ? { staleCopies: false } : {});
+      return sendJson(res, 200, { check: { problems: findings.filter((f) => f.level === 'error').length, findings, pageCheck } });
     }
     // `upload` reads a path on this computer: the host's, when hosted.
     if (hosting) throw unsupported('upload of a file path');
@@ -2072,6 +2268,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
     const tooLarge = type === 'motion' ? motionUploadProblem(basename(file), mimeOf(file), bytes.length) : null;
     if (tooLarge !== null) throw new HttpError(400, 'invalid_argument', tooLarge);
     const blob = await store.putBlob(bytes, mimeOf(file));
+    if (type === 'motion' && blob.contentType === 'image/jpeg') keepMotionPicture(store, blob.id);
     const next = type === 'motion' ? motionUploadNext(basename(file), blob.contentType.split(';')[0] ?? '', `${BLOB_PREFIX}${blob.id}`) : null;
     return sendJson(res, 200, {
       upload: { url: `${BLOB_PREFIX}${blob.id}`, contentType: blob.contentType, size: blob.size, name: basename(file) },
@@ -2082,8 +2279,9 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
   /** `trusted`: an embedder's in-process call (`internal`), which needs neither loopback nor the secret. */
   const handleOpenArtifacts = async (route: string, req: IncomingMessage, res: ServerResponse, trusted = false): Promise<void> => {
     if (!trusted) {
-      // The daemon's and the CLI's routes: never over a LAN listener.
-      if (!sharing.isLocal(req)) throw new HttpError(403, 'not_granted', 'Only this computer can do this.');
+      // The daemon's and the CLI's routes: never over a LAN listener, nor by a page's name for this server (the daemon
+      // passes a page's requests on by name, never these routes, and calls them at this server's own address).
+      if (!sharing.isLocal(req) || loopbackHostPort(req.headers.host) === null) throw new HttpError(403, 'not_granted', 'Only this computer can do this.');
       if (req.headers.authorization !== `Bearer ${options.secret}`) throw new HttpError(401, 'not_granted', 'Missing or wrong bearer token.');
     }
     internalInFlight++;
@@ -2111,7 +2309,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         const id = requestUrl(req).searchParams.get('id');
         const artifact = id ? byId.get(id) : undefined;
         if (!artifact) throw new HttpError(404, 'not_found', 'This artifact is not open here: open it first.');
-        return sendArchive(req, res, artifact.root);
+        return sendArchive(req, res, artifact.root, { summary: artifact.type === 'design-system' });
       }
       case 'health': {
         const health: TypeServerHealth = { openArtifacts: 1, type: [...hosted].join(','), version: SERVER_VERSION, open: byId.size };
@@ -2123,6 +2321,8 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         const answer: OpenArtifactsOpenResult = { url: result.url, page_url: result.pageUrl };
         return sendJson(res, 200, { ...answer, id: result.id, type: result.type });
       }
+      case 'rename':
+        return sendJson(res, 200, await rename(req));
       case 'close': {
         const body = await readJson<{ id?: string }>(req);
         return sendJson(res, 200, { closed: typeof body.id === 'string' && close(body.id) });
@@ -2132,7 +2332,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
           artifacts: [...byId.values()].map((a) => ({ id: a.id, type: a.type, root: a.root, title: a.title, url: pageUrl(a), pages: a.clients.size })),
         });
       case 'actions':
-        if (req.method === 'GET') return sendJson(res, 200, { actions: [...SERVER_ACTIONS, ...(hosted.has('design') ? DESIGN_ACTIONS : []), ...(hosted.has('sheets') ? SHEET_ACTIONS : []), ...(hosted.has('docs') ? DOC_ACTIONS : []), ...(hosted.has('motion') ? MOTION_ACTIONS : [])] });
+        if (req.method === 'GET') return sendJson(res, 200, { actions: [...SERVER_ACTIONS, ...showActions(hosted.has('design'), hosted.has('data')), ...(hosted.has('sheets') ? SHEET_ACTIONS : []), ...(hosted.has('docs') ? DOC_ACTIONS : []), ...(hosted.has('motion') ? MOTION_ACTIONS : [])] });
         throw new HttpError(404, 'unknown_action', 'Name the action: /__open-artifacts/actions/<name>.');
       default:
         // Reserved `open-artifacts.*` actions (db, comments) are answered in runReserved.
@@ -2237,10 +2437,10 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
    * artifact's. A design asset found only under an id that is not its hash goes to `legacy` instead.
    */
   const serveBlobOf = async (artifact: OpenArtifacts, id: string, source: boolean, legacy: StoredBlob[], req: IncomingMessage, res: ServerResponse): Promise<boolean> => {
-    const serveAsset = (asset: StoredBlob) => serveFile(res, asset.file, { 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', vary: 'Referer, Cookie' }, req);
+    const serveAsset = (asset: StoredBlob) => sendUpload(req, res, asset.file, { 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', vary: 'Referer, Cookie' });
     const blob = await artifact.store.findBlob(id);
     if (blob) {
-      await serveFile(res, blob.file, { 'content-type': blob.contentType, 'cache-control': 'public, max-age=31536000, immutable' }, req);
+      await sendUpload(req, res, blob.file, { 'content-type': blob.contentType, 'cache-control': 'public, max-age=31536000, immutable' });
       return true;
     }
     if (artifact.type === 'design-system') {
@@ -2403,7 +2603,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         if (!sharing.viewerOf(artifact, req, viewer)) continue;
         if (await serveBlobOf(artifact, id, artifact === source, legacy, req, res)) return;
       }
-      if (legacy.length === 1) return serveFile(res, legacy[0]!.file, { 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', vary: 'Referer, Cookie' }, req);
+      if (legacy.length === 1) return sendUpload(req, res, legacy[0]!.file, { 'content-security-policy': 'sandbox', 'x-content-type-options': 'nosniff', 'cache-control': 'private, no-store', vary: 'Referer, Cookie' });
       throw new HttpError(404, 'not_found', 'No such upload.');
     }
 
@@ -2517,7 +2717,7 @@ export function createTypeServer(options: TypeServerOptions): TypeServer {
         const bytes = await readFile(blob.file);
         return { bytes, sha256: sha256(bytes) };
       });
-      const type = mimeOf(rel);
+      const type = mimeOf(rel, bytes);
       // Artifact HTML opened directly runs in an opaque origin, away from the page API.
       const headers: Record<string, string> = { [SHA_HEADER]: hash };
       if (type.startsWith('text/html') || type.startsWith('image/svg')) headers['content-security-policy'] = `sandbox allow-scripts allow-popups${hosting ? `; frame-ancestors ${fileAncestors}` : ''}`;

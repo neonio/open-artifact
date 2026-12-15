@@ -1,4 +1,5 @@
-import { Dialog, type DialogPopupProps } from '../kit/dialog.tsx';
+import { Dialog } from '../kit/dialog.tsx';
+import { Layers } from '../ui/repeated-key-guards.tsx';
 import { Form } from '../kit/form.tsx';
 import { RadioGroup } from '../kit/radio-group.tsx';
 import { Button } from '../kit/button.tsx';
@@ -28,7 +29,6 @@ export interface RowHeightDialogProps {
   isHeightGiven: boolean;
   density: CellDensity;
   onDensityChosen: (density: CellDensity) => void;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   onHeightChosen: (chosen: ChosenRowHeight | null) => void;
 }
 export function chosenRowHeight({ goesBy, height, isAsOpened }: RowHeightPick, isHeightGiven: boolean): ChosenRowHeight | null | undefined {
@@ -62,7 +62,6 @@ export const RowHeightDialog = React.memo(function ({
   isHeightGiven,
   density,
   onDensityChosen,
-  whatHasCaretAfter,
   onHeightChosen,
 }: RowHeightDialogProps) {
   let [heightPick, setHeightPick] = React.useState(heightPickAsOpened(heightInPixels));
@@ -79,7 +78,7 @@ export const RowHeightDialog = React.memo(function ({
   };
   return <Dialog.Root open={isOpen} onOpenChange={(open: boolean) => {
       if (!open) onHeightChosen(null);
-    }}><Dialog.Popup size="sm" initialFocus={heightInputRef} finalFocus={whatHasCaretAfter}><Form className="contents" onSubmit={chooseHeight} onKeyDown={(keyEvent: React.KeyboardEvent<HTMLFormElement>) => {
+    }}><Layers.Dialog size="sm" initialFocus={heightInputRef}><Form className="contents" onSubmit={chooseHeight} onKeyDown={(keyEvent: React.KeyboardEvent<HTMLFormElement>) => {
           if (keyEvent.key !== 'Enter') return;
           if (keyEvent.repeat) keyEvent.preventDefault();
           else if (keyEvent.target instanceof Node && goesByRef.current?.contains(keyEvent.target) === true) chooseHeight();
@@ -95,5 +94,5 @@ export const RowHeightDialog = React.memo(function ({
                         height,
                       }),
                     );
-                }} /><DensityPicker density={density} onDensityChosen={onDensityChosen} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary" disabled={heightChosen === undefined}>{resizeRowsLabel(rowCount)}</Button></Dialog.Footer></Form></Dialog.Popup></Dialog.Root>;
+                }} /><DensityPicker density={density} onDensityChosen={onDensityChosen} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary" disabled={heightChosen === undefined}>{resizeRowsLabel(rowCount)}</Button></Dialog.Footer></Form></Layers.Dialog></Dialog.Root>;
 });

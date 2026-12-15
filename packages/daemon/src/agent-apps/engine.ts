@@ -51,6 +51,8 @@ export interface Inspection {
   folders: string[];
   /** The plugin folder `prepare` makes for it (a `guide` app that is given one), as found now; else `null`. */
   prepared: PreparedFolder | null;
+  /** Why the command line found cannot be used (`AgentDriver.programIssue`), when it cannot. */
+  issue: AgentMessage | null;
 }
 
 /** The tail of a program's output (or why it did not run). */
@@ -185,6 +187,7 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
   if (inUse) notes.push({ code: 'daemon-in-use', args: { path: inUse } });
 
   let actions: AgentAction[];
+  let issue: AgentMessage | null = null;
   const payload = missingPayload(ctx, driver);
   const prepared = preparedFolder(ctx, driver);
   // What `prepare` makes is not there at the version carried here. A folder is offered only while the app has no plugin
@@ -206,6 +209,9 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
   } else if (driver.method === 'cli' && !cli) {
     actions = [];
     notes.push({ code: 'cli-not-found', args: { program: driver.program ?? driver.tool?.name ?? driver.id } });
+  } else if (driver.method === 'cli' && cli && (issue = (await driver.programIssue?.(ctx, cli)) ?? null)) {
+    actions = [];
+    notes.push(issue);
   } else if (current?.foreign) {
     actions = [];
   } else {
@@ -240,7 +246,7 @@ export async function inspect(ctx: AgentsContext, driver: AgentDriver, options: 
     notes,
     ...(prepared ? { prepared: { path: prepared.path, state: prepared.state, version: prepared.version, ...(prepared.zip ? { zip: true as const } : {}) } } : {}),
   };
-  return { driver, status, detection, cli, cliArgs, folders, prepared };
+  return { driver, status, detection, cli, cliArgs, folders, prepared, issue };
 }
 
 /** `agents list`: every app, `node`, and the skill copies. */
@@ -292,6 +298,7 @@ function refusal(inspection: Inspection, action: AgentAction): AgentsError {
   if (action === 'prepare' && !incomplete && inspection.prepared && status.app.found) {
     return new AgentsError('not_available', { action, title: status.title, state: `the folder is ${inspection.prepared.state}` }, 'It is there at the version this Open Artifacts carries.');
   }
+  if (inspection.issue) return new AgentsError('not_available', { action, title: status.title, state: status.plugin.state }, agentText(inspection.issue));
   if (current?.foreign) return new AgentsError('foreign_folder', { path: current.foreign.path }, 'Move that folder away first, then run it again.');
   if (status.plugin.state === 'dev' && status.plugin.path) return new AgentsError('dev_install', { path: status.plugin.path }, 'Update it where it points (rebuild the checkout), or remove the link yourself.');
   if (driver.method === 'cli' && !inspection.cli && status.app.found) {

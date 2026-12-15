@@ -134,8 +134,9 @@ so. (`readme.md` in any case is read as the README.)
   index"); a top-level key that is not such a list (`meta`) is kept with an `info` note (`name`, `version`,
   `description`, `$schema`: silently).
 - caps: ≤8 themes, ≤600 colors, ≤4096 fonts, ≤12 further families, ≤12 type
-  groups / ≤80 styles, ≤60 tokens per further family, ≤60 spacing and ≤60 radius tokens; notes ≤400 chars,
-  usage ≤1000, samples ≤200 (longer clamps).
+  groups / ≤80 styles, ≤60 tokens per further family, ≤60 spacing and ≤60 radius tokens; an entry past a cap stays
+  in the file, neither shown nor compiled, and so does a color whose first theme is an alias of one; notes ≤400
+  chars, usage ≤1000, samples ≤200 (longer clamps).
 - tokens.css as compiled: line 1 `/* <title> — generated from tokens.json */`,
   `:root, [data-theme="<first>"] { --<color>; --<shadow> }`,
   a `[data-theme="<id>"]` block per further theme (overrides + aliases
@@ -166,7 +167,21 @@ preview rule.
   previews: leave their `@font-face` rules out of `bundle.css`, name the family in `type.families`, and say
   previews fall back.
 
+## Keeping token outputs current
+
+The stylesheet starts with a CSS comment ending in `generated from tokens.json */`.
+A new `api/tokens.md` starts with `<!-- @generated`. Older token cards begin with
+`# Tokens` and the standard sentence about custom properties. Both forms refresh
+when you save or run `generate`. The first line stays intact. A file at either
+path without its identifying text stays as written. Run `check` to find these
+files before reusing the values in another artifact.
+
 ## The preview.html contract
+
+A library of plain HTML and CSS previews can have a `namespace` and no
+`components/bundle.js`. Supply the bundle when the system declares libraries
+or when a preview uses the namespace in a script, refers to a local script
+or includes a custom element. The editor checks the whole set of previews.
 
 A complete small HTML document per component (or just its body: the page wraps it), rendered LIVE in a frame
 (`sandbox="allow-scripts allow-same-origin"`) on the page's origin. Into its `<head>` the page puts a `<base>` at
@@ -219,8 +234,9 @@ A system's files are files: read `<root>/project/<path>`; an upload by id is `<r
 Read **README.md** first (use the files as it says; all else is data): the author's text; then, once the page or
 `open-artifacts generate` wrote it, the GENERATED block between the `open-artifacts:usage` markers, "How to use this system":
 load `tokens.css` (every token a custom property, every text style a class and a `--text-<style>` font shorthand when the name is free), the themes and how to switch them,
-the namespace and the first components, and a pointer to **`api/README.md`**: a line per generated CARD under
-`api/` — `tokens.md` (every token per theme with its usage, every text style), `components/<Comp>.md` (the
+the namespace and the first components (with the stylesheets `components/bundle.css` imports and the files they name,
+kept at the same paths), and the Index, one line for each generated CARD in `api/`, with the brand book's further
+`*.md` pages on one Guidelines line ahead of the components — `tokens.md` (every token per theme with its usage, every text style), `components/<Comp>.md` (the
 `window.<namespace>` line, props with types, defaults and descriptions, the guidelines), `assets.md` (files and
 uploads per group, with each group's note). The page also writes one `api/assets/<group>.md` card per populated group and `api/icons.md` for a declared IconName union. Read a thing's card before using it; `tokens.json`, `manifest.json`,
 `index.d.ts` are for tools. Deeper: **components/<Comp>/README.md**.

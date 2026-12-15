@@ -243,7 +243,6 @@ export const chartAskPayload = (chartKind: ChartKindOrAny, request: string) => (
     request,
   }),
 });
-export const IS_CHART_OFFER_AT_SELECTION_ON = false;
 [CHART_OFFER_MAX_ROWS, CHART_OFFER_MAX_COLUMNS] = [100, 8];
 export const CHART_PREVIEW_SAMPLE_SIZES: Readonly<Record<StockKind, { series: number; points: number }>> = {
   bar: {
@@ -306,5 +305,3 @@ export const isChartMadeByPage = (offer: ChartOnOffer | undefined, canLeaveToAge
 export const NO_CHART_OFFERS: readonly never[] = [];
 export const chartOffersForPage = <Offer extends ChartOnOffer>(offers: readonly Offer[], canLeaveToAgent: boolean): readonly Offer[] =>
   isChartMadeByPage(offers[0], canLeaveToAgent) ? offers : NO_CHART_OFFERS;
-export const chartOfferAtSelection = <Offer extends ChartOnOffer>(offers: readonly Offer[], isOn: boolean = IS_CHART_OFFER_AT_SELECTION_ON): Offer | undefined =>
-  isOn ? offers[0] : undefined;

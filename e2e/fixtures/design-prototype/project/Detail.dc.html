@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Print details</title><script src="./support.js"></script></head>
+<body><x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<main style="font:16px system-ui;color:#213f36;padding:24px;background:#f9f6ef;min-height:796px">
+  <button onClick="{{ back }}" style="font:inherit;color:inherit;background:none;border:0;padding:0;min-height:44px">← Prints</button>
+  <div data-picture-slot style="width:100%;aspect-ratio:4 / 3;background:#e2dfd6;margin:32px 0 12px">Studio photo</div>
+  <dc-import name="Card" item="{{ item }}" hint-size="100%,112px"></dc-import>
+  <label style="display:grid;gap:8px;margin:24px 0">Gift note
+    <input value="{{ note }}" onChange="{{ edit }}" style="font:inherit;padding:12px;border:1px solid #928f85">
+  </label>
+  <button onClick="{{ add }}" style="width:100%;padding:16px;background:#213f36;color:white;font:inherit;border:0">Add to bag</button>
+</main>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844},"item":{"editor":null},"note":{"editor":null},"onNote":{"editor":null},"onBack":{"editor":null},"onAdd":{"editor":null}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const item = this.props.item ?? { title: 'High Tide', price: 42 };
+    return { item, note: this.props.note ?? '', edit: e => this.props.onNote?.(e.target.value),
+      back: () => this.props.onBack?.(), add: () => this.props.onAdd?.() };
+  }
+}
+</script></body></html>

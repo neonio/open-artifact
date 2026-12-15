@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { LINK_API_PREFIX, OpenArtifactsError, type LinkEvent } from '@openartifactsai/protocol';
-import { isTypeName, readArtifactTitle } from '@openartifactsai/type-server';
+import { nodeTitles } from '../src/node/rooms.ts';
 import { Catalog } from '../src/core/catalog/catalog.ts';
 import { parseConfig } from '../src/core/config.ts';
 import { HostEvents, type HostEventMap } from '../src/core/events.ts';
@@ -87,6 +87,7 @@ export async function makeLinkHost(
   const removed: string[] = [];
   const rootOf = (id: string): string => join(dataDir, 'artifacts', id);
   const presence = new LinkPresenceCounter();
+  const titles = nodeTitles({ rootOf, internal: async () => { throw new Error('No live room in this fixture.'); } });
   const services: LinkServices = {
     files: createArtifactFiles(rootOf),
     async importArchive(id, bytes) {
@@ -117,7 +118,8 @@ export async function makeLinkHost(
         if (name === 'nope') throw new OpenArtifactsError('method_not_found', `No action ${name}.`, { status: 404 });
         return { ok: true, name };
       }),
-    contentTitle: async (id, type) => (isTypeName(type) ? (await readArtifactTitle(rootOf(id), type)) || undefined : undefined),
+    titles,
+    contentTitle: titles.read,
     async refreshAccess(id) {
       refreshed.push(id);
     },

@@ -2,7 +2,7 @@ import type { KeyShortcutAct, KeyShortcutGroupName } from '../keys/shortcut-list
 import { translateMessage } from '../i18n/messages.ts';
 import { sheetMessages, textStyleLabel } from '../i18n/sheet-messages.ts';
 import { findBarMessages } from '../i18n/find-labels.ts';
-import { expandGroupsLabel, collapseGroupsLabel } from './line-groups.ts';
+import { expandGroupsLabel, collapseGroupsLabel } from './formula-writing.ts';
 import { linkEditMessages } from '../links/link-hover-card.tsx';
 import { listKindName } from './import.ts';
 import { numberFormatChoiceLabel, borderEdgesLabel } from '../i18n/format-labels.ts';
@@ -80,6 +80,12 @@ export function shortcutActionLabel(action: KeyShortcutAct): string {
         defaultMessage: 'Redo',
         id: 'azvnmF0sgQ',
       });
+    case 'zoomIn':
+      return sheetMessages.zoomIn();
+    case 'zoomOut':
+      return sheetMessages.zoomOut();
+    case 'zoomToFullSize':
+      return sheetMessages.zoomReset();
     case 'showFormulas':
       return translateMessage({
         defaultMessage: 'Show or hide formulas',
@@ -92,15 +98,12 @@ export function shortcutActionLabel(action: KeyShortcutAct): string {
       });
     case 'comment':
       return sheetMessages.comment();
+    case 'askAgent':
+      return sheetMessages.askAgent();
     case 'openMenu':
       return translateMessage({
         defaultMessage: 'Open the menu for the selected cells',
         id: '3kZK0uRRuj',
-      });
-    case 'searchMenu':
-      return translateMessage({
-        defaultMessage: 'Search the menus',
-        id: 'HUWGfyaBVU',
       });
     case 'goToNextPart':
       return translateMessage({
@@ -195,7 +198,7 @@ export function shortcutActionLabel(action: KeyShortcutAct): string {
     case 'goToCell':
       return translateMessage({
         defaultMessage: 'Go to a cell',
-        id: 'lFArp0SVOp',
+        id: 'AA8jMJTsRb',
       });
     case 'showNextSheet':
       return translateMessage({
@@ -465,6 +468,16 @@ export function shortcutActionLabel(action: KeyShortcutAct): string {
       return translateMessage({
         defaultMessage: 'Align right',
         id: 'm0EUGn9OO3',
+      });
+    case 'biggerText':
+      return translateMessage({
+        defaultMessage: 'Increase font size',
+        id: 'n60HJrQX5x',
+      });
+    case 'smallerText':
+      return translateMessage({
+        defaultMessage: 'Decrease font size',
+        id: 'ifcAtS+bZQ',
       });
     case 'outerBorders':
       return borderEdgesLabel('outer');

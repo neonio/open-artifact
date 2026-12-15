@@ -80,6 +80,8 @@ export function answerAwaitedAfter(answerAwaited: AnswerAwaited, event: PageEven
     if (
       effect.kind === 'queueEdit' &&
       (effect.edit.kind === 'addDropdownOption' ||
+        effect.edit.kind === 'addOptionToCell' ||
+        effect.edit.kind === 'removeOptionFromCell' ||
         (effect.edit.kind === 'enter' && effect.edit.entry.kind === 'dropdownOption')) &&
       (answerAwaited === null || answerAwaited === 'toPickFromDropdown')
     )
@@ -89,19 +91,40 @@ export function answerAwaitedAfter(answerAwaited: AnswerAwaited, event: PageEven
 }
 export function noteStepsAndAnswerAwaited(state: PageState, event: PageEvent, effects: readonly PageEffect[]): PageState {
   let notesOfSteps = notesOfStepsAfter(state, event);
+  let savesOfOpenEntry = openEntrySavesAfterEvent(state, event, notesOfSteps !== state.notesOfSteps);
+  let notesWithSaves =
+    savesOfOpenEntry === notesOfSteps.savesOfOpenEntry
+      ? notesOfSteps
+      : {
+          ...notesOfSteps,
+          savesOfOpenEntry,
+        };
   let answerAwaited = answerAwaitedAfter(state.answerAwaited, event, effects);
-  return notesOfSteps === state.notesOfSteps && answerAwaited === state.answerAwaited
+  return notesWithSaves === state.notesOfSteps && answerAwaited === state.answerAwaited
     ? state
     : {
         ...state,
-        notesOfSteps,
+        notesOfSteps: notesWithSaves,
         answerAwaited,
       };
+}
+
+/** How many steps saved the entry open as it is typed in, once the event is done; `isStepNoted` tells whether it noted a step. */
+export function openEntrySavesAfterEvent(
+  { mode, notesOfSteps: { savesOfOpenEntry } }: Pick<PageState, 'mode' | 'notesOfSteps'>,
+  event: PageEvent,
+  isStepNoted: boolean,
+): SavesOfOpenEntry {
+  if (mode.kind !== 'editing' || mode.savedWhileOpen !== 'typedText') return 0;
+  if (!isStepNoted || savesOfOpenEntry === 'underOtherSteps') return savesOfOpenEntry;
+  if (event.kind === 'editAnswered' && event.ifQueued.isSaveOfOpenEntry === !0) return savesOfOpenEntry + 1;
+  return savesOfOpenEntry === 0 ? 0 : 'underOtherSteps';
 }
 export const NO_NOTES_OF_STEPS: NotesOfSteps = {
   notes: [],
   undone: [],
   latest: null,
+  savesOfOpenEntry: 0,
 };
 export const MOST_NOTES_OF_STEPS = 100;
 export const noteOfStep = ({ notesOfSteps }: Pick<PageState, 'notesOfSteps'>, step: string | undefined): NoteOfStep | null =>
@@ -121,6 +144,14 @@ export const cellsOfColumnsWentToOfQueued = ({ movesColumnsOfTable }: Pick<IfQue
         ofTableAt: movesColumnsOfTable.ofTableAt,
         wentTo: movesColumnsOfTable.wentTo,
       };
+
+export let notesOfStepsUnderOthers = ({ savesOfOpenEntry }: NotesOfSteps): NotesOfSteps =>
+  savesOfOpenEntry === 0
+    ? NO_NOTES_OF_STEPS
+    : {
+        ...NO_NOTES_OF_STEPS,
+        savesOfOpenEntry: 'underOtherSteps',
+      };
 export interface SelectedAroundStep {
   undo: CellSelection;
   redo: Pick<CellSelection, 'activeCell' | 'selectionCorner'>;
@@ -136,5 +167,11 @@ export interface NotesOfSteps {
   notes: NoteOfStep[];
   undone: string[];
   latest: string | null;
+  savesOfOpenEntry: SavesOfOpenEntry;
 }
+/**
+ * The steps that saved the entry open as it is typed in, which undo takes back before the entry:
+ * how many there are, or 'underOtherSteps' once other steps came after them.
+ */
+export type SavesOfOpenEntry = number | 'underOtherSteps';
 export type AnswerAwaited = 'toUndoOrRedo' | 'toImportAsNewSheet' | 'toPickFromDropdown' | null;

@@ -14,6 +14,8 @@ import { toggleableCheckboxValue } from './checkbox-presses.ts';
 import { fixAtCell } from '../formulas/fix/fixes-on-cells.ts';
 import { isFormulaText } from './dropdown-pane-edits.ts';
 import { openDropdownList } from './dropdowns.ts';
+import { REGEX_SPECIAL_PATTERN } from '../ui/find-replace.ts';
+import { LOOK_ALIKE_CHARS } from '../ui/find.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -45,8 +47,7 @@ export function openListOnPress(
   { reads, refusalOfEveryEdit }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>,
 ): PageTransition {
   if (refusalOfEveryEdit !== null || !editEndsOnAnotherCell(before, step, event.isShiftHeld)) return step;
-  let hit = hitTestGrid(event, before, layoutOfView(before, reads));
-  if (hit?.kind !== 'cell' || isPositionKeptFromViewer(before, reads, hit)) return step;
+  if (hitTestGrid(event, before, layoutOfView(before, reads))?.kind !== 'cell') return step;
   let { state, effects } = step;
   return effects.length > 0
     ? {
@@ -128,3 +129,6 @@ export const withoutEntryOfPressedCell = (effect: PageEffect): PageEffect => {
     ifQueued,
   };
 };
+
+export const escapeRegexChars = (text: string): string => text.replaceAll(REGEX_SPECIAL_PATTERN, String.raw`\$&`);
+export const characterClassOf = (char: string): string => `[${char}${LOOK_ALIKE_CHARS[char] ?? ''}]`;

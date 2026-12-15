@@ -91,7 +91,7 @@ describe('drawing layers', () => {
 
   it('refuses an edit that would not read back or would be too long', () => {
     assert.equal(checkLayeredSvg(SCENE, ['sky_wash', 'green-hill', 'bird', 'sun']), 'unread', 'layers out of the wanted order');
-    assert.equal(checkLayeredSvg(SCENE.replace('<rect id="frame"', '<text>hi</text><rect id="frame"'), ids(SCENE)), 'unread', 'a part that does not vet');
+    assert.equal(checkLayeredSvg(SCENE.replace('<rect id="frame"', '<text><tspan>hi</tspan></text><rect id="frame"'), ids(SCENE)), 'unread', 'a part that does not vet');
     const long = SCENE.replace(SUN, SUN + `<g id="pad"><path d="M0 0${' l1 1'.repeat(8000)}"/></g>`);
     assert.equal(checkLayeredSvg(long, ids(long)), 'long');
     assert.equal(checkLayeredSvg(SCENE, ids(SCENE)), SCENE);

@@ -14,7 +14,8 @@ export const VERSION_COLLECTIONS: readonly string[] = [VERSIONS_COLLECTION, VERS
 export const PAGE_ONLY_COLLECTIONS: readonly string[] = [VERSION_EDITS_COLLECTION];
 /** Pieces a person kept from the film, and the page's own requests to look at a picture: not the film's, but the page's. */
 export const PIECES_COLLECTION = 'pieces';
-export const LOOK_PATHS: readonly string[] = ['look/ask', 'look/seen'];
+export const PICTURE_TAG = 'Open Artifacts motion sheet ';
+export const LOOK_PATHS: readonly string[] = ['look/ask', 'look/seen', 'look/brief', 'look/notes'];
 
 export const FILM_META_PATH = 'film/meta';
 export const FILM_SCRIPT_PATH = 'film/script';
@@ -34,6 +35,10 @@ export const RETOUCHED_MODULE = 'retouched.json';
 export const HAND_TITLES_MODULE = 'hand-titles.json';
 /** Pictures and words a person laid on the film. */
 export const LAID_MODULE = 'laid.json';
+export const TUNED_MODULE = 'tuned.json';
+export const CLIP_MUSIC_MODULE = 'clip-music.json';
+export const SOURCE_LIST_PATH = 'sources/list';
+export const SOURCE_SELECTION_PATH = 'sources/on';
 
 /** The records a person's hand edits live in. Only the page writes them; the agent reads them. */
 export const PAGE_ONLY_RECORDS = [
@@ -45,12 +50,23 @@ export const PAGE_ONLY_RECORDS = [
   RETOUCHED_MODULE,
   HAND_TITLES_MODULE,
   LAID_MODULE,
+  TUNED_MODULE,
+  CLIP_MUSIC_MODULE,
 ] as const;
 export type PageOnlyRecord = (typeof PAGE_ONLY_RECORDS)[number];
 export const PAGE_ONLY_RECORD_PATHS: readonly string[] = PAGE_ONLY_RECORDS.map((name) => `${MODULES_COLLECTION}/${name}`);
 
 /** Records the page writes whole and never merges field by field. */
-export const REPLACE_ONLY_RECORDS: readonly string[] = [FETCHED_FONTS_MODULE, RECOLORED_MODULE, RETOUCHED_MODULE, RETYPED_MODULE, HAND_TITLES_MODULE, LAID_MODULE];
+export const REPLACE_ONLY_RECORDS: readonly string[] = [
+  FETCHED_FONTS_MODULE,
+  RECOLORED_MODULE,
+  RETOUCHED_MODULE,
+  RETYPED_MODULE,
+  HAND_TITLES_MODULE,
+  LAID_MODULE,
+  TUNED_MODULE,
+  CLIP_MUSIC_MODULE,
+];
 
 /** Modules the player never joins from parts (`edits.json` and `tweaks.json` are older films' records). */
 export const UNSPLIT_MODULES: readonly string[] = [
@@ -58,6 +74,8 @@ export const UNSPLIT_MODULES: readonly string[] = [
   FETCHED_FONTS_MODULE,
   HAND_TITLES_MODULE,
   LAID_MODULE,
+  TUNED_MODULE,
+  CLIP_MUSIC_MODULE,
   RECOLORED_MODULE,
   RECUT_MODULE,
   REFACED_MODULE,
@@ -107,6 +125,7 @@ export const ASSET_MIMES = [
   'application/pdf',
   'audio/mpeg',
   'audio/wav',
+  'application/json',
 ] as const;
 export type AssetMime = (typeof ASSET_MIMES)[number];
 
@@ -141,6 +160,7 @@ export const ASSET_FILE_EXTENSIONS: Readonly<Record<AssetMime, RegExp>> = {
   'application/pdf': /\.pdf$/i,
   'audio/mpeg': /\.mp3$/i,
   'audio/wav': /\.wav$/i,
+  'application/json': /\.json$/i,
 };
 
 /** The kind a module file's name ends with ({@link MODULE_FILE_EXTENSIONS}), or `null` when it ends with none. */
@@ -166,7 +186,7 @@ export const isUnsplitModule = (name: string): boolean => UNSPLIT_MODULES.includ
 export const isPageOnlyRecord = (name: string): name is PageOnlyRecord => (PAGE_ONLY_RECORDS as readonly string[]).includes(name);
 
 /** True for a page-only record's document path (`modules/recut.json`). */
-export const isPageOnlyPath = (path: string): boolean => PAGE_ONLY_RECORD_PATHS.includes(path);
+export const isPageOnlyPath = (path: string): boolean => path === SOURCE_SELECTION_PATH || PAGE_ONLY_RECORD_PATHS.includes(path);
 
 export const isReplaceOnlyPath = (path: string): boolean => REPLACE_ONLY_RECORDS.some((name) => path === `${MODULES_COLLECTION}/${name}`);
 

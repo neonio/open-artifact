@@ -5,7 +5,7 @@
  *
  * The canvas shows one screen and hides every other artboard and note.
  * Screens are the framed artboards (not frameless ones), page by page in
- * reading order: the interactive ones when the design has any, else all.
+ * reading order. A static artboard can share a sequence with a prototype.
  */
 
 import { boardsOnPage, notesOnPage, pageOf, type BoardEntry, type Canvas } from '@openartifactsai/design-core';
@@ -30,17 +30,21 @@ export const SCREEN_INSET = { x: 24, y: 72 } as const;
 
 /** Artboards top to bottom in rows, each row left to right (a row: those starting above the middle of its first). */
 export function readingOrder(canvas: Canvas, paths: readonly string[]): string[] {
-  const sorted = [...paths].sort((a, b) => canvas.boards[a]!.y - canvas.boards[b]!.y || canvas.boards[a]!.x - canvas.boards[b]!.x);
-  const out: string[] = [];
-  let row: string[] = [];
-  const flush = (): void => {
-    out.push(...row.sort((a, b) => canvas.boards[a]!.x - canvas.boards[b]!.x));
-    row = [];
+  return readingRows(paths, path => canvas.boards[path]!);
+}
+
+/** The same order for a page that mixes artboards and annotations. */
+export function readingRows<T>(items: readonly T[], rect: (item: T) => { x: number; y: number; h: number }): T[] {
+  const sorted = [...items].sort((a, b) => rect(a).y - rect(b).y || rect(a).x - rect(b).x);
+  const out: T[] = [], row: T[] = [];
+  const flush = () => {
+    out.push(...row.sort((a, b) => rect(a).x - rect(b).x));
+    row.length = 0;
   };
-  for (const path of sorted) {
-    const first = row[0] === undefined ? undefined : canvas.boards[row[0]]!;
-    if (first && canvas.boards[path]!.y >= first.y + first.h / 2) flush();
-    row.push(path);
+  for (const item of sorted) {
+    const first = row.length ? rect(row[0]!) : undefined;
+    if (first && rect(item).y >= first.y + first.h / 2) flush();
+    row.push(item);
   }
   flush();
   return out;
@@ -49,19 +53,11 @@ export function readingOrder(canvas: Canvas, paths: readonly string[]): string[]
 /** The screens, page by page; pages without any are left out. */
 export function prototypeScreens(canvas: Canvas): ScreenGroup[] {
   const pages: { id: string | null; name: string }[] = canvas.pages.length ? canvas.pages : [{ id: null, name: 'Page 1' }];
-  const groups = pages.map((page) => {
-    const framed = readingOrder(canvas, boardsOnPage(canvas, page.id).filter((path) => !canvas.boards[path]!.frameless));
-    return {
-      page: page.id,
-      name: page.name,
-      prototypes: framed.filter((path) => canvas.boards[path]!.is_interactive === true),
-      others: framed.filter((path) => canvas.boards[path]!.is_interactive !== true),
-    };
-  });
-  const interactive = groups.some((group) => group.prototypes.length > 0);
-  return groups
-    .map((group) => ({ page: group.page, name: group.name, screens: interactive ? group.prototypes : group.others }))
-    .filter((group) => group.screens.length > 0);
+  return pages.map((page) => ({
+    page: page.id,
+    name: page.name,
+    screens: readingOrder(canvas, boardsOnPage(canvas, page.id).filter((path) => !canvas.boards[path]!.frameless)),
+  })).filter((group) => group.screens.length > 0);
 }
 
 /** Whether an artboard is a screen. */
@@ -70,15 +66,25 @@ export function isScreen(groups: readonly ScreenGroup[], path: string): boolean 
 }
 
 /**
- * The screen Prototype view starts on: a selected screen, else the last one
- * shown, else the first on the page, else the first of all.
+ * Continue a running board, or start the selection even if it's a still.
+ * The previous screen and preference for a prototype apply within this page.
  */
-export function startScreen(groups: readonly ScreenGroup[], selected: readonly string[], last: string | null, page: string | null): string | undefined {
+export function startScreen(
+  groups: readonly ScreenGroup[],
+  selected: readonly string[],
+  last: string | null,
+  page: string | null,
+  boards: Canvas['boards'] = {},
+  playing: string | null = null,
+): string | undefined {
   const all = groups.flatMap((group) => group.screens);
+  const local = groups.find((group) => group.page === page)?.screens ?? all;
   return (
+    all.find((path) => path === playing) ??
     all.find((path) => selected.includes(path)) ??
-    all.find((path) => path === last) ??
-    (groups.find((group) => group.page === page)?.screens ?? all)[0]
+    local.find((path) => path === last) ??
+    local.find((path) => boards[path]?.is_interactive) ??
+    local[0]
   );
 }
 

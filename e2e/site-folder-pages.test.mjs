@@ -33,6 +33,7 @@ import { browserOff, removeTmp, repoRoot, tmpDir } from './lib/target.mjs';
 const T = { timeout: 180000 };
 const MAIN = path.join(repoRoot, 'packages', 'host', 'src', 'node', 'main.ts');
 const HEADER_AUTH = path.join(repoRoot, 'examples', 'host-plugins', 'header-auth.mjs');
+const BRANDED = path.join(repoRoot, 'e2e', 'fixtures', 'host-plugins', 'no-export.mjs');
 const SAMPLE = path.join(repoRoot, 'test-artifacts', 'whiteboard', 'elements');
 const ANN = 'ann@corp.example';
 const IGNORE = [/favicon\.ico/, /HTTP 40[13]/, /status of 40[13]/];
@@ -67,7 +68,7 @@ async function startSite(dir, env = {}) {
     OA_CONTENT_ORIGIN: `http://{id}.content.localhost:${port}`,
     OA_SIGNUP: 'open',
     OA_OWNERS: ANN,
-    OA_PLUGINS: JSON.stringify([{ use: HEADER_AUTH, config: { secret: { env: 'PROXY_SECRET' } } }]),
+    OA_PLUGINS: JSON.stringify([{ use: HEADER_AUTH, config: { secret: { env: 'PROXY_SECRET' } } }, { use: BRANDED }]),
     PROXY_SECRET: secret,
     ...env,
   };
@@ -194,6 +195,7 @@ describe("a library folder's pages on a site", { skip: skip() }, () => {
       assert.deepEqual(tree, ['Drafts', 'Gamma board', 'Alpha board', 'Beta board'], 'folders first, then the artifacts by title');
       assert.equal(await page.evaluate(`${q(`${RAIL} details.oa-f-folder`)}.open`), false, 'Drafts is closed: the artifact shown is not in it');
       assert.ok(await page.waitFor(shellUp, 20000), 'the Shell starts beside the rail');
+      assert.equal(await page.evaluate(`${q('#root header [data-site-brand]')}.closest('a[href]')?.href`), `${ctx.site.app}/`);
       assert.equal(await page.evaluate(`${q('#root')}.getBoundingClientRect().left >= ${q(RAIL)}.getBoundingClientRect().right - 1`), true, 'the artifact is beside the rail, not under it');
       await sleep(800);
       await shots(page, 'site-reading-wide.png');
@@ -205,6 +207,10 @@ describe("a library folder's pages on a site", { skip: skip() }, () => {
       assert.ok(await page.waitFor(`location.pathname === '/f/${ids.team}/${ids.gamma}' && !!${q(current)} && ${q(current)}.getAttribute('href').endsWith('${ids.gamma}')`, 15000), 'Gamma in the reading view');
       assert.equal(await page.evaluate(`${q(`${RAIL} details.oa-f-folder`)}.open`), true, 'Drafts open on the way to it');
       assert.ok(await page.waitFor(shellUp, 20000));
+      await clickOn(page, '#root header [aria-label=Close]');
+      assert.ok(await page.waitFor(`location.pathname + location.search === '/f/${ids.team}?list' && ${q(TITLE)}?.textContent === 'Team'`, 15000), 'Close on Gamma in Drafts goes to the entrance, Team');
+      await page.evaluate('history.back()');
+      assert.ok(await page.waitFor(`location.pathname === '/f/${ids.team}/${ids.gamma}' && ${shellUp}`, 20000), 'Back reopens Gamma');
       await clickOn(page, `${RAIL} a.oa-f-item[href="/f/${ids.team}/${ids.alpha}"]`);
       assert.ok(await page.waitFor(`location.pathname === '/f/${ids.team}/${ids.alpha}'`, 15000), 'and back up to Alpha');
       assert.ok(await page.waitFor(shellUp, 20000));
@@ -273,6 +279,18 @@ describe("a library folder's pages on a site", { skip: skip() }, () => {
       await clickOn(page, `main.oa-f-main a.oa-f-item[href="/f/${ids.team}/${ids.beta}"]`);
       assert.ok(await page.waitFor(`location.pathname === '/f/${ids.team}/${ids.beta}' && !!${q(current)}`, 15000), 'the guest opens one in the reading view');
       assert.ok(await page.waitFor(shellUp, 20000));
+      assert.equal(await page.evaluate(`!!${q('#root header [aria-label=Close]')}`), false, 'no Close into a private library');
+      assert.equal(await page.evaluate(`!!${q('#root header [data-site-brand]')}.closest('a[href]')`), false, 'the brand is visible without a link to sign in');
+      assert.ok(await page.evaluate(`${q('#root header')}.textContent.includes('Sign in')`), 'the explicit Sign in remains');
+      if (shots.dir) await page.waitFor(`${shellUp} && !${q('[data-shell-loading]')}`, 15000);
+      await clickOn(page, '#root header [aria-label="Artifact options"]');
+      assert.ok(await page.waitFor(`!!${q('[role=menu]')}`, 5000));
+      assert.equal(await page.evaluate(`${q('[role=menu]')}.textContent.includes('Switch artifact')`), false);
+      if (shots.dir) await sleep(400);
+      await shots(page, 'site-guest-reading.png');
+      await page.press('Escape');
+      await clickOn(page, `${RAIL} .oa-f-all`);
+      assert.ok(await page.waitFor(`location.search === '?list' && !!${q('main.oa-f-main h1')}`, 15000), 'the guest can go back to the public listing');
       assert.deepEqual(page.problems, []);
     } finally {
       await page.close();
@@ -337,6 +355,8 @@ describe("a library folder's pages on a site", { skip: skip() }, () => {
       const top = await home.evaluate(`[...document.querySelectorAll('${RAIL} .oa-f-items > .oa-f-list > li > a.oa-f-item')].map(a => a.getAttribute('href'))`);
       assert.equal(top[0], `/f/${ids.team}/${ids.beta}`, 'first at the top level');
       assert.ok(await home.waitFor(shellUp, 20000));
+      await clickOn(home, '#root header [aria-label=Close]');
+      assert.ok(await home.waitFor(`location.pathname + location.search === '/f/${ids.team}?list' && !!${q(TITLE)}`, 15000), 'Close on the home page goes to the list');
       assert.deepEqual(home.problems, []);
     } finally {
       await home.close();
@@ -344,6 +364,23 @@ describe("a library folder's pages on a site", { skip: skip() }, () => {
     const list = await asAnn('ann', `/f/${ids.team}?list`, `!!${q(TITLE)} && !!${q(card(ids.beta))}`);
     try {
       assert.equal(await list.evaluate(`${q(TITLE)}.textContent`), 'Team', 'the library page in the folder');
+      await list.hover(...(await middle(list, card(ids.beta))));
+      await clickOn(list, `${card(ids.beta)} .oa-actions .oa-act[aria-haspopup=menu]`);
+      await clickOn(list, '.oa-menu [aria-keyshortcuts=S]');
+      assert.ok(await list.waitFor(`location.pathname === '/f/${ids.team}/${ids.beta}' && !!${q('[data-share-pop]')}`, 20000), 'Share opens in the reading view');
+      assert.equal(await list.evaluate('location.search'), '');
+      if (shots.dir) {
+        await list.waitFor(`!!${q('[data-share-pop]')} && !${q('[data-shell-loading]')}`, 15000);
+        await sleep(400);
+      }
+      await shots(list, 'site-reading-share.png');
+      const before = await list.evaluate('performance.timeOrigin');
+      await list.cdp('Page.reload');
+      assert.ok(await list.waitFor(`performance.timeOrigin !== ${before} && !!${q('#root header [aria-label=Close]')}`, 20000));
+      assert.equal(await list.evaluate(`!!${q('[data-share-pop]')}`), false);
+      await clickOn(list, '#root header [aria-label=Close]');
+      assert.ok(await list.waitFor(`location.pathname + location.search === '/f/${ids.team}?list' && !!${q(card(ids.beta))}`, 15000), 'Close returns to the management list even with a home page');
+      await shots(list, 'site-reading-close.png');
       assert.deepEqual(list.problems, []);
     } finally {
       await list.close();

@@ -17,6 +17,8 @@ export const BOARD_FILE_PREVIEW_SIZES: readonly number[] = [2048, 1536, 1024, 76
 export const BOARD_FILE_PREVIEW_MAX_CHARS = 4_194_304;
 /** Longest edge of an embedded picture, pixels. */
 export const BOARD_FILE_IMAGE_MAX_PX = 2048;
+/** Most pixels per board unit of an embedded picture. */
+export const BOARD_FILE_IMAGE_MAX_SCALE = 2;
 /** Shortest long edge an embedded picture shrinks to before it is left out. */
 export const BOARD_FILE_IMAGE_MIN_PX = 96;
 /** JPEG quality of embedded pictures. */
@@ -41,6 +43,17 @@ export function utf8Length(text: string): number {
 export function embedPixelSize(natural: PixelSize, longEdge: number): PixelSize {
   const scale = longEdge / Math.max(natural.w, natural.h, 1);
   return { w: Math.max(1, Math.round(natural.w * scale)), h: Math.max(1, Math.round(natural.h * scale)) };
+}
+
+/**
+ * Pixels per board unit for a picture embedded as it shows on the board:
+ * as sharp as its source (at least 1), at most
+ * {@link BOARD_FILE_IMAGE_MAX_SCALE}, and no longer than
+ * {@link BOARD_FILE_IMAGE_MAX_PX}. A drawing (vector) is drawn at the most.
+ */
+export function embedScale(shown: PixelSize, sourceWidth: number, vector: boolean): number {
+  const sharpest = vector ? BOARD_FILE_IMAGE_MAX_SCALE : Math.max(1, sourceWidth / shown.w);
+  return Math.min(BOARD_FILE_IMAGE_MAX_SCALE, sharpest, BOARD_FILE_IMAGE_MAX_PX / Math.max(shown.w, shown.h));
 }
 
 /**

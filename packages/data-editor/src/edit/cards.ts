@@ -36,7 +36,7 @@ export interface CardMoverInput {
 }
 
 export interface CardMover {
-  press(event: CardPressEvent, target: EventTarget | null, selectOnClick: boolean): void;
+  press(event: CardPressEvent, target: EventTarget | null, selectOnClick: boolean, tapped?: () => void): void;
   canStep(element: Element, step: number): boolean;
   step(element: Element, step: number): void;
   remove(element: Element): void;
@@ -74,6 +74,12 @@ export function createCardMover(input: CardMoverInput): CardMover {
   let pressing: AbortController | null = null;
   let lift: CardLift | null = null;
   let shiftRun = 0;
+  // The shift animations still running, by card: a new shift, or stopping, cancels them first.
+  const shifts = new Map<Element, Animation>();
+  const cancelShifts = (): void => {
+    for (const animation of shifts.values()) animation.cancel();
+    shifts.clear();
+  };
   const siblingsOf = (card: Element): Element[] =>
     [...(card.parentElement?.children ?? [])].filter((sibling) => draft.storedOf(sibling) !== null && getComputedStyle(sibling).display !== 'none');
   const measure = (cards: Element[]): Map<Element, DOMRect> => new Map(cards.map((card) => [card, card.getBoundingClientRect()]));
@@ -81,15 +87,16 @@ export function createCardMover(input: CardMoverInput): CardMover {
 
   const animateShift = (before: Map<Element, DOMRect>, reveal: Element | null): void => {
     const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const running: Promise<Animation>[] = [];
     const run = ++shiftRun;
     draft.hold(true);
+    cancelShifts();
     for (const [card, was] of reduced ? [] : before) {
       const now = card.getBoundingClientRect();
       if (now.width === 0 || (Math.abs(was.left - now.left) < 1 && Math.abs(was.top - now.top) < 1 && Math.abs(was.width - now.width) < 1)) continue;
       const from = `translate(${px(was.left - now.left)}, ${px(was.top - now.top)}) scale(${was.width / now.width}, ${was.height / now.height})`;
-      running.push(card.animate({ transformOrigin: ['0 0', '0 0'], transform: [from, 'none'] }, { duration: CARD_SHIFT_MS, easing: 'cubic-bezier(.2, 0, 0, 1)' }).finished);
+      shifts.set(card, card.animate({ transformOrigin: ['0 0', '0 0'], transform: [from, 'none'] }, { duration: CARD_SHIFT_MS, easing: 'cubic-bezier(.2, 0, 0, 1)' }));
     }
+    const running = [...shifts.values()].map((animation) => animation.finished);
     const finish = (): void => {
       if (run !== shiftRun || lift !== null) return;
       draft.hold(false);
@@ -221,7 +228,7 @@ export function createCardMover(input: CardMoverInput): CardMover {
   };
 
   return {
-    press(event, target, selectOnClick) {
+    press(event, target, selectOnClick, tapped) {
       if (!event.isTrusted || event.button !== 0 || !(target instanceof HTMLElement) || draft.storedOf(target) === null) return;
       endPress(false);
       event.preventDefault();
@@ -246,8 +253,12 @@ export function createCardMover(input: CardMoverInput): CardMover {
         lift?.follow(move.clientX, move.clientY);
       });
       listen('pointerup', () => {
-        if (lift === null && selectOnClick) input.select(target);
+        const tappedGrip = lift === null && selectOnClick;
         endPress(true);
+        if (tappedGrip) {
+          input.select(target);
+          tapped?.();
+        }
       });
       listen('pointercancel', () => endPress(false));
       listen('keydown', (key) => {
@@ -275,6 +286,7 @@ export function createCardMover(input: CardMoverInput): CardMover {
     dragging: () => lift !== null,
     stop() {
       endPress(false);
+      cancelShifts();
       shiftRun++;
       draft.hold(false);
     },

@@ -145,8 +145,8 @@ export function valueWordsOfTable(holds: TableHolds): Map<string, string[][]> {
       ...(isColumnOfFewValues(column)
         ? [
             ...column.values.flatMap(
-              ({ value, userIds }) =>
-                value?.kind !== 'text' ? [] : [value.value, ...(userIds.length > 0 ? plainWordsOf(value.value).slice(0, 1) : [])],
+              ({ value, userId }) =>
+                value?.kind !== 'text' ? [] : [value.value, ...(userId !== null ? plainWordsOf(value.value).slice(0, 1) : [])],
             ),
             ...(column.optionsOfDropdown ?? []),
           ]

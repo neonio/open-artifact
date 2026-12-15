@@ -381,10 +381,6 @@ export const FIRST_CHOICE_OF_GROUP: Record<NumberFormatGroup, NamedNumberFormatC
 };
 export const NUMBER_FORMAT_GROUP_NAMES: NumberFormatGroup[] = ['numbers', 'percents', 'currencies', 'datesAndTimes'];
 export const NUMBER_FORMAT_MENU_SECTIONS: NumberFormatMenuEntry[][] = [['general', 'text'], NUMBER_FORMAT_GROUP_NAMES, ['customFormat']];
-export const NUMBER_FORMAT_MENU_CHOICES: (NamedNumberFormatChoice | 'customFormat')[] = [
-  ...NUMBER_FORMAT_CHOICES_BUT_CURRENCY_CODES,
-  'customFormat',
-];
 export const GROUP_OF_CELL_TYPE: Partial<Record<CellFormatChoiceName | 'person', CellType>> = {
   general: 'general',
   text: 'text',

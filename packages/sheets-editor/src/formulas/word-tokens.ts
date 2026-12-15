@@ -153,3 +153,38 @@ export const namesOfSheetsAndRanges = (reads: Pick<WorkbookReads, 'listSheets' |
   ...reads.listSheets().map(({ name }) => name),
   ...reads.namedRanges().map(({ namedRange }) => namedRange.name),
 ];
+
+export const FULL_WIDTH_PATTERN = /[\u3000\uff01-\uffee]+/gu;
+
+export const MARKS_AFTER_LETTERS_PATTERN =
+  /(^|[^\p{L}\p{M}]|[\p{sc=Latn}\p{sc=Grek}\p{sc=Cyrl}\p{sc=Arab}\p{sc=Hebr}\p{sc=Zyyy}])\p{M}+/gu;
+
+export const foldWordForMatch = (word: string): string =>
+  word
+    .replaceAll(FULL_WIDTH_PATTERN, (fullWidth) => fullWidth.normalize('NFKC'))
+    .normalize('NFD')
+    .replaceAll(MARKS_AFTER_LETTERS_PATTERN, '$1')
+    .normalize('NFC')
+    .toLowerCase()
+    .replaceAll('’', "'")
+    .replaceAll(/[\u00a0\u202f]/gu, ' ')
+    .trim();
+
+export const NO_SPACE_SCRIPT = String.raw`[\p{sc=Hani}\p{sc=Hira}\p{sc=Kana}ー\p{sc=Hang}\p{sc=Thai}\p{sc=Laoo}\p{sc=Khmr}\p{sc=Mymr}]`;
+
+export const NO_SPACE_SCRIPT_PATTERN = new RegExp(NO_SPACE_SCRIPT, 'u');
+
+export const LATIN_OR_DIGIT = String.raw`[\p{sc=Latn}0-9]`;
+
+export const WORD_SPLIT_PATTERN = new RegExp(
+  String.raw`[^\p{L}\p{M}\p{N}']+|(?<=${NO_SPACE_SCRIPT})(?=${LATIN_OR_DIGIT})|(?<=${LATIN_OR_DIGIT})(?=${NO_SPACE_SCRIPT})`,
+  'u',
+);
+
+export const isNoSpaceScript = (text: string): boolean => NO_SPACE_SCRIPT_PATTERN.test(text);
+
+export const doesWordMatch = (word: string, typed: string): boolean => (isNoSpaceScript(typed) ? word.includes(typed) : word.startsWith(typed));
+
+export const textWordsOf = (text: string): string[] => text.split(WORD_SPLIT_PATTERN).filter((word) => word !== '');
+
+export const widthOfWords = (text: string): number => text.length + (text.match(/[\p{sc=Hani}가-힣]/gu)?.length ?? 0);

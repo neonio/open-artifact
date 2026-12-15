@@ -76,6 +76,22 @@ export function layerVisibilityEdit(ref: LayerRef, hidden: boolean): DrawingLaye
 }
 
 /**
+ * Puts back, or makes again, a change of one layer's own text from `before`
+ * to `after` (a layer moved or resized in several writes, recorded once).
+ */
+export function layerTextEdit(ref: LayerRef, before: string, after: string): DrawingLayerEdit {
+  const swap = (svg: string, from: string, to: string): string | LayerEditRefusal => {
+    const layer = layerHolding(svg, ref, from);
+    if (layer === undefined) return 'gone';
+    return checkLayeredSvg(svg.slice(0, layer.from) + to + svg.slice(layer.to), layerIds(svg));
+  };
+  return {
+    apply: (svg) => swap(svg, before, after),
+    revert: (svg) => swap(svg, after, before),
+  };
+}
+
+/**
  * What a moved layer needs to go back: the layer it sat on (by id and index,
  * none when it was at the back) and the text between that layer and it.
  */

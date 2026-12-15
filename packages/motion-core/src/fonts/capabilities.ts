@@ -1,7 +1,8 @@
 import { FONT_SLOTS, isBuiltinFontRequest, type FontSlot } from './builtin.ts';
-import { mergeFontRequests, parseCatalogFontRequest } from './catalog.ts';
+import { mergeFontRequests, parseCatalogFontRequest, resolveRequestedFont } from './catalog.ts';
 import type { FilmFaces } from './faces.ts';
 import { readFilmFontSlots, type FontModule } from './film-fonts.ts';
+import { familiesWithLineTypefaces, filmLineTypefaces } from './line-faces.ts';
 import type { FontRequest } from './google.ts';
 import { MAX_STORED_FONT_FAMILIES } from '../records/fetched-fonts.ts';
 import { findGoogleFontMetadata, getFontVariants, getKnownFontVariants, normalizeFontWeight, type FontVariant } from './variants.ts';
@@ -15,7 +16,8 @@ export interface LoadedFontFamily {
 /** What the style menus know of the fonts a film has loaded: each stage family, and the family each slot's text wears. */
 export interface LoadedFontCapabilities {
   families: Map<string, LoadedFontFamily>;
-  named: Map<FontSlot, string>;
+  /** The family each slot comes to on the stage, and each typeface picked for lines (by its id). */
+  named: Map<string, string>;
 }
 
 export const EMPTY_FONT_CAPABILITIES: LoadedFontCapabilities = { families: new Map(), named: new Map() };
@@ -74,11 +76,12 @@ const parseRange = (text: string): [number, number] => {
 };
 
 /** What the film's loaded faces offer the style menus. */
-export function getLoadedFontCapabilities(film: { modules: readonly FontModule[]; faces: Pick<FilmFaces, 'fonts' | 'slots'> | null } | null): LoadedFontCapabilities {
+export function getLoadedFontCapabilities(film: { modules: readonly FontModule[]; faces: Pick<FilmFaces, 'fonts' | 'slots' | 'picks'> | null } | null): LoadedFontCapabilities {
   if (film === null) return EMPTY_FONT_CAPABILITIES;
   const upright = (film.faces?.fonts ?? []).filter((face) => face.style !== 'italic');
   const { other } = readFilmFontSlots(film.modules, 'asked');
-  const requests = filmFontRequests(film.modules);
+  const requests = familiesWithLineTypefaces(filmFontRequests(film.modules), filmLineTypefaces(film.modules));
+  const picks = Object.entries(film.faces?.picks ?? {});
   const families = new Map(
     [...new Set(upright.map((face) => face.family))].map((family): [string, LoadedFontFamily] => {
       const faces = upright.filter((face) => face.family === family);
@@ -86,7 +89,13 @@ export function getLoadedFontCapabilities(film: { modules: readonly FontModule[]
       const axis = axes.length === 1 ? axes[0] : undefined;
       const rangesOf = (texts: readonly string[]): Array<[number, number]> => [...new Set(texts)].map(parseRange).sort((a, b) => a[0] - b[0]);
       const googleFamily = faces.some((face) => face.sample !== undefined)
-        ? FONT_SLOTS.flatMap((slot) => (film.faces?.slots[slot] === family ? (parseCatalogFontRequest(other[slot])?.family ?? []) : []))[0]
+        ? [
+            ...FONT_SLOTS.flatMap((slot) => (film.faces?.slots[slot] === family ? (parseCatalogFontRequest(other[slot])?.family ?? []) : [])),
+            ...picks.flatMap(([id, named]) => {
+              const picked = named === family ? resolveRequestedFont(id) : null;
+              return typeof picked === 'string' ? [picked] : [];
+            }),
+          ][0]
         : undefined;
       const request = requests.find((entry) => entry.family === googleFamily);
       const ranges = rangesOf(faces.map((face) => face.weight));
@@ -98,7 +107,7 @@ export function getLoadedFontCapabilities(film: { modules: readonly FontModule[]
     }),
   );
   const namedOf = (slot: FontSlot): string => film.faces?.slots[slot] ?? (slot === 'display' ? namedOf('sans') : SYSTEM_FONT_BY_GENERIC[slot]);
-  return { families, named: new Map(FONT_SLOTS.map((slot) => [slot, namedOf(slot)] as const)) };
+  return { families, named: new Map<string, string>([...FONT_SLOTS.map((slot) => [slot, namedOf(slot)] as const), ...picks]) };
 }
 
 /** True when two weights draw the same in a loaded family (they fall in one face that has a single weight). */

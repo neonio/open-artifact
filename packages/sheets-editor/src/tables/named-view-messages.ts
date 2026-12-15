@@ -1,9 +1,10 @@
 import { translateMessage } from '../i18n/messages.ts';
 import type { NamedViewDeletedOffer, NamedViewDone } from './named-view-actions.ts';
 import type { AskedKindOfEdit } from '../state/edit-answers.ts';
+import type { NamedViewUpdatedOffer } from '../state/initial-state.ts';
 /** Why an edit of a named view was refused, as the page tells it. */
 export type NamedViewRefusalWhy = 'namedViewNameTaken' | 'namedViewTooLarge' | 'namedViewIsGone';
-/** The words of the toast that offers to undo the delete of a named view. */
+/** The words of the toast that offers to undo the delete or update of a named view. */
 export interface NamedViewDeletedLabels {
   title: string;
   undoLabel: string;
@@ -34,7 +35,7 @@ export function namedViewDoneLabel({ what, name }: NamedViewDone): string {
       return translateMessage(
         {
           defaultMessage: 'Updated “{name}”',
-          id: 'OXGvENhE+r',
+          id: 'EaWAE68MX4',
         },
         {
           name,
@@ -104,32 +105,61 @@ export function namedViewRefusalLabel(why: NamedViewRefusalWhy, asked: AskedKind
         id: 'kRbn3tH34M',
       });
 }
+
+/** The words of the toast for saving a view over another: while it saves, and once it is saved. */
+export function namedViewSaveWords({ name, isSaved }: Pick<NamedViewUpdatedOffer, 'name' | 'isSaved'>): NamedViewDeletedLabels {
+  return {
+    title: isSaved
+      ? namedViewDoneLabel({
+          what: 'namedViewUpdated',
+          name,
+        })
+      : translateMessage(
+          {
+            defaultMessage: 'Saving “{name}”…',
+            id: 'BvxsyxeQfO',
+          },
+          {
+            name,
+          },
+        ),
+    undoLabel: translateMessage({
+      defaultMessage: 'Undo save',
+      id: 'bmUhZkunib',
+    }),
+  };
+}
 export const namedViewMessages = {
-  views: () =>
+  newView: () =>
     translateMessage({
-      defaultMessage: 'Views',
-      id: 'mA3peD5hwj',
+      defaultMessage: 'New view',
+      id: 'Gdm6Slxg/X',
     }),
-  editedAfterName: () =>
-    translateMessage({
-      defaultMessage: '(edited)',
-      id: '4B01nrOw4p',
-    }),
-  edited: (name: string) =>
+  unsaved: (name: string): string =>
     translateMessage(
       {
-        defaultMessage: '{name} (edited)',
-        id: 'HwlMb9Kxlm',
+        defaultMessage: '{name}, unsaved changes',
+        id: '1TmTrh4+sN',
       },
       {
         name,
       },
     ),
-  button: (name: string) =>
+  changedForYou: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: '{name}, with your changes',
+        id: 'Iw+uVOd19t',
+      },
+      {
+        name,
+      },
+    ),
+  button: (name: string): string =>
     translateMessage(
       {
         defaultMessage: 'Views: {name}',
-        id: 'XZ53GV6zGI',
+        id: 'SFdiSyFUSf',
       },
       {
         name,
@@ -143,44 +173,113 @@ export const namedViewMessages = {
   saveAsNew: () =>
     translateMessage({
       defaultMessage: 'Save as new view',
-      id: 'MYYEH2r3AC',
+      id: 'U+4/kcoeV/',
     }),
-  update: (name: string) =>
+  saveView: () =>
+    translateMessage({
+      defaultMessage: 'Save view',
+      id: 'gne7Ah9LHK',
+    }),
+  save: () =>
+    translateMessage({
+      defaultMessage: 'Save',
+      id: 'cocgahja9k',
+    }),
+  saveOver: (name: string): string =>
     translateMessage(
       {
-        defaultMessage: 'Update “{name}”',
-        id: 'C0Fsq88sFr',
+        defaultMessage: 'Save to “{name}”',
+        id: 'F/ALdyEEPo',
       },
       {
         name,
       },
     ),
-  rename: () =>
+  reset: () =>
     translateMessage({
-      defaultMessage: 'Rename view',
-      id: 'uw+ljeC4Zj',
+      defaultMessage: 'Reset',
+      id: '5Z7CTMnWKK',
+    }),
+  resetTo: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: 'Reset to {name}',
+        id: 'jdi/BQGshJ',
+      },
+      {
+        name,
+      },
+    ),
+  changedByOthers: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: '“{name}” was changed. Reapply it to see the new version.',
+        id: 'Ka8eDczMQ0',
+      },
+      {
+        name,
+      },
+    ),
+  add: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: 'Add “{name}”',
+        id: '3BmyftrBTv',
+      },
+      {
+        name,
+      },
+    ),
+  nameTakenInRow: () =>
+    translateMessage({
+      defaultMessage: 'Another view has this name',
+      id: '67zSpj8OXu',
+    }),
+  optionsOf: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: 'Options for {name}',
+        id: 'hTASbFJlzK',
+      },
+      {
+        name,
+      },
+    ),
+  isDefault: () =>
+    translateMessage({
+      defaultMessage: 'Default',
+      id: 'e6jRLJhxmd',
+    }),
+  defaultView: () =>
+    translateMessage({
+      defaultMessage: 'Default view',
+      id: 'UvjLBUqUTm',
     }),
   delete: () =>
     translateMessage({
-      defaultMessage: 'Delete view',
-      id: '1ec6My+6wj',
+      defaultMessage: 'Delete',
+      id: 'dM8mruLjoQ',
     }),
   name: () =>
     translateMessage({
       defaultMessage: 'View name',
-      id: 'ngcBXnp99E',
+      id: 'wpSZVF7fIu',
     }),
-  forEveryone: () =>
-    translateMessage({
-      defaultMessage:
-        'Everyone with this Sheet can pick it. Picking it changes only what they see.',
-      id: 'c3rZBJIa36',
-    }),
+  nameOfNewView: (name: string): string =>
+    translateMessage(
+      {
+        defaultMessage: 'View name, “{name}” if left blank',
+        id: 'H8hSeRwxtm',
+      },
+      {
+        name,
+      },
+    ),
   nameTaken: () =>
     translateMessage({
       defaultMessage:
         'Another view already has this name. Enter a different name.',
-      id: 'LAV1sxcFwK',
+      id: 'NJKKRb8vug',
     }),
 };
 export const namedViewLimitRefusalLabel = (most: number): string =>
@@ -188,7 +287,7 @@ export const namedViewLimitRefusalLabel = (most: number): string =>
     {
       defaultMessage:
         '{most, plural, one {That view wasn’t saved, because this table already has # view. Delete it, then try again.} other {That view wasn’t saved, because this table already has # views. Delete one, then try again.}}',
-      id: 'HxLA1OQCOa',
+      id: 't2Gr7g2rAT',
     },
     {
       most,
@@ -198,8 +297,8 @@ export const namedViewLimitWhyOff = (most: number): string =>
   translateMessage(
     {
       defaultMessage:
-        '{most, plural, one {This table already has # view. Delete it to save a new one.} other {This table already has # views. Delete one to save a new one.}}',
-      id: '2eNW07a7dY',
+        '{most, plural, one {This sheet already has # saved view. Delete it to save a new one.} other {This sheet already has # saved views. Delete one to save a new one.}}',
+      id: 'U8SI0aVVtP',
     },
     {
       most,
@@ -210,10 +309,10 @@ export const namedViewSortLeftOutLabel = (isFilterOn: boolean): string =>
     ? translateMessage({
         defaultMessage:
           'This view’s filter is on, but not its sort, because some of this table’s rows are blank, frozen, grouped, or filled by one formula, or have merged cells.',
-        id: 'u+GMid7Xc+',
+        id: '1RKCzpYu3d',
       })
     : translateMessage({
         defaultMessage:
           'This view’s sort isn’t on, because some of this table’s rows are blank, frozen, grouped, or filled by one formula, or have merged cells.',
-        id: 'dMbcU3vqk3',
+        id: 'fCx7m2Eo50',
       });

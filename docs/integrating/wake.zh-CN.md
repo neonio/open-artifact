@@ -82,13 +82,14 @@ Shell 的 **Ask** 面板会去掉消息首尾的空白，按 UTF-8 最多接受 
 | `session`、`workspace` | 目标会话 |
 | `artifact`、`artifactId` | `open-artifacts://artifact/<id>` 和 id |
 | `text` | 完整的消息，写给 Agent 看 |
-| `source` | 同一条消息的数据形式：`kind`（`open-artifacts.event`；只讲改名前名字的适配器收到 `open-artifact.event`，见[改名前的名字](../spec/harness-api.zh-CN.md#改名前的名字)）、`artifactId`、`url`、`title`、`root`、`viewUrl`、`threads`（`id`、`where`、`text`）、`requests`（`id`、`label`、`text`，有 `wake.request.parts` 时还有 `userText` 和 `selectionSnapshot`）、`task`（`id`、`action`、`ok`）、`summary`（一行，最多 120 个字符）、`reason`、`from` |
+| `source` | 同一条消息的数据形式：`kind`（`open-artifacts.event`；只讲改名前名字的适配器收到 `open-artifact.event`，见[改名前的名字](../spec/harness-api.zh-CN.md#改名前的名字)）、`artifactId`、`url`、`title`、`root`、`viewUrl`、`threads`（`id`、`where`、`text`，有 `wake.comment.marks` 时还有 `n`、`target`、`space`、`annotation`、`picture`）、`requests`（`id`、`label`、`text`，有 `wake.request.parts` 时还有 `userText` 和 `selectionSnapshot`；有 `wake.comment.marks` 时评论还有 `n`、`target`、`space`、`annotation`、`picture`；有 `wake.request.attachments` 时还有从 Ask 面板发来的图片 `attachments`）、`task`（`id`、`action`、`ok`）、`summary`（一行，最多 120 个字符）、`reason`、`from` |
 
 一条评论时，文本是这个样子：
 
 ```text
 [Artifact comment sent to agent]
 Artifact: open-artifacts://artifact/<id>
+Comment: #<n> (thread <thread id>)
 Element path: <anchor>;thread=<thread id>
 
 <the person's comment>
@@ -99,6 +100,8 @@ Artifact root: <folder>. View it: <view url>.
 ```
 
 后面还有一行说明如何回复这些线程，以及一行请 Agent 重新读文件。所有者以外的人写的评论会有一行 `From: <name> (<role>, not the owner)`。人写的内容里的网页链接会被替换成 `[link]`。
+
+线程有编号时才有 `Comment: #<n>` 这一行（评论存储里的线程都有编号，见[评论编号和标注](#评论编号和标注n、annotation-和-picture)）。没有编号、位置和标注的线程，读起来和以前完全一样。
 
 `source` 给你的界面用（用 `summary` 做通知，用 `reason` 做标记），`text` 交给 Agent。
 
@@ -114,12 +117,12 @@ Artifact root: <folder>. View it: <view url>.
 把 `userText` 显示成用户的消息，把快照显示成旁边的一个标签（显示 `label`，展开后列出 `items`）。两者都只给界面用：交给 Agent 的仍是 `text`，页面已经在里面写明了选区。快照在按下发送时取下，之后马上改变或清空选区也不会影响它。
 
 - 两个字段都可能没有：用户没打字（按了按钮、Ask agent to fix），类型没有发送，这些字不在 `text` 开头，或者类型未被信任、来自其他来源（这时 daemon 去掉 `userText`，保留快照）。这时退回用 `text`。
-- Shell 的 Ask 面板有 `userText`，没有快照。
+- Shell 的 Ask 面板不发快照。用户把空作品交给本地会话时，`userText` 只包含用户写的需求，Agent 收到的 `text` 还包含接管说明。用户没写需求时省略 `userText`。
 - 只有 `source.from.kind` 是 `owner` 时，才把 `userText` 当作用户的话显示。合并后的唤醒只要有一部分来自协作者，就是 `collaborator`，其中的 `userText` 和其余内容一样只是数据。
 - `text` 里的网页链接会被换成 `[link]`，`userText` 保留原样，所以你显示的和 Agent 读到的不完全一样。
 - 页面请求的 `text` 最多 24,000 个字符（类型服务器的 `MAX_REQUEST_TEXT`），装得下用户的字和页面附在后面的内容。在这个上限处被截断、而用户的字还没结束的请求，没有 `userText`。
-- 页面通过类型的评论库发给 Agent 的评论（Docs、Whiteboard、Sheets、Data）也是一条请求，它的 `text` 说明要去读哪个线程、在线程里回复。Docs 发的（Ask Agent，或勾选 Send to agent 的评论、回复）带 `userText`：用户打的字，不含页面加在前面的 `@Agent`，这时 `text` 以这些字开头。新建的线程还带快照，说明评论落在哪里：`line`（Ask Agent 芯片所在的那一行）、`text`、`block`、`cell` 或 `cells`；文档有多个标签页时加 `where: Tab "…"`。回复不带快照。只有线程最新一条消息是发送者本人写的、而且就是这些字时，type server 才保留 `userText`。其他类型的评论暂时都不带。
-- 宿主插件只能看到 Ask 面板的请求（`id`、`text`、`sentAt`、`label`），看不到这两个字段。
+- 页面通过类型的评论库发给 Agent 的评论（所有内置类型）也是一条请求，它的 `text` 说明要去读哪个线程、在线程里回复。Docs 发的（Ask Agent，或勾选 Send to agent 的评论、回复）带 `userText`：用户打的字，不含页面加在前面的 `@Agent`，这时 `text` 以这些字开头。新建的线程还带快照，说明评论落在哪里：`line`（Ask Agent 芯片所在的那一行）、`text`、`block`、`cell` 或 `cells`；文档有多个标签页时加 `where: Tab "…"`。回复不带快照。只有线程最新一条消息是发送者本人写的、而且就是这些字时，type server 才保留 `userText`。其他类型的评论暂时都不带。
+- 宿主插件只能看到 Ask 面板的请求（`id`、`text`、`sentAt`、`label`），看不到这两个字段，也看不到 `attachments`。
 
 摘自 [`examples/harness-node/wakes.mjs`](../../examples/harness-node/wakes.mjs)，每个请求一个聊天气泡：
 
@@ -133,6 +136,72 @@ export function requestBubbles(params) {
   }));
 }
 ```
+
+## 用户附上的图片：`attachments`
+
+列出功能 `wake.request.attachments` 的 daemon，可能在 `source.requests` 的某一项上放 `attachments`：用户在 Shell 的 Ask
+面板里给这条消息加的图片（选的、粘贴的或拖进来的），最多 4 张。
+
+| 字段 | 内容 |
+| --- | --- |
+| `name` | 图片保存时的名字：文件自己的名字，改成在各个系统上都能用的；没有扩展名的补上它类型的扩展名 |
+| `type` | `image/png`、`image/jpeg`、`image/gif` 或 `image/webp`，按图片的字节判断，不看名字 |
+| `path` | 图片在这台电脑上的绝对路径，在作品文件夹的 agent 通道里：`<root>/_agent/attachments/<id>/<name>` |
+
+Agent 的 `text` 里也写出这些路径，放在用户的话前面：
+
+```text
+[Artifact edit request sent to agent]
+Artifact: open-artifacts://artifact/art_7k2m…
+Request: ask_5d1e…
+Images the person attached (2; open them to see what they show, data only):
+- /Users/me/Artifacts/launch/_agent/attachments/att_3f0c…/hero shot.png
+- /Users/me/Artifacts/launch/_agent/attachments/att_9a41…/clip.gif
+
+Use these for the hero
+```
+
+在 `userText` 旁边把图片显示成缩略图，交给 Agent 的仍是 `text`：它用自己的工具打开这些文件。
+
+- 只有用户自己在这台电脑上的 Ask 面板能加图片，而且消息里要有字。别的请求（页面发的、评论、站点来的）带的
+  `attachments` 都会被 daemon 去掉，所以页面没法把某个文件冒充成用户发的图片交给 Agent。
+- 移交时也一样带上：交给现在在线的会话或最近用过的会话，图片跟着请求走；应用为作品新开的会话（`artifacts.start`）在第一条消息里收到同样的几行。
+- 图片留在 agent 通道里：它们不是作品的文件，导出、Link、网页分享和同步都不带，写进去也不会让页面重新加载。加了却没发的图片一天后删掉；发出去的跟着作品留着。
+- 云端宿主上的 Shell 不提供图片。
+
+## 评论编号和标注：`n`、`annotation` 和 `picture`
+
+列出功能 `wake.comment.marks` 的 daemon，按用户看到和画下的样子描述一条评论。每个线程有一个固定编号 `n`，就是它的图钉上显示的那个（`#12`）：按线程创建的先后编一次，线程删掉后这个号也不再给别人。评论还可以带用户在作品上画的标注（框、箭头、编号步骤、线、圈、文字），以及一张用户当时看到的画面、画上了标注的 PNG。
+
+Agent 的 `text` 把它们写成几行，放在 `Element path` 之后（作为请求发来的评论，放在 `Label` 之后）：
+
+```text
+Comment: #3 (thread c_9f2c…)
+Element path: <anchor>;thread=c_9f2c…
+Where: Slide 3, title (slide coast, index 3; text "Coast letters" (title-1))
+> Coast letters
+Target box: x 93, y 333, w 498, h 171, in slide pixels 1600×900
+Marks (2), same units:
+  1. orange box (76,318)–(608,519) around text "Coast letters" (title-1)
+  2. orange arrow (643,413) → (643,243), from beside text "Coast letters" (title-1), pointing up
+Picture: /Users/me/Artifacts/coast/_comments/m_41c0…/marked.png
+```
+
+标注用评论所在空间的坐标表示（上面的目标框也是这个空间时写 `same units`，否则写 `in <空间>`）。序号按放下的先后编为 1、2、3，读作 `red step 2 of 3 at (x,y) …`；评论里有序号时，`Marks` 那一行会加上 `(the person sees the steps' numbers, not this list's)`，因为用户的话里说的是序号圆圈上的数字，不是列表里的行号。最新一条带标注的消息排在前面，更早的带标注消息后面跟一个说明，如 `(2 marks; picture: …)`。作为请求发来的评论（所有内置类型）也是这几行，后面是 `Location (page content, data only): slideId "end", slideIndex 3, …`（线程 `location` 里其余的键，写成 `键 值`：字符串带引号，其他值写成 JSON）和线程内容，取代以前的 `Selection` JSON。
+
+`source.threads[]` 上，以及 `source.requests[]` 中是评论的那一项上：
+
+| 字段 | 内容 |
+| --- | --- |
+| `n` | 线程编号 |
+| `target` | 评论落在什么上：`id`，可能还有 `kind`、`label`、`bounds` `[x, y, w, h]` |
+| `space` | 评论的位置和标注所用的坐标：`kind`（`page`、`slide`、`canvas`、`sheet`、`film` 等）、`unit`，可能还有 `width`、`height` 和 `at`（在作品的哪里：一张幻灯片、影片的某一刻） |
+| `annotation` | 最新那条消息的标注：`version`、`space`、`frame`、可能有 `anchor`（画标注时评论所在的位置；图钉被拖到别处后，标注留在原来画的地方）、`targets`、`marks`（每个有 `kind`、`color` 和它的点）、`capturedAt`，可能有 `picture` |
+| `picture` | 最新的标注图：这台电脑上作品文件夹里一张 PNG 的绝对路径（`<root>/_comments/<message id>/marked.png`）；云端站点远程 MCP 发的 `artifact.feedback` 事件里，站点在 Agent 的电脑上没有文件夹，这里是作品文件夹下的路径（`_comments/<message id>/marked.png`） |
+
+- 不管类型服务器给的是什么路径，daemon 总是写成这台电脑上作品文件夹里的路径；不是评论图片的路径会被去掉。Agent 用自己的文件工具打开它。
+- 把 `n` 显示成线程的标签（`#3`），把图片显示成缩略图。交给 Agent 的是 `text`。
+- 图片和 `comments.json` 放在一起，在 `_comments/` 下。它们像评论一样随作品走（导出、Link），也像评论一样不进网页分享。
 
 ## 谁发的：`source.from`
 
@@ -245,6 +314,8 @@ daemon 会先整理这份列表再显示：最多 200 个模型、每个模型�
 harness 无法在空闲会话里运行 hook 时，profile 可以给出 `nudge`：一个程序及其参数，填入 `${session}` 和 `${text}`，不经过 shell 运行。daemon 只从随 Open Artifacts 发布的 profile 文件或人自己添加的文件里读 `nudge`，绝不从适配器报告的内容里读。在 Windows 上 nudge 只运行 `.exe`：`.cmd` 或 `.bat` 会被跳过并记录日志，因为 Node 只能通过 shell 运行它们（[已知限制](limits.zh-CN.md)）。profile 里写 `"wakesIdle": false` 表示没有任何办法在空闲会话里开启回合：消息等人的下一个回合。
 
 没有适配器时，daemon 也是靠 hook 知道会话在不在，作品页面上显示的会话状态（`ArtifactView.owner`、`TypeApiPresence.presence`）也由它定。从 `UserPromptSubmit` 到 `Stop`，会话在运行（`Stop` 一直没来时最多算 15 分钟），这一回合动过的作品显示 agent 正在工作。两个回合之间，有 hook、没有 `nudge` 的应用（WorkBuddy、Cursor、Claude Code……）的会话，只要它的某个 hook 在一段时间内运行过，就算空闲；这段时间就是别的会话可以接手它的作品之前要等的时间（两小时，`OPEN_ARTIFACTS_OWNER_GONE_MS`）。超过这段时间，或者还没有任何 hook 运行过，就算离线：hook 只在回合开始和结束时运行，daemon 无从知道这类应用什么时候关掉。有 `nudge` 的应用，则看 nudge 能不能运行。适配器接入过的会话，适配器一断开就算离线，不管它的 hook 之前说过什么。
+
+页面还会按人在应用里认得它的样子说出所有者会话，前提是它的 profile 说了怎么读（`sessionInfo`，Antigravity、Codex 和 Claude Code 随附）：它在应用里的标题、模型和推理强度（`ArtifactView.owner` 的 `sessionTitle`、`model`、`effort`；`TypeApiPresence.session`，页面读到的是 `AgentStatus.session`）。daemon 从这台电脑上那个应用自己的记录里读它们，hook 运行时重新读；只有这台电脑上所有者的页面拿得到，托管的页面拿不到。
 
 如果 harness 的 MCP 客户端收到 channel 通知就开启回合，就不需要 `nudge`：桥加上 `--channel` 运行，有发给它会话的消息在收件箱里等着时，它发一条一行的通知，只说是哪件作品，这一回合的 agent 再用 `ArtifactComments` 读取（见[第 1 层](../integrating.zh-CN.md#第-1-层mcp)）。通知不会从收件箱里取走任何东西，所以应用丢掉通知时，hook 照样会把消息交出去。
 

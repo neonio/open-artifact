@@ -72,7 +72,10 @@ export function editorBoxOf(
         : Math.min(top, pageSize.height - editorHeight),
     width: editorWidth,
     height: editorHeight,
-    showsIn,
+    showsIn: {
+      ...showsIn,
+      width: shownRight - showsIn.left,
+    },
   };
 }
 export function editorLayoutOf(

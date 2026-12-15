@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { closeStep, joinSteps, noteBoard, noteCanvas, openStep, touchesBoard } from '../src/lib/undo-steps.ts';
-import { boardNeedsWrite, isDirty, useDocument } from '../src/state/document.ts';
+import { boardNeedsWrite, isDirty, stepChangesNothing, useDocument } from '../src/state/document.ts';
 import { emptyCanvas } from '@openartifactsai/design-core';
 
 const state = (source: string) => ({ source, pending: [] });
@@ -53,6 +53,31 @@ describe('one undo step across files', () => {
     assert.deepEqual([doc().boards.a!.source, doc().boards.b!.source, doc().canvas.title], ['A', 'B', title]);
     doc().redoLast();
     assert.deepEqual([doc().boards.a!.source, doc().boards.b!.source, doc().canvas.title], ['A2', 'B2', 'Moved']);
+  });
+
+  it('tells a step the canvas has since made pointless from one that still changes something', () => {
+    load();
+    const doc = useDocument.getState;
+    const title = doc().canvas.title;
+    doc().updateCanvas((canvas) => ({ ...canvas, title: 'Moved' }), 'Rename');
+    const entry = doc().undo.at(-1)!;
+    assert.equal(stepChangesNothing(doc(), entry, 'before'), false);
+    // Someone else puts the title back, and it is saved.
+    useDocument.setState({ canvasSaved: doc().canvas });
+    doc().remoteCanvas(JSON.stringify({ ...doc().canvas, title }), '2');
+    assert.equal(doc().canvas.title, title);
+    assert.equal(stepChangesNothing(doc(), entry, 'before'), true);
+  });
+
+  it('tells an artboard step that has nothing left to take back', () => {
+    load();
+    const doc = useDocument.getState;
+    doc().editBoard('a', { kind: 'source', text: 'A2' });
+    const entry = doc().undo.at(-1)!;
+    assert.equal(stepChangesNothing(doc(), entry, 'before'), false);
+    useDocument.setState({ boards: { ...doc().boards, a: { ...doc().boards.a!, source: 'A' } } });
+    assert.equal(stepChangesNothing(doc(), entry, 'before'), true);
+    assert.equal(stepChangesNothing(doc(), entry, 'after'), false);
   });
 
   it('joins keyed steps that follow each other (a held arrow) and records nothing for no change', () => {

@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 import { type DaemonState, type LibraryEvent, type SessionRef, type TypeApiPresence } from '@openartifactsai/protocol';
 import { readDaemon } from '../src/client.ts';
-import { startDaemon, type Daemon } from '../src/daemon.ts';
+import { startDaemon, takeOverPrompt, type Daemon } from '../src/daemon.ts';
 import { RequestLedger, type LedgerEntry } from '../src/requests.ts';
 import { sessionKeyOf } from '../src/store.ts';
 
@@ -150,11 +150,11 @@ after(async () => {
 
 const session = (name: string, harness = 'ledger-app'): SessionRef => ({ harness, session: name, workspace });
 
-async function ask(id: string, text: string): Promise<{ via: string; id: string }> {
+async function ask(id: string, text: string, userText?: string): Promise<{ via: string; id: string }> {
   const response = await fetch(`${state.url}/api/open-artifacts.artifacts.ask`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', origin: state.url },
-    body: JSON.stringify({ id, text }),
+    body: JSON.stringify({ id, text, userText }),
   });
   assert.equal(response.status, 200);
   return (await response.json()) as { via: string; id: string };
@@ -166,6 +166,25 @@ async function presence(id: string): Promise<TypeApiPresence> {
 }
 
 const said = (artifactId: string, id: string): string[] => events.flatMap((e) => (e.type === 'request/state' && e.artifactId === artifactId && e.id === id ? [e.state] : []));
+
+test('a hand-over keeps only the brief in Ask history, and the full prompt still reaches the agent', async () => {
+  const owner = session('hand-over');
+  const record = daemon.store.create({ root: join(workspace, `r-${++n}`), type: 'design', owner, title: 'Poster' });
+  const prompt = takeOverPrompt(record, daemon.artifactView(record).typeTitle);
+  const brief = 'Spring sale\nKeep the date';
+  const text = `${brief}\n\n${prompt}`;
+  const logged = async (body: string, userText?: string) => {
+    const sent = await ask(record.id, body, userText);
+    return daemon.requests.of(record.id).find((entry) => entry.id === sent.id)?.text;
+  };
+  assert.equal(await logged(text, brief), brief);
+  const request = daemon.inbox.peek(sessionKeyOf(owner)!)[0]?.source?.requests[0];
+  assert.equal(request?.userText, brief);
+  assert.equal(request?.text, text);
+  assert.equal(await logged(text), text, 'a manually pasted prompt stays as typed');
+  assert.equal(await logged(text, 'Spring'), text, 'a shorter prefix cannot hide any of the brief');
+  assert.equal(await logged(prompt, ''), undefined, 'the prompt alone is not the person’s words');
+});
 
 test('a request is answered with its id, and its page and the event stream follow it by that id to done', async () => {
   const owner = session('follows');

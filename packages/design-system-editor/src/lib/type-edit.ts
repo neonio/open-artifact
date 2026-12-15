@@ -27,6 +27,11 @@ function withType(raw: RawTokens, patch: Json): RawTokens {
   return { ...raw, type: { ...node.rest, fonts: node.fonts, families: node.families, groups: node.groups, ...patch } };
 }
 
+/** Count entries, even ones with a duplicate name or unreadable size. */
+export function storedStyleCount(raw: RawTokens): number {
+  return typeNode(raw).groups.reduce<number>((n, group) => n + (isObject(group) && Array.isArray(group.styles) ? group.styles.length : 0), 0);
+}
+
 /** Every style name in use. */
 export function styleNames(raw: RawTokens): Set<string> {
   const names = new Set<string>();
@@ -224,6 +229,63 @@ export function hostedCandidates(stacks: readonly string[], fileFamilies: readon
   return [...out].sort();
 }
 
+/** A font name as one run of lowercase letters and digits, for comparing spellings (`Inter Display`, `InterDisplay`). */
+function compactName(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+
+/** Words a font file name adds after the family: weights, styles, widths, formats and version marks. */
+const FACE_WORDS = new Set([
+  'thin', 'hairline', 'extra', 'ultra', 'semi', 'demi', 'light', 'regular', 'roman', 'romans', 'book', 'normal', 'text',
+  'medium', 'bold', 'heavy', 'black', 'italic', 'italics', 'it', 'oblique', 'variable', 'var', 'vf', 'font', 'web',
+  'webfont', 'wght', 'wdth', 'slnt', 'opsz', 'ital', 'std', 'pro', 'standard', 'latin', 'ext', 'pt', 'v',
+]);
+
+/** The words of a font file name: split at separators and where a lowercase letter meets a capital. */
+function fileNameWords(fileName: string): string[] {
+  const base = fileName.replace(/^.*[/\\]/, '').replace(/\.[a-z0-9]+$/i, '').replace(/\[[^\]]*\]/g, '');
+  return base.split(/[-_\s.]+|(?<=[a-z0-9])(?=[A-Z])/).filter(Boolean);
+}
+
+/**
+ * The family among `families` (those the system already names) that a font file belongs to: its name with weight and
+ * style words taken off the end until what is left matches one. Quoted names never match.
+ */
+export function familyForFontFile(fileName: string, families: readonly string[]): string | undefined {
+  const words = fileNameWords(fileName);
+  for (let end = words.length; end > 0; end--) {
+    const stem = compactName(words.slice(0, end).join(''));
+    const family = families.find((name) => !/["']/.test(name) && compactName(name) === stem);
+    if (family) return family;
+    const word = words[end - 1]!.toLowerCase();
+    if (!FACE_WORDS.has(word) && !/^\d+$/.test(word)) return undefined;
+  }
+  return undefined;
+}
+
+/** The families the system names: the first family of each stack, and those of its font files. */
+export function namedFamilies(raw: RawTokens): string[] {
+  const node = typeNode(raw);
+  const stacks = Object.values(node.families).filter((stack): stack is string => typeof stack === 'string').map(firstFamily);
+  const files = (Array.isArray(node.fonts) ? node.fonts : []).flatMap((font) =>
+    font && typeof font === 'object' && typeof (font as { family?: unknown }).family === 'string' ? [(font as { family: string }).family] : []);
+  return [...new Set([...stacks, ...files].filter(Boolean))];
+}
+
+/**
+ * The families the text styles use that nothing provides: no font file, no system font, and not found among the
+ * hosted fonts (`unhosted` holds those looked up and missing). Each once, in the order the styles name them.
+ */
+export function familiesWithoutFiles(stacks: readonly string[], fileFamilies: readonly string[], systemFonts: readonly string[], unhosted: ReadonlySet<string>): string[] {
+  const candidates = new Set(hostedCandidates(stacks, fileFamilies, systemFonts));
+  const out: string[] = [];
+  for (const stack of stacks) {
+    const family = firstFamily(stack);
+    if (candidates.has(family) && unhosted.has(family) && !out.includes(family)) out.push(family);
+  }
+  return out;
+}
+
 /**
  * The `families` key for a picked family: the key whose stack starts with
  * it, else a new key holding `css` (the picker's stack with a fallback).
@@ -239,6 +301,19 @@ export function ensureFamily(raw: RawTokens, family: string, css: string): { raw
 
 /** The range a unitless line height is kept in. */
 export const LINE_HEIGHT_RANGE = { min: 0.5, max: 4 } as const;
+
+export type StyleLength = 'fontSize' | 'letterSpacing' | 'lineHeight';
+
+/** The floor for sizes is one CSS pixel at a 16px base. A line height without a unit is a ratio. */
+export function measurement(field: StyleLength, unit: string) {
+  if (field === 'letterSpacing') {
+    return unit === 'px' ? { unit, min: -20, max: 40, step: 0.5 } : { unit, min: -1, max: 2, step: 0.01 };
+  }
+  if (field === 'lineHeight' && !unit) return { unit, ...LINE_HEIGHT_RANGE, step: 0.05 };
+  const relative = unit === 'em' || unit === 'rem';
+  const px = relative ? 1 / 16 : unit === '%' ? 100 / 16 : 1;
+  return { unit, min: field === 'fontSize' ? px : 0, max: 9999, step: relative ? 0.05 : 1 };
+}
 
 /**
  * A typed line height held to its range when it has no unit (`10` → `4`),

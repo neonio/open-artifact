@@ -17,7 +17,6 @@ pub(crate) use cell_tables::is_shown as is_cell_table_shown;
 pub(super) mod duplicate;
 mod import;
 mod move_columns;
-pub(crate) mod into_sheet;
 mod sort;
 
 /// Whether an object's id is well formed: its kind (`ctb`, `cfm`, `rgr`, `plc`, `viw`, `vel`, …), `_`, a code
@@ -120,8 +119,6 @@ pub enum Edit {
         look: Option<import::Look>,
     },
     #[serde(rename_all = "camelCase")]
-    ImportTableIntoSheet { table: into_sheet::TableIntoSheet },
-    #[serde(rename_all = "camelCase")]
     DuplicateSheet {
         sheet_id: String,
         name: String,
@@ -158,11 +155,6 @@ pub fn read(edit: &Json) -> Option<Edit> {
     let edit: Edit = serde_json::from_value(edit.clone()).ok()?;
     if let Edit::ImportTableAsNewSheet { columns, .. } = &edit {
         if !columns.iter().all(import::ColumnToImport::is_readable) {
-            return None;
-        }
-    }
-    if let Edit::ImportTableIntoSheet { table } = &edit {
-        if !table.is_readable() {
             return None;
         }
     }
@@ -232,7 +224,6 @@ pub fn make(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, 
         Edit::ImportTableAsNewSheet { after_sheet, name, rows, header_rows, columns, .. } => {
             import::as_new_sheet(workbook, after_sheet, &name, &rows, header_rows, &columns, context.code)
         }
-        Edit::ImportTableIntoSheet { table } => into_sheet::into_sheet(workbook, &table, context.code),
         Edit::DuplicateSheet { sheet_id, name, placed_views } => {
             duplicate::duplicate(workbook, &sheet_id, &name, placed_views.as_ref(), context.code)
         }

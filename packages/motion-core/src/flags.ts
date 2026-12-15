@@ -1,29 +1,25 @@
 import { readRecordInput } from './json.ts';
 
-/** Features a host or a developer may turn off. */
-export interface VideoFlags {
-  /** Export a QuickTime Animation `.mov` that keeps a transparent background. */
-  movExport: boolean;
-  /** Put the score in the code export as a `.mid` file. */
-  midiExport: boolean;
-  /** Run the stage on the page's own origin instead of an opaque one. */
-  stageSameOrigin: boolean;
-  /** Other versions of a film: the strip above the player, the grid and the version menu. */
-  versions: boolean;
-  /** A film's other aspect ratios, shown and asked for from the strip. */
-  ratios: boolean;
-  /** After the agent changes the film, offer to undo what it changed. */
-  undoAgent: boolean;
-}
+/** Tools that need an explicit preference. Existing film data remains playable without these tools. */
+const optional = [
+  'versions', 'pages', 'ratios', 'shapeMenu',
+  'layers', 'titles', 'shapes', 'sceneCopy', 'hideScenes', 'trimScenes', 'splitScenes', 'moveScenes', 'transitions',
+  'timelineRows', 'musicRows', 'captionRows', 'workingCursor',
+  'addClips', 'trimClips', 'clipCaptions', 'soundFiles', 'restoreLinks', 'musicCheck',
+  'media', 'sources', 'controls', 'script', 'recording', 'voiceover',
+  'fontSlots', 'fetchFonts', 'colorRows',
+  'storyboard', 'answerLooks', 'lookFlashes', 'lookNotes', 'undoAgent', 'smoothRestart', 'phoneEditing',
+  'movExport', 'sceneExport', 'sourceExport',
+] as const;
 
-export const DEFAULT_VIDEO_FLAGS: VideoFlags = {
-  movExport: true,
-  midiExport: true,
-  stageSameOrigin: true,
-  versions: true,
-  ratios: true,
-  undoAgent: true,
-};
+const player = { midiExport: true, stageSameOrigin: true };
+
+export type VideoFlags = Record<keyof typeof player | typeof optional[number], boolean>;
+
+export const DEFAULT_VIDEO_FLAGS = {
+  ...player,
+  ...Object.fromEntries(optional.map((key) => [key, false])),
+} as VideoFlags;
 
 const FLAG_NAMES = Object.keys(DEFAULT_VIDEO_FLAGS) as (keyof VideoFlags)[];
 

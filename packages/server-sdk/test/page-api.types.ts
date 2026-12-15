@@ -1,6 +1,6 @@
 // Compile these as an SDK consumer, through the exported paths.
 import type { default as load, at } from '@openartifactsai/server-sdk/frame/imports';
-import type { FramePageRuntime, FrameDbError, FrameDocSnapshot, FrameDocumentChange } from '@openartifactsai/server-sdk/frame/page-api';
+import type { FramePageRuntime, FrameDbError, FrameDocSnapshot, FrameDocumentChange, PageHotHandoff, PageHotUpdate } from '@openartifactsai/server-sdk/frame/page-api';
 
 type Equal<A, B> = (<T>() => T extends A ? 1 : 2) extends (<T>() => T extends B ? 1 : 2) ? true : false;
 type Expect<T extends true> = T;
@@ -10,6 +10,7 @@ type Ref = ReturnType<Db['doc']>;
 type Query = Awaited<ReturnType<ReturnType<Db['collection']>['get']>>;
 type Lease = Awaited<ReturnType<Ref['acquire']>>;
 type Room = Extract<ReturnType<typeof at<'room'>>, { available: true }>;
+type Hot = FramePageRuntime['hot'];
 
 export type PageTypeChecks = [
   Expect<Equal<Awaited<ReturnType<typeof load<'db'>>>, DbImport>>,
@@ -23,5 +24,10 @@ export type PageTypeChecks = [
   Expect<Equal<ReturnType<Room['peers']>[number]['by'], string | null>>,
   Expect<Equal<ReturnType<typeof at<'self'>>, ReturnType<typeof at<'artifact'>>>>,
   Expect<Equal<ReturnType<typeof at<'unknown-service'>>['missingMethod'], unknown>>,
-  Expect<Equal<Awaited<ReturnType<FramePageRuntime['use']>>, Readonly<Record<string, unknown>> | null>>
+  Expect<Equal<Awaited<ReturnType<FramePageRuntime['use']>>, Readonly<Record<string, unknown>> | null>>,
+  Expect<Equal<NonNullable<Hot['from']>['handoff'], PageHotHandoff>>,
+  Expect<Equal<Hot['signal'], AbortSignal>>,
+  Expect<Equal<Parameters<Parameters<Hot['accept']>[0]>[0], PageHotUpdate>>,
+  Expect<Equal<PageHotUpdate['changed'], readonly string[] | null>>,
+  Expect<Equal<NonNullable<Parameters<Hot['restart']>[0]>['required'], 'hard-reload' | undefined>>
 ];

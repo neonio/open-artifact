@@ -11,13 +11,14 @@ import { copyText } from '../../lib/format.ts';
 import { t } from '../../lib/i18n.ts';
 import { attachFrame, embedded, frameLoaded } from '../bridge.ts';
 import { ask, checkWritten, frameShown, markPhase, newSession, retryBoot, startBlank } from '../actions.ts';
+import { placeToastsOver } from '../frame-toasts.ts';
 import { useAgentName, useCloud, useMayAsk, useRole } from '../hooks.ts';
 import { COVER_FADE_MS, addressWithoutThread, pageAddress, pageOriginOf, withBrief } from '../model.ts';
 import { alignSpin } from '../preboot.ts';
 import { pageBehindDialog } from '../page-inert.ts';
 import { snapshotOf } from '../snapshot.ts';
 import { useBoot, useShell } from '../store.ts';
-import { HandOverPicker, IdleApps, offersHandOver, useHandOverChoices } from './HandOver.tsx';
+import { HandOverPicker, IdleApps, offersHandOver, useHandOverChoices, useHandOverDraft } from './HandOver.tsx';
 
 /**
  * The page is on its way: the spinner of the page's skeleton (`index.html`), on the same clock, so one spinner turns
@@ -77,6 +78,7 @@ export function PageFrame() {
   const origin = pageOriginOf(boot.page, location.href);
   const ref = useCallback((element: HTMLIFrameElement | null): void => {
     attachFrame(element, origin);
+    placeToastsOver(element);
     if (element) markPhase('oa:frame-src');
   }, [origin]);
   const onLoad = (): void => {
@@ -84,6 +86,7 @@ export function PageFrame() {
     markPhase('oa:frame-load');
   };
   if (!src) return null;
+  const restricted = boot.pageKind === 'static' && Boolean(boot.sandbox);
   return (
     <>
       <iframe
@@ -91,9 +94,10 @@ export function PageFrame() {
         name={SHELL_FRAME_NAME}
         src={src}
         title={boot.title}
-        allow="clipboard-read; clipboard-write; fullscreen; translator; language-detector"
-        // A restricted static type's page (installed, or a project not trusted yet): no popups, no top navigation.
-        sandbox={boot.pageKind === 'static' && boot.sandbox ? boot.sandbox : undefined}
+        allow={restricted ? 'clipboard-read; clipboard-write; fullscreen; translator; language-detector' : 'clipboard-read; clipboard-write; fullscreen; translator; language-detector; microphone; camera; display-capture'}
+        // A restricted static type's page (installed, or a project not trusted yet): no popups, no top navigation, and
+        // no microphone, camera or screen to record.
+        sandbox={restricted ? boot.sandbox : undefined}
         onLoad={onLoad}
         inert={!ready || behind}
         className="absolute inset-0 size-full border-0 bg-surface"
@@ -107,7 +111,7 @@ export function PageFrame() {
 const WRITTEN_POLL_MS = 2000;
 
 /** The empty artifact's prompt, to copy by hand, under `label`. */
-function PromptToCopy({ label, prompt, onCopied }: { label: string; prompt: string; onCopied(): void }) {
+function PromptToCopy({ label, prompt, onCopied }: { label: string; prompt: string; onCopied(copied: boolean): void }) {
   return (
     <>
       <p className="mb-1.5 mt-5 text-xs text-fg-muted">{label}</p>
@@ -122,10 +126,7 @@ function PromptToCopy({ label, prompt, onCopied }: { label: string; prompt: stri
         <Button
           size="lg"
           icon={<Copy className="size-3.5" />}
-          onClick={async () => {
-            await copyText(prompt);
-            onCopied();
-          }}
+          onClick={async () => onCopied(await copyText(prompt))}
         >
           {t('copy')}
         </Button>
@@ -155,6 +156,7 @@ export function EmptyArtifact() {
   // Handing over is the owner's, on this computer.
   const hideAsk = !!boot.hideAsk;
   const choices = useHandOverChoices(!cloud && !owner && !hideAsk && role === 'owner');
+  const draft = useHandOverDraft();
   const [status, setStatus] = useState('');
   const [starting, setStarting] = useState(false);
   // What the person says it should be goes before the hand-over prompt, so the agent has something to build.
@@ -195,7 +197,7 @@ export function EmptyArtifact() {
       <div data-testid="empty-artifact" data-owned="" className="max-w-2xl px-8 py-10">
         <h2 className="mb-2 mt-0 text-base font-semibold">{t('emptyOwnedTitle', { agent })}</h2>
         <p className="mb-0 mt-0 text-fg-muted">{t(ownerLive ? 'emptyOwnedBody' : 'emptyOwnedOffline', { agent, harness })}</p>
-        {hideAsk ? null : <PromptToCopy label={t('emptyOtherSession')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />}
+        {hideAsk ? null : <PromptToCopy label={t('emptyOtherSession')} prompt={prompt} onCopied={(copied) => setStatus(t(copied ? 'promptCopied' : 'promptNotCopied'))} />}
         {startBlankButton ? <div className="mt-2.5 flex flex-wrap gap-2">{startBlankButton}</div> : null}
         {blank ? <p className="mb-0 mt-2 text-xs text-fg-muted">{t('emptyOrBlank')}</p> : null}
         {said}
@@ -243,7 +245,7 @@ export function EmptyArtifact() {
       {hideAsk ? null : offered ? (
         <>
           <p className="mb-1.5 mt-0 text-sm font-medium">{t('assignTo')}</p>
-          <HandOverPicker choices={choices} testid="empty-hand-over" size="lg" request={() => ({ text: prompt, shown: brief.trim() || t('emptyHandOverShown') })} />
+          <HandOverPicker draft={draft} choices={choices} testid="empty-hand-over" size="lg" request={() => ({ text: prompt, shown: brief.trim() || t('emptyHandOverShown') })} />
         </>
       ) : choices ? (
         <p data-testid="empty-no-session" className="mb-0 mt-0 text-xs text-fg-muted">
@@ -262,7 +264,7 @@ export function EmptyArtifact() {
         </div>
       ) : null}
       {blank ? <p className="mb-0 mt-2 text-xs text-fg-muted">{t('emptyOrBlank')}</p> : null}
-      {hideAsk ? null : <PromptToCopy label={t(cloud ? 'emptyPasteCloud' : 'emptyOrPaste')} prompt={prompt} onCopied={() => setStatus(t('promptCopied'))} />}
+      {hideAsk ? null : <PromptToCopy label={t(cloud ? 'emptyPasteCloud' : 'emptyOrPaste')} prompt={prompt} onCopied={(copied) => setStatus(t(copied ? 'promptCopied' : 'promptNotCopied'))} />}
       {said}
     </div>
   );
@@ -277,7 +279,7 @@ export function ProblemState() {
   const cloud = !!useCloud();
   // A snapshot view has no agent and no folder to name; only a cloud host hides Ask by role (elsewhere it shows as it always did).
   const snapshot = !!snapshotOf(boot);
-  const askable = (useMayAsk() || !cloud) && !snapshot;
+  const askable = (useMayAsk() || !cloud) && !boot.hideAsk && !snapshot;
   const problem = boot.problem || t('noPage');
   return (
     <div className="max-w-2xl px-8 py-10">

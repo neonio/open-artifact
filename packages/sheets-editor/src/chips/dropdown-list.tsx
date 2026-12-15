@@ -1,32 +1,17 @@
 import { useUiWindow } from '../kit/theme.tsx';
 import { Icon } from '../kit/icon.tsx';
 import * as React from 'react';
+import { useLayerFocusContext } from '../ui/repeated-key-guards.tsx';
 import { cleanOptionLabel, labelsOfPastedText } from './dropdown-pane-edits.ts';
-import {
-  withListCardIds,
-  ListRowTooltip,
-  ListRowLead,
-  ListRowLabel,
-  ListRowCaret,
-  ListRow,
-  ListSeparator,
-  useLastNonNull,
-  useListCardHover,
-  ListUnderCell,
-  PlainListBox,
-  OptionsListCard,
-  listRowIdOf,
-  highlightedOptionAnnouncement,
-  editCardHeadingAnnouncement,
-  withHighlightedRowIdOr,
-} from '../ui/list-under-cell.tsx';
+import { withListCardIds, ListRowTooltip, ListRowLead, ListRowLabel, ListRowCaret, ListRow, ListSeparator, useLastNonNull, useListCardHover, ListUnderCell, PlainListBox, OptionsListCard, listRowIdOf, highlightedOptionAnnouncement, editCardHeadingAnnouncement, withHighlightedRowIdOr, ListRowSizer } from '../ui/list-under-cell.tsx';
 import { CellChip } from '../grid/cell-drawing.tsx';
-import { cachedOptionChipColors } from '../format/cell-colors.ts';
+import { cachedOptionChipColors, NO_CELL_COLORS } from '../format/cell-colors.ts';
 import { dropdownPaneMessages } from '../i18n/format-labels.ts';
 import { optionListForCellLabel, addOptionText, optionAlreadyExistsText, dropdownOptionsForCellLabel } from '../i18n/chip-labels.ts';
 import { rightArrowToEditLabel, optionPlaceInListLabel, opensMoreRowsLabel, editCardHeadingLabel } from '../i18n/menu-labels.ts';
 import { optionIdOfMenuKey, menuItemKey, MAX_DROPDOWN_OPTIONS, optionMenuKey } from './dropdown-options.ts';
 import { IS_IOS_BROWSER } from '../grid/cell-drawing-values.ts';
+import { INTERACTIVE_SHEET_WORDS } from '../messages/line-groups.ts';
 import { isOptionLabelTaken } from './dropdowns.ts';
 import { isCopiedFromSheets } from '../clipboard/formats.ts';
 import { fieldInListAfterListChange, FieldInList } from '../ui/field-in-list.tsx';
@@ -37,6 +22,8 @@ import type { OptionMovedInDropdown, OptionsNamedInDropdown } from './dropdowns.
 import type { AnchorOnPage, ListboxIds } from './people-list-view.tsx';
 import type { DropdownListView } from '../view/page-view.ts';
 import type { CellId } from '../model/workbook.ts';
+import type { SheetController } from '../state/controller.ts';
+import type { ChatWithAgent } from '../agent/chat-with-agent.ts';
 import { USE_MOBILE_KEYBOARD_HIDE } from '../agent/added-to-message-notices.tsx';
 /** The list of a dropdown as drawn: the one open, or an empty one while the list shuts. */
 export interface DropdownListShown extends Omit<DropdownListView, 'ofCell'> {
@@ -83,7 +70,6 @@ export interface OptionCardOpenerProps {
 export interface DropdownListUnderCellProps {
   list: DropdownListView | null;
   anchor: AnchorOnPage;
-  cellElementId: string | null;
   isCardBeside: boolean;
   onRoomBesideMeasured: (hasRoomBeside: boolean) => void;
   onRowChosen: (rowKey: string) => void;
@@ -92,7 +78,6 @@ export interface DropdownListUnderCellProps {
   onOptionsNamed: (naming: OptionsNamedInDropdown, onDone: (listAfter: DropdownListView | null) => void) => void;
   onNewOptionNoLongerNamed: () => void;
   onOptionMoved: (move: OptionMovedInDropdown, onDone: (isDone: boolean) => void) => void;
-  onCaretGivenBack: () => void;
   onCardRowChosen: (rowKey: string) => void;
   onCardShut: () => void;
   onShut: (event: Event) => void;
@@ -156,8 +141,7 @@ export function dropdownListIds(list: DropdownListView): ListboxIds {
 export function DropdownListRowContent({ row, isCardBeside, hasCard }: DropdownListRowContentProps) {
   switch (row.kind) {
     case 'option':
-      return <><span className="flex min-w-0 flex-1"><CellChip optionPaints={cachedOptionChipColors(row.color)}><ListRowTooltip className="block">{row.label}</ListRowTooltip></CellChip></span>{hasCard &&
-            <span aria-hidden className="w-6 flex-none pointer-coarse:w-9" />}</>;
+      return <><span className="flex min-w-0 flex-1"><CellChip optionPaints={cachedOptionChipColors(row.color)}><ListRowTooltip className="block">{row.label}</ListRowTooltip></CellChip></span>{hasCard && <DropdownCardSpacer />}</>;
     case 'add':
       return <><ListRowLead icon="Add" /><ListRowLabel>{dropdownListRowWords(row)}</ListRowLabel></>;
     case 'addOption':
@@ -235,6 +219,13 @@ export function dropdownListWordsToSay(
   let isHighlightedForVoiceOver = dropdownListIdsForVoiceOver(list, isOnIos) !== null;
   return (!isOnIos || !isHighlightedForVoiceOver) && dropdownListSpokenWords(list, isHighlightedForVoiceOver && !doesGridHaveFocus);
 }
+
+export function openAboutInteractiveChart(store: Pick<SheetController, 'getView'>, chat: Pick<ChatWithAgent, 'openAboutChart'>, sheetId: string): void {
+  let { interactive, listedSheets } = store.getView(),
+    shownAt = listedSheets.findIndex(({ isShown }) => isShown);
+  if (interactive === null || listedSheets[shownAt]?.sheetId !== sheetId) return;
+  chat.openAboutChart(INTERACTIVE_SHEET_WORDS.interactive(), interactive.viewId, shownAt + 1);
+}
 export const DROPDOWN_LIST_ID = 'dropdown-list';
 export const dropdownListRowId = (row: DropdownMenuItem): string =>
   row.kind === 'option' ? `${DROPDOWN_LIST_ID}-option-${row.optionId}` : `${DROPDOWN_LIST_ID}-${row.kind}`;
@@ -248,6 +239,7 @@ export const firstDropdownListRowId = ({ rows: [row] }: Pick<DropdownListView, '
 export const NO_DROPDOWN_LIST: DropdownListShown = {
   cell: '',
   rows: [],
+  namesOfOptions: [],
   highlightedRow: null,
   card: null,
   haveOptionsCards: false,
@@ -255,6 +247,8 @@ export const NO_DROPDOWN_LIST: DropdownListShown = {
   isCardOfPointerAlone: false,
   isNewOptionBeingNamed: false,
   timesNewOptionAsked: 0,
+  inField: null,
+  chipGoneTo: null,
   ofCell: null,
   dropdownId: null,
 };
@@ -272,10 +266,11 @@ export const dropdownListRowWords = (row: DropdownMenuItem): string => {
       return opensMoreRowsLabel(dropdownPaneMessages.presets());
   }
 };
+
+export const DropdownCardSpacer = () => <span aria-hidden={!0} className="w-6 flex-none pointer-coarse:w-9" />;
+export const DROPDOWN_LIST_FILL_WIDTH = 'w-0 min-w-full';
 export const OptionCardOpener = ({ isOpen, onPressed }: OptionCardOpenerProps) =>
-  <button type="button" aria-hidden tabIndex={-1} data-popup-open={isOpen || undefined} className="ui-reset absolute inset-y-0.5 end-0.5 grid w-7 place-items-center rounded text-muted hover:bg-fill-ghost-hover hover:text-primary active:bg-fill-ghost-selected data-[popup-open]:bg-fill-ghost-selected data-[popup-open]:text-primary pointer-coarse:w-10 forced-colors:data-[popup-open]:outline-2 forced-colors:data-[popup-open]:-outline-offset-2 forced-colors:data-[popup-open]:outline-[color:Highlight] forced-colors:data-[popup-open]:outline-solid" onPointerDown={(event) => event.stopPropagation()} onClick={({ detail }) => {
-      if (detail <= 1) onPressed();
-    }}><Icon name="DotsHorizontal" size="sm" /></button>;
+  <button type="button" aria-hidden tabIndex={-1} data-popup-open={isOpen || undefined} className="ui-reset absolute inset-y-0.5 end-0.5 grid w-7 place-items-center rounded text-muted hover:bg-fill-ghost-hover hover:text-primary active:bg-fill-ghost-selected data-[popup-open]:bg-fill-ghost-selected data-[popup-open]:text-primary pointer-coarse:w-10 forced-colors:data-[popup-open]:outline-2 forced-colors:data-[popup-open]:-outline-offset-2 forced-colors:data-[popup-open]:outline-[color:Highlight] forced-colors:data-[popup-open]:outline-solid" onPointerDown={(event) => event.stopPropagation()} onClick={onPressed}><Icon name="DotsHorizontal" size="sm" /></button>;
 export const HELD_ROW_CLASSES = {
   className: 'data-[reorder=held]:opacity-70',
 };
@@ -332,7 +327,6 @@ export const DROPDOWN_ROW_HEIGHT_PX = 28;
 export const DropdownListUnderCell = React.memo(function ({
   list,
   anchor,
-  cellElementId,
   isCardBeside,
   onRoomBesideMeasured,
   onRowChosen,
@@ -341,11 +335,11 @@ export const DropdownListUnderCell = React.memo(function ({
   onOptionsNamed,
   onNewOptionNoLongerNamed,
   onOptionMoved,
-  onCaretGivenBack,
   onCardRowChosen,
   onCardShut,
   onShut,
 }: DropdownListUnderCellProps) {
+  let { giveHome: onCaretGivenBack } = useLayerFocusContext();
   let shownList: DropdownListShown = useLastNonNull(list) ?? NO_DROPDOWN_LIST;
   let isCardOpen = list !== null && list.card !== null;
   let rowKeys = list?.rows.map(menuItemKey).join() ?? null;
@@ -359,7 +353,10 @@ export const DropdownListUnderCell = React.memo(function ({
     setLastCardRow(cardRow);
     setIsCaretInOptionField(false);
   }
-  let isCardKeptOpen = React.useCallback(() => fieldInFocusRef.current !== null && fieldInFocusRef.current.ofOption !== null, []);
+  let isCardKeptOpen = React.useCallback(
+    () => fieldInFocusRef.current !== null && fieldInFocusRef.current.ofOption !== null,
+    [],
+  );
   let cardHover = useListCardHover({
     rowsListed: rowKeys,
     isOpen: isCardOpen,
@@ -367,12 +364,7 @@ export const DropdownListUnderCell = React.memo(function ({
     onShut: onCardShut,
     isKeptOpen: isCardKeptOpen,
   });
-  let {
-    onPointerInOrOut,
-    onRowsScrolled,
-    onCardRowPointedAt,
-    ...rowHandlers
-  } = dropdownListCardHandlers(
+  let { onPointerInOrOut, onRowsScrolled, onCardRowPointedAt, ...rowHandlers } = dropdownListCardHandlers(
     shownList,
     isCardBeside,
     cardHover,
@@ -398,7 +390,9 @@ export const DropdownListUnderCell = React.memo(function ({
   let optionRows = shownList.rows.filter((row) => row.kind === 'option');
   let whyOptionRefused = (optionId: string | null, label: string) => {
     if (isOptionLabelTaken(optionRows, optionId, label)) return optionAlreadyExistsText(label.trim());
-    return optionId === null && optionRows.length >= MAX_DROPDOWN_OPTIONS ? dropdownPaneMessages.mostOptionsReached() : null;
+    return optionId === null && optionRows.length >= MAX_DROPDOWN_OPTIONS
+      ? dropdownPaneMessages.mostOptionsReached()
+      : null;
   };
   let { ofCell, dropdownId } = shownList;
   let nameOptions = (optionId: string | null, labels: string[], onDone: (isDone: boolean) => void) => {
@@ -413,7 +407,8 @@ export const DropdownListUnderCell = React.memo(function ({
   };
   let optionFieldProps = (optionId: string | null) => ({
     asTyped: cleanOptionLabel,
-    namesPasted: (clipboard: DataTransfer) => labelsOfPastedText(clipboard.getData('text'), isCopiedFromSheets(clipboard.getData('text/html'))),
+    namesPasted: (clipboard: DataTransfer) =>
+      labelsOfPastedText(clipboard.getData('text'), isCopiedFromSheets(clipboard.getData('text/html'))),
     whyRefused: (label: string) => whyOptionRefused(optionId, label),
     onEntered: (labels: string[], onDone: (isThere: boolean) => void) => nameOptions(optionId, labels, onDone),
     onCaretChange(hasCaret: boolean, field: HTMLInputElement) {
@@ -453,7 +448,7 @@ export const DropdownListUnderCell = React.memo(function ({
   });
   let newOptionIndex = shownList.isNewOptionBeingNamed ? optionRows.length : null;
   React.useLayoutEffect(() => {
-    let listElement = pageDocument?.getElementById(DROPDOWN_LIST_ID) ?? null;
+    let listElement = pageDocument?.getElementById(DROPDOWN_LIST_ID)?.closest('[data-rows-that-scroll]') ?? null;
     if (newOptionIndex !== null && listElement !== null) listElement.scrollTop = listElement.scrollHeight;
   }, [newOptionIndex, pageDocument]);
   let rowsListRef = React.useRef<HTMLDivElement>(null);
@@ -480,58 +475,33 @@ export const DropdownListUnderCell = React.memo(function ({
     },
     roomKeptAtEnds: () => NO_ROOM_AT_LIST_ENDS,
   });
-  let isPressJudgedRef = React.useRef(false);
-  let notePressJudged = React.useCallback((isJudged: boolean) => {
-    isPressJudgedRef.current = isJudged;
-  }, []);
-  let rowPressProps: RowPressesInList = {
-    ofRow: reorder.ofRow,
-    pressOnRowItself(...pressArgs: Parameters<RowPressesInList['pressOnRowItself']>) {
-      if (!isPressJudgedRef.current) reorder.pressOnRowItself(...pressArgs);
-    },
-  };
   let { isRowHeld } = reorder;
   React.useEffect(() => {
     if (isRowHeld && isCardOpen) onCardShut();
   }, [isRowHeld, isCardOpen, onCardShut]);
   let cardOption = optionRows.find((option) => menuItemKey(option) === shownList.card?.ofRow);
-  return <><ListUnderCell id={DROPDOWN_LIST_ID} isOpen={list !== null} onPressJudged={notePressJudged} anchor={anchor} cellElementId={cellElementId} label={dropdownOptionsForCellLabel(shownList.cell)} className="w-[220px] max-h-[var(--available-height)]" mostHeightOfRows="252px" leastHeightOfRows={`${Math.min(mainRows.rows.length, 2) * DROPDOWN_ROW_HEIGHT_PX}px`} onShut={onShut} onRowsScrolled={onRowsScrolled} onRoomBesideMeasured={onRoomBesideMeasured} onPointerInOrOut={onPointerInOrOut} under={<>{shownList.isNewOptionBeingNamed &&
-              React.createElement(FieldInList, {
-                ...optionFieldProps(null),
-                key: dropdownId,
-                name: dropdownPaneMessages.optionName(),
-                value: '',
-                placeholder: dropdownPaneMessages.optionName(),
-                isForNew: true,
-                asChip: (typed: string) => ({
-                  paints: cachedOptionChipColors(colorForAddedOption(cleanOptionLabel(typed).trim(), optionRows)),
-                  isPillDrawn: typed.trim() !== '',
-                }),
-                doesPressAskForNext: ({ id }: Element) =>
-                  id ===
-                  dropdownListRowId({
-                    kind: 'addOption',
-                  }),
-                timesAsked: shownList.timesNewOptionAsked,
-                onOverWithoutKey: onNewOptionNoLongerNamed,
-                onLeftByKey: () => {
-                  onNewOptionNoLongerNamed();
-                  onCaretGivenBack();
-                },
-              })}{otherRows !== null &&
-              <>{otherRows.rows[0]?.kind !== 'addOption' && <ListSeparator />}<PlainListBox id={DROPDOWN_LIST_OTHERS_ID} label={dropdownPaneMessages.moreForDropdown()}><DropdownListRows {...shownList} {...otherRows} {...rowsProps} /></PlainListBox></>}</>}><div ref={rowsListRef} role="presentation"><DropdownListRows {...shownList} {...mainRows} {...rowsProps} reorder={canReorder ? rowPressProps : undefined} /></div></ListUnderCell>{list !== null &&
-        shownList.card !== null &&
-        (<OptionsListCard listId={DROPDOWN_LIST_ID} card={shownList.card} label={shownList.card.heading === undefined ? dropdownPaneMessages.presets() : editCardHeadingLabel(shownList.card.heading)} rowId={dropdownListRowIdOfKey(shownList.card.ofRow)} head={cardOption === undefined
-              ? undefined
-              : React.createElement(FieldInList, {
-                  ...optionFieldProps(cardOption.optionId),
-                  key: cardOption.optionId,
-                  name: dropdownPaneMessages.optionName(),
-                  value: cardOption.label,
-                  doesPressDropText: ({ id }: Element) => id === listRowIdOf(DROPDOWN_LIST_ID, `${cardOption.optionId} remove`),
-                  onLeftByKey: () => {
+  return <><ListUnderCell id={DROPDOWN_LIST_ID} isOpen={list !== null} anchor={anchor} label={dropdownOptionsForCellLabel(shownList.cell)} className="w-max min-w-[min(220px,var(--available-width,220px))] max-w-[min(400px,var(--sheet-room-across-for-list,220px))] max-h-[var(--available-height)]" leastWidth={220} mostHeightOfRows="252px" leastHeightOfRows={`${Math.min(mainRows.rows.length, 2) * DROPDOWN_ROW_HEIGHT_PX}px`} onShut={onShut} onRowsScrolled={onRowsScrolled} onRoomBesideMeasured={onRoomBesideMeasured} onPointerInOrOut={onPointerInOrOut} under={<div data-holds-list-box className={DROPDOWN_LIST_FILL_WIDTH}>{shownList.isNewOptionBeingNamed &&
+              (<FieldInList key={dropdownId} {...optionFieldProps(null)} name={dropdownPaneMessages.optionName()} value="" placeholder={dropdownPaneMessages.optionName()} isForNew asChip={(typed: string) => ({
+                    paints: cachedOptionChipColors(colorForAddedOption(cleanOptionLabel(typed).trim(), optionRows)),
+                    isPillDrawn: typed.trim() !== '',
+                  })} doesPressAskForNext={({ id }) =>
+                    id ===
+                    dropdownListRowId({
+                      kind: 'addOption',
+                    })} timesAsked={shownList.timesNewOptionAsked} onOverWithoutKey={onNewOptionNoLongerNamed} onLeftByKey={() => {
+                    onNewOptionNoLongerNamed();
                     onCaretGivenBack();
-                    onCardShut();
-                  },
-                })} cell={anchor} isBeside={isCardBeside} onRowChosen={onCardRowChosen} onRowPointedAt={onCardRowPointedAt} onPointerInOrOut={onPointerInOrOut} />)}</>;
+                  }} />)}{otherRows !== null &&
+              <>{otherRows.rows[0]?.kind !== 'addOption' && <ListSeparator />}<PlainListBox id={DROPDOWN_LIST_OTHERS_ID} label={dropdownPaneMessages.moreForDropdown()}><DropdownListRows {...shownList} {...otherRows} {...rowsProps} /></PlainListBox></>}</div>}><ListRowSizer><CellChip optionPaints={NO_CELL_COLORS}><span className="whitespace-pre">{shownList.namesOfOptions.join(`
+`)}</span></CellChip><DropdownCardSpacer /></ListRowSizer><div ref={rowsListRef} role="presentation" className={DROPDOWN_LIST_FILL_WIDTH}><DropdownListRows {...shownList} {...mainRows} {...rowsProps} reorder={canReorder ? reorder : undefined} /></div></ListUnderCell>{list !== null &&
+        shownList.card !== null &&
+        (<OptionsListCard listId={DROPDOWN_LIST_ID} card={shownList.card} label={shownList.card.heading === undefined
+              ? dropdownPaneMessages.presets()
+              : editCardHeadingLabel(shownList.card.heading)} rowId={dropdownListRowIdOfKey(shownList.card.ofRow)} head={cardOption === undefined
+              ? undefined
+              : (<FieldInList key={cardOption.optionId} {...optionFieldProps(cardOption.optionId)} name={dropdownPaneMessages.optionName()} value={cardOption.label} doesPressDropText={({ id }) =>
+                      id === listRowIdOf(DROPDOWN_LIST_ID, `${cardOption.optionId} remove`)} onLeftByKey={() => {
+                      onCaretGivenBack();
+                      onCardShut();
+                    }} />)} cell={anchor} isBeside={isCardBeside} onRowChosen={onCardRowChosen} onRowPointedAt={onCardRowPointedAt} onPointerInOrOut={onPointerInOrOut} />)}</>;
 });

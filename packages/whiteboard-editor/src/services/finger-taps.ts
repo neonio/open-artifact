@@ -5,6 +5,7 @@
  * notice says what happened when the history actually moved.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { useTool } from '../state/tool.ts';
 import { useSelection } from '../state/selection.ts';
 import { useHistory } from '../state/history.ts';
@@ -75,8 +76,8 @@ export function installFingerTaps(surface: HTMLElement): () => void {
     if (outcome === 'undo') undo();
     else redo();
     const after = useHistory.getState().redoDepth;
-    if (outcome === 'undo' && after > before) showGestureNotice('Last change undone');
-    else if (outcome === 'redo' && after < before) showGestureNotice('Last change redone');
+    if (outcome === 'undo' && after > before) showGestureNotice(uiText('Last change undone'));
+    else if (outcome === 'redo' && after < before) showGestureNotice(uiText('Last change redone'));
   };
   const onContextMenu = (event: MouseEvent): void => {
     if (performance.now() > swallowMenuUntil) return;

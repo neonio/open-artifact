@@ -137,6 +137,36 @@ describe('a source ZIP made into the documents of a motion artifact', () => {
     assert.equal(joinModule('shared-1-points.js', parts)?.text, big, 'joined, it is the module');
   });
 
+  test('source ZIP excerpts keep original file times on import and a second export', async () => {
+    const times = { 'harbor.mp4': { at: 3.25, dur: 1.6 }, 'late.mp4': { at: 25, dur: 1.2 } };
+    const data = Buffer.from('two views of one file');
+    const bundle = zipOf({
+      'cut.js': 'window.CUT = kit.scenes();',
+      'modules/scenes.json': SCENES,
+      'film.json': JSON.stringify({ title: 'Ferry', previews: times }),
+      'assets/harbor.mp4': data,
+      'assets/late.mp4': data,
+      'transcript.txt': 'The last ferry',
+    });
+    const made = await motionSourceArchive(bundle, 'ferry.zip');
+    assert.ok(made);
+    const { files } = archiveFiles(made.archive);
+    const film = decodeFilm([...files].flatMap(([name, bytes]) =>
+      name.startsWith('db/') ? [[name.slice(3, -5), JSON.parse(bytes.toString('utf8'))] as const] : []));
+    assert.equal(film.problems.length, 0);
+    const zipped = await buildSourceZip({
+      title: 'Ferry',
+      film,
+      readAsset: async () => data,
+      standalone: null,
+      fonts: [],
+    });
+    const next = archiveFiles(Buffer.from(await zipped.blob.arrayBuffer()));
+    assert.deepEqual(JSON.parse(text(next.files, 'film.json')!).previews, times);
+    assert.deepEqual(made.notes, []);
+    assert.ok(film.assets.every(asset => !asset.local && asset.ref === '_blob/' + sha32(data)));
+  });
+
   test("the Motion type's own export comes back as the film it was made from; the page, the score, the typefaces and the readme are made again", async () => {
     // The bakery film's documents, as its folder keeps them, with a module large enough to be stored in parts and an upload.
     const bakery = join(import.meta.dirname, '..', '..', '..', 'test-artifacts', 'motion', 'bakery', 'db');

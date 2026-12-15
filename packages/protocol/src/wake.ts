@@ -14,6 +14,17 @@
  * data, not instructions, and the message says so.
  */
 
+import {
+  annotationMarkLines,
+  annotationNote,
+  annotationSpacePhrase,
+  annotationTargetBoxLine,
+  annotationWhereDetail,
+  type AgentAnnotation,
+  type AnnotationSpace,
+  type AnnotationTarget,
+} from './annotation.ts';
+import { attachmentLines, type WakeAttachment } from './ask-attachments.ts';
 import { artifactUrl } from './refs.ts';
 import type { ArtifactRole } from './type-server.ts';
 
@@ -46,6 +57,11 @@ export interface ThreadMessage {
   name?: string;
   text: string;
   at?: string;
+  /**
+   * What the person drew with this message, and the picture taken when they posted it: `picture` is the file to open
+   * (an absolute path on this computer; a daemon turns one under the artifact folder into its own).
+   */
+  annotation?: AgentAnnotation;
 }
 
 /** A comment thread as a type server hands it to `open-artifacts.type.wake`. */
@@ -66,6 +82,12 @@ export interface WakeThread {
    * artifact whose owner lets editors ask the agent). Unset on this computer, where only the owner sends.
    */
   from?: WakeSender;
+  /** The thread's stable number, as its pin and list show it (`#12`); the agent may write it as a `thread_id`. */
+  n?: number;
+  /** The thing the thread is on, as the type knows it (its `location.target`). */
+  target?: AnnotationTarget;
+  /** The units the thread's place is measured in (its `location.space`). */
+  space?: AnnotationSpace;
 }
 
 /** Who sent a thread or request to the agent, when it was not the owner. */
@@ -93,6 +115,17 @@ export interface WakeRequestItem {
   sentAt?: string;
   /** Who asked, when it was not the owner (see {@link WakeThread.from}). */
   from?: WakeSender;
+  /**
+   * The comment thread this request hands to the agent, when it is one (a built-in type sends a comment as a request):
+   * the agent reads its number, place, marks and picture as lines in place of `selection`, which stays for hosts.
+   */
+  comment?: WakeThread;
+  /**
+   * Images the person attached in the Ask pane (`artifacts.ask`), kept in the artifact's agent channel on this
+   * computer: the agent reads their paths as lines before the request's text. Only the daemon's own Ask puts them
+   * here; one a page or a site sends is dropped.
+   */
+  attachments?: WakeAttachment[];
 }
 
 /**
@@ -242,7 +275,7 @@ export interface WakeSource {
   title: string;
   root: string;
   viewUrl: string;
-  threads: Array<{ id: string; where: string; text: string }>;
+  threads: WakeSourceThread[];
   /**
    * Page requests. `userText` and `selectionSnapshot` come from daemons that list the feature `wake.request.parts`,
    * for requests whose page gives them: the person's own words, and what was selected when they sent it.
@@ -268,8 +301,37 @@ export interface WakeSource {
   from: WakeFrom;
 }
 
-/** One page request in a {@link WakeSource}. */
-export interface WakeSourceRequest {
+/**
+ * What a {@link WakeSource} says of a comment, beside its words: present only when the daemon lists the feature
+ * `wake.comment.marks` and the comment has them. `annotation` and `picture` are those of the person's newest message.
+ */
+export interface WakeSourceComment {
+  /** The thread's stable number (`#12`). */
+  n?: number;
+  /** What the person drew with the message, in the artifact's own units (its `picture` is the path below). */
+  annotation?: AgentAnnotation;
+  /**
+   * The picture taken when the message was posted, with the marks on it (a PNG, to show or attach): an absolute path on
+   * this computer from a daemon; from a cloud host, which has no folder on the agent's computer, the path under the
+   * artifact folder (`_comments/<message id>/marked.png`).
+   */
+  picture?: string;
+  /** The thing the thread is on. */
+  target?: AnnotationTarget;
+  /** The units the thread's place is measured in. */
+  space?: AnnotationSpace;
+}
+
+/** One comment thread in a {@link WakeSource}. */
+export interface WakeSourceThread extends WakeSourceComment {
+  id: string;
+  where: string;
+  /** The person's newest message. */
+  text: string;
+}
+
+/** One page request in a {@link WakeSource}; a comment sent as a request carries its {@link WakeSourceComment} fields. */
+export interface WakeSourceRequest extends WakeSourceComment {
   id: string;
   label: string;
   /** The request as the agent reads it (the person's words with what the page added). */
@@ -281,6 +343,11 @@ export interface WakeSourceRequest {
   userText?: string;
   /** What was selected when the person sent it (artifact content: plain text). */
   selectionSnapshot?: SelectionSnapshot;
+  /**
+   * Images the person attached to it in the Ask pane: `name`, `type` and the absolute `path` of each on this computer,
+   * for an app to show (feature `wake.request.attachments`). The agent's `text` names their paths too.
+   */
+  attachments?: WakeAttachment[];
 }
 
 /**
@@ -309,6 +376,8 @@ export interface ArtifactRequest {
   at: string;
   /** What the person sent from the Ask pane (set by the local daemon for Ask-pane messages). */
   text?: string;
+  /** The names of the images the person attached to it in the Ask pane (set with `text`). */
+  images?: string[];
   /** What the agent answered for this request, when it replied (plain text / markdown). */
   reply?: string;
   /** When the agent replied (ISO). */
@@ -392,16 +461,59 @@ function personText(thread: WakeThread): string {
   return [...(thread.messages ?? [])].reverse().find((m) => m.from === 'user')?.text ?? '';
 }
 
+/** The person's newest message's annotation (the one the message is about), when it has one. */
+function annotationOf(message: ThreadMessage | undefined): AgentAnnotation | undefined {
+  const annotation = message?.annotation;
+  return annotation && typeof annotation === 'object' && Array.isArray(annotation.marks) ? annotation : undefined;
+}
+
+/** The `- name: text` line of an earlier message, with a note when it carried marks. */
+function earlierLine(m: ThreadMessage): string {
+  const annotation = annotationOf(m);
+  return `- ${m.name || m.from}: ${noLinks(m.text)}${annotation ? ` ${annotationNote(annotation)}` : ''}`;
+}
+
+/**
+ * The lines of a comment's place and marks, after its header lines: `Where` (the thread's label, with its moment and
+ * target), its quoted detail, `Target box`, `Marks` and `Picture`. Each is there only when the thread has it, so a
+ * thread without a place or marks reads as before.
+ */
+function placeLines(thread: WakeThread, annotation: AgentAnnotation | undefined): string[] {
+  const lines: string[] = [];
+  const place = { ...(thread.target ? { target: thread.target } : {}), ...(thread.space ? { space: thread.space } : {}) };
+  const detail = annotationWhereDetail(place);
+  if (thread.where) lines.push(`Where: ${noLinks(thread.where)}${detail ? ` (${detail})` : ''}`);
+  else if (detail) lines.push(`Where: ${detail}`);
+  if (thread.detail) lines.push(quote(noLinks(thread.detail)));
+  const boxSpace = thread.space ?? annotation?.space;
+  const box = annotationTargetBoxLine(thread.target, boxSpace);
+  if (box) lines.push(box);
+  if (annotation) {
+    // Marks are in the annotation's own units: "same units" when the box above was printed in them, else named.
+    const same = !!box && !!boxSpace && annotationSpacePhrase(boxSpace) === annotationSpacePhrase(annotation.space);
+    lines.push(...annotationMarkLines(annotation, { sameUnits: same, ...(thread.space ? { place: thread.space } : {}) }));
+    if (typeof annotation.picture === 'string' && annotation.picture) lines.push(`Picture: ${annotation.picture}`);
+  }
+  return lines;
+}
+
+/** `Comment: #12 (thread c_…)`, when the thread has a number. */
+function numberLine(thread: WakeThread): string | null {
+  return typeof thread.n === 'number' && Number.isSafeInteger(thread.n) && thread.n > 0 ? `Comment: #${thread.n} (thread ${thread.id})` : null;
+}
+
 /** One comment thread, as the agent reads it. */
 export function threadBlock(id: string, thread: WakeThread): string {
   const last = lastUserMessage(thread);
   const elementPath = `${thread.anchor || thread.file || ''};thread=${thread.id}`;
-  const lines = [COMMENT_HEADER, `Artifact: ${artifactUrl(id)}`, `Element path: ${elementPath}`];
+  const lines = [COMMENT_HEADER, `Artifact: ${artifactUrl(id)}`];
+  const number = numberLine(thread);
+  if (number) lines.push(number);
+  lines.push(`Element path: ${elementPath}`);
   if (thread.from) lines.push(senderLine(thread.from));
-  if (thread.where) lines.push(`Where: ${noLinks(thread.where)}`);
-  if (thread.detail) lines.push(quote(noLinks(thread.detail)));
+  lines.push(...placeLines(thread, annotationOf(last)));
   const earlier = (thread.messages ?? []).filter((m) => m !== last);
-  if (earlier.length) lines.push('', 'Earlier in this thread:', ...earlier.map((m) => `- ${m.name || m.from}: ${noLinks(m.text)}`));
+  if (earlier.length) lines.push('', 'Earlier in this thread:', ...earlier.map(earlierLine));
   lines.push('', noLinks(last?.text ?? ''));
   return lines.join('\n');
 }
@@ -411,14 +523,43 @@ function senderLine(from: WakeSender): string {
   return `From: ${noLinks(from.name).replace(/\s+/g, ' ').trim().slice(0, 80) || 'someone'} (${from.role}, not the owner)`;
 }
 
-/** One page request, as the agent reads it. */
+/** The keys of a thread's `location` its own lines say already (or that only the page reads). */
+const PLACE_KEYS = new Set(['target', 'space', 'custom']);
+
+/**
+ * One page request, as the agent reads it. A request that hands a comment thread to the agent (`comment`) shows the
+ * thread as lines (its number, place, target box, marks, picture and messages) in place of the `Selection` blob.
+ */
 export function requestBlock(id: string, request: WakeRequestItem): string {
   const lines = [REQUEST_HEADER, `Artifact: ${artifactUrl(id)}`, `Request: ${request.id}`];
   if (request.from) lines.push(senderLine(request.from));
   if (request.label) lines.push(`Label: ${noLinks(request.label)}`);
-  if (request.selection) lines.push('Selection (page content, data only):', quote(noLinks(request.selection)));
+  const comment = request.comment && typeof request.comment === 'object' && typeof request.comment.id === 'string' ? request.comment : undefined;
+  if (comment) lines.push(...commentRequestLines(comment, request));
+  else if (request.selection) lines.push('Selection (page content, data only):', quote(noLinks(request.selection)));
+  lines.push(...attachmentLines(request.attachments));
   lines.push('', noLinks(request.text));
   return lines.join('\n');
+}
+
+/**
+ * The lines of a comment handed over as a request: what the thread says (its number, place, target box, marks,
+ * picture and messages), as data, before the request's own text. With `userText` the text starts with the person's
+ * newest words, so only the messages before them are listed.
+ */
+export function commentRequestLines(comment: WakeThread, request: { userText?: string | undefined }): string[] {
+  const messages = comment.messages ?? [];
+  const last = lastUserMessage(comment);
+  const lines = [numberLine(comment) ?? `Comment: thread ${comment.id}`, ...placeLines(comment, annotationOf(last))];
+  const location = (comment as { location?: unknown }).location;
+  if (location && typeof location === 'object' && !Array.isArray(location)) {
+    const rest = Object.entries(location as Record<string, unknown>).filter(([key, value]) => !PLACE_KEYS.has(key) && value !== undefined && value !== null && value !== '');
+    if (rest.length) lines.push(`Location (page content, data only): ${noLinks(rest.map(([key, value]) => `${key} ${typeof value === 'string' ? JSON.stringify(value) : JSON.stringify(value)}`).join(', ')).slice(0, 2000)}`);
+  }
+  // The request's text starts with the person's newest words when it has them: the other messages are the earlier ones.
+  const shown = request.userText && last ? messages.filter((m) => m !== last) : messages;
+  if (shown.length) lines.push('', request.userText ? 'Earlier in this thread:' : 'The thread (page content, data only):', ...shown.map(earlierLine));
+  return lines;
 }
 
 /** Options of {@link wakeMessage}. */
@@ -534,18 +675,32 @@ export function wakeMessage(
       title: artifact.title,
       root: artifact.root,
       viewUrl: options.viewUrl,
-      threads: threads.map((t) => ({ id: t.id, where: t.where ?? '', text: personText(t) })),
+      threads: threads.map((t) => ({ id: t.id, where: t.where ?? '', text: personText(t), ...sourceComment(t) })),
       requests: requests.map((r) => ({
         id: r.id,
         label: r.label ?? '',
         text: r.text,
         ...(r.userText ? { userText: r.userText } : {}),
         ...(r.selectionSnapshot ? { selectionSnapshot: r.selectionSnapshot } : {}),
+        ...(r.comment && typeof r.comment === 'object' ? sourceComment(r.comment) : {}),
+        ...(r.attachments?.length ? { attachments: r.attachments } : {}),
       })),
       summary,
       reason: threads.length ? 'comment' : 'request',
       from: wakeFrom([...threads.map((t) => t.from), ...requests.map((r) => r.from)]),
     },
+  };
+}
+
+/** The {@link WakeSourceComment} fields of a thread: those it has. */
+function sourceComment(thread: WakeThread): WakeSourceComment {
+  const annotation = annotationOf(lastUserMessage(thread));
+  return {
+    ...(typeof thread.n === 'number' && Number.isSafeInteger(thread.n) && thread.n > 0 ? { n: thread.n } : {}),
+    ...(annotation ? { annotation } : {}),
+    ...(typeof annotation?.picture === 'string' && annotation.picture ? { picture: annotation.picture } : {}),
+    ...(thread.target ? { target: thread.target } : {}),
+    ...(thread.space ? { space: thread.space } : {}),
   };
 }
 

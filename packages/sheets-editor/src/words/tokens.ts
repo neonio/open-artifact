@@ -31,7 +31,7 @@ export interface PhraseFound<Meant> {
   wordCount: number;
 }
 export function wordPatternsOf(numberPattern: string, symbolGuard: string, numberToRewritePattern: string | null): WordPatterns {
-  let source = String.raw`(?<![\p{L}\p{N}])-?(?:${numberPattern})(?![\p{L}\p{N}])|[\p{L}\p{N}'’]+|(?:(?!\.\p{N})${symbolGuard}[^\s\p{L}\p{N}'’])+`;
+  let source = String.raw`(?<![\p{L}\p{N}])-?(?:${numberPattern})(?![\p{L}\p{N}])|(?:\p{L}\p{M}*|[\p{N}'’])+|(?:(?!\.\p{N})${symbolGuard}[^\s\p{L}\p{N}'’])+`;
   return {
     piece: new RegExp(source, 'gu'),
     pieceOrWSlash: new RegExp(String.raw`(?<![\p{L}\p{N}])[wW]\/[oO]?(?![\p{L}\p{N}])|${source}`, 'gu'),

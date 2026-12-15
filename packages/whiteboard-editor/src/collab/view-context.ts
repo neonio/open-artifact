@@ -16,6 +16,11 @@ import {
   type Box,
   type Camera,
   type ElementMeasures,
+  isDrawingStyle,
+  pickedWordsContext,
+  sanitizeShortLabel,
+  type DrawingStyle,
+  type PickedWords,
 } from '@openartifactsai/whiteboard-core';
 import type { TextEditTarget } from '../state/selection.ts';
 import { findBoardIssues, type BoardIssue } from './board-issues.ts';
@@ -86,6 +91,18 @@ export interface BoardViewContext {
   moving?: string[];
   /** The key for the agent's claim (`board/claim-<key>`). */
   claim: string;
+  /** The page open here, on a board with more than one. */
+  page?: string;
+  /** The layer picked in the one selected drawing: its place among the layers (0 at the back) and its id. */
+  part?: number;
+  partId?: { text: string };
+  /** The table cell picked in the selected table (`row/col`, URI-encoded), with no comment card open. */
+  cell?: string;
+  /** The words picked in the selected item, and where they start in its text, with no comment card open. */
+  words?: { text: string };
+  wordsAt?: number;
+  /** The style people pinned for the agent's next drawings. */
+  pinnedStyle?: DrawingStyle;
   /** Up to five problems measured in what the viewer sees, worst first. */
   issues?: BoardIssue[];
   /** How many more problems there are. */
@@ -110,6 +127,13 @@ export interface ViewContextInput {
   pin?: ViewContextPin;
   moving: readonly string[];
   claim: string;
+  /** The page open here, when the context names it. */
+  page?: string;
+  /** The layer picked in the selected drawing. */
+  picked?: { n: number; id: string };
+  /** The words or cell picked in the selected item. */
+  words?: PickedWords;
+  pinnedStyle?: DrawingStyle | false;
   dirty: boolean;
 }
 
@@ -117,9 +141,9 @@ function round(value: number): number {
   return Math.round(value);
 }
 
-/** The label of one item for the agent. */
+/** The label of one item for the agent (a picture's is its own alt text). */
 export function viewContextItem(element: BoardElement): ViewContextItem {
-  return { id: element.id, kind: element.type, label: normalizeCommentLabelText(elementPlainText(element), CONTEXT_LABEL_CHARS) };
+  return { id: element.id, kind: element.type, label: normalizeCommentLabelText(element.type === 'image' ? (element.alt ?? '') : elementPlainText(element), CONTEXT_LABEL_CHARS) };
 }
 
 /** UTF-8 size of a value as JSON. */
@@ -191,6 +215,10 @@ export function buildViewContext(input: ViewContextInput): BoardViewContext {
       : {}),
     ...(input.moving.length > 0 ? { moving: input.moving.slice(0, MAX_CONTEXT_SELECTED) } : {}),
     claim: input.claim,
+    ...(input.page !== undefined ? { page: input.page } : {}),
+    ...(input.editing === null && input.picked !== undefined ? { part: input.picked.n, partId: { text: sanitizeShortLabel(input.picked.id, CONTEXT_LABEL_CHARS) } } : {}),
+    ...(input.pin === undefined && input.words !== undefined ? pickedWordsContext(input.words) : {}),
+    ...(isDrawingStyle(input.pinnedStyle) ? { pinnedStyle: input.pinnedStyle } : {}),
     ...(issues.length > 0 ? { issues } : {}),
     ...(more > 0 ? { issuesMore: more } : {}),
     ...(input.dirty ? { dirty: true as const } : {}),

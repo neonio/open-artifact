@@ -9,6 +9,7 @@
  * version, read-only (`services/sync.ts`).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { HistoryCapability, HistoryNotice, HistoryVersion } from '@openartifactsai/runtime';
 import { toast } from '@openartifactsai/ui';
 import { create } from 'zustand';
@@ -89,14 +90,18 @@ export function toggleHistory(open = !useHistory.getState().open): void {
 
 /** A short label of a version for the preview bar. */
 function versionLabel(version: HistoryVersion | undefined, n: number): string {
-  if (!version) return `Version ${n}`;
-  const when = new Date(version.at).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
-  const who = version.author.kind === 'system' ? 'the original' : version.author.id === session().viewer.id ? 'you' : version.author.name;
-  return `Version ${n} · ${when} · by ${who}`;
+  if (!version) return uiFormat`Version ${n}`;
+  const when = new Date(version.at).toLocaleString(document.documentElement.lang || undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  const who = version.author.kind === 'system' ? uiText('the original') : version.author.id === session().viewer.id ? uiText('you') : version.author.name;
+  return uiFormat`Version ${n} \xb7 ${when} \xb7 by ${who}`;
 }
+
+let previewRequest = 0;
 
 /** Shows version `n` read-only (`null`: back to the current files). */
 export async function previewVersion(n: number | null): Promise<void> {
+  const request = ++previewRequest;
+  const current = () => request === previewRequest;
   if (n === null) {
     useHistory.setState({ previewing: null, previewLabel: '', loading: false });
     await exitPreview();
@@ -110,11 +115,13 @@ export async function previewVersion(n: number | null): Promise<void> {
   }
   useHistory.setState({ loading: true });
   try {
-    await enterPreview(n);
+    await enterPreview(n, current);
+    if (!current()) return;
     useHistory.setState({ previewing: n, previewLabel: versionLabel(version, n), loading: false });
   } catch (error) {
+    if (!current()) return;
     useHistory.setState({ loading: false });
-    toast.add({ title: `Could not open version ${n}`, description: error instanceof Error ? error.message : String(error) });
+    toast.add({ title: uiFormat`Could not open version ${n}`, description: error instanceof Error ? error.message : String(error) });
   }
 }
 
@@ -125,17 +132,17 @@ export async function restoreVersion(n: number, paths?: string[]): Promise<void>
   try {
     await previewVersion(null);
     const result = await history.restore(n, paths);
-    toast.add({ title: result.version === null ? 'Nothing to restore: the files already match' : `Restored version ${n}`, description: result.changed.length ? `${result.changed.length} files changed.` : undefined });
+    toast.add({ title: result.version === null ? uiText('Nothing to restore: the files already match') : uiFormat`Restored version ${n}`, description: result.changed.length ? uiFormat`${result.changed.length} files changed.` : undefined });
     void refresh();
   } catch (error) {
-    toast.add({ title: 'Could not restore', description: error instanceof Error ? error.message : String(error) });
+    toast.add({ title: uiText('Could not restore'), description: error instanceof Error ? error.message : String(error) });
   }
 }
 
 /** "Bring back": restores the viewer's lost change to one path. */
 export async function bringBack(notice: HistoryNotice): Promise<void> {
   if (useFiles.getState().readOnly && useFiles.getState().preview === null) {
-    toast.add({ title: 'You cannot change this design system' });
+    toast.add({ title: uiText('You cannot change this design system') });
     return;
   }
   await restoreVersion(notice.lost.n, [notice.path]);

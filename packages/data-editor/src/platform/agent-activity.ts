@@ -6,8 +6,9 @@
  * pause between two steps is not the end of its work).
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { create } from 'zustand';
-import type { AgentCapability, AgentStatus } from '@openartifactsai/runtime';
+import type { AgentCapability, AgentStatus, AgentView } from '@openartifactsai/runtime';
 import { watchAgentStatus } from '@openartifactsai/editor-kit';
 
 export type AgentActivity = 'unknown' | 'working' | 'idle';
@@ -23,9 +24,11 @@ export interface AgentActivityState {
   name: string;
   /** `false`: an idle agent is not woken by a request (it waits until the person next talks to it). */
   wakesIdle: boolean;
+  /** A new request for an already open page. */
+  place?: AgentView | null;
 }
 
-export const useAgentActivity = create<AgentActivityState>()(() => ({ activity: 'unknown', available: false, name: 'Agent', wakesIdle: true }));
+export const useAgentActivity = create<AgentActivityState>()(() => ({ activity: 'unknown', available: false, name: uiText('Agent'), wakesIdle: true }));
 
 /** Follows the agent's status into {@link useAgentActivity}; returns a stop function. */
 export function watchAgentActivity(agent: AgentCapability | null | undefined): () => void {
@@ -34,8 +37,16 @@ export function watchAgentActivity(agent: AgentCapability | null | undefined): (
     if (idleTimer !== undefined) clearTimeout(idleTimer);
     idleTimer = undefined;
   };
+  let first = true;
+  let previous: number | undefined;
   const stop = watchAgentStatus(agent, (status: AgentStatus) => {
-    useAgentActivity.setState({ available: status.available, name: status.name, wakesIdle: status.wakesIdle !== false });
+    const changed = status.shows?.n !== previous;
+    useAgentActivity.setState({
+      available: status.available, name: status.name, wakesIdle: status.wakesIdle !== false,
+      ...(first ? { place: null } : changed ? { place: status.shows ?? null } : {}),
+    });
+    first = false;
+    previous = status.shows?.n;
     if (status.busy && status.available) {
       clearIdle();
       useAgentActivity.setState({ activity: 'working' });

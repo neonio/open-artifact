@@ -4,6 +4,7 @@
  * the stop list (position, color, remove). Up to eight stops, at least two.
  */
 
+import { uiFormat, uiText } from '../../i18n/locale.ts';
 import { Minus, Plus, RotateCw } from 'lucide-react';
 import { useRef, useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 import { formatBackground, type Gradient } from '@openartifactsai/slides-core';
@@ -92,18 +93,18 @@ export function GradientEditor({ gradient, onChange, linearOnly = false }: Gradi
 
   return (
     <div className="flex flex-col gap-2">
-      <Line label="Style">
+      <Line label={uiText('Style')}>
         <SelectInput<'linear' | 'radial'>
-          aria-label="Gradient style"
+          aria-label={uiText('Gradient style')}
           value={radial ? 'radial' : 'linear'}
           options={[
-            { value: 'linear', label: 'Linear' },
-            { value: 'radial', label: 'Radial', disabled: linearOnly, reason: 'Linear gradients only here.' },
+            { value: 'linear', label: uiText('Linear') },
+            { value: 'radial', label: uiText('Radial'), disabled: linearOnly, reason: uiText('Linear gradients only here.') },
           ]}
           onChange={(type) => onChange(type === 'radial' ? { type, shape: 'ellipse', stops: gradient.stops } : { type, angle: gradient.angle ?? 180, stops: gradient.stops })}
         />
         <NumberInput
-          aria-label="Angle"
+          aria-label={uiText('Angle')}
           className="w-[76px] shrink-0"
           label={<RotateCw />}
           value={radial ? null : (gradient.angle ?? 180)}
@@ -113,7 +114,7 @@ export function GradientEditor({ gradient, onChange, linearOnly = false }: Gradi
           max={360}
           steppers={false}
           disabled={radial}
-          title={radial ? 'A radial gradient has no angle.' : undefined}
+          title={radial ? uiText('A radial gradient has no angle.') : undefined}
           onCommit={(v) => onChange({ ...gradient, angle: v ?? 180 })}
         />
       </Line>
@@ -125,7 +126,7 @@ export function GradientEditor({ gradient, onChange, linearOnly = false }: Gradi
               key={i}
               type="button"
               role="slider"
-              aria-label={`Stop ${i + 1} position`}
+              aria-label={uiFormat`Stop ${i + 1} position`}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(positions[i]!)}
@@ -146,17 +147,17 @@ export function GradientEditor({ gradient, onChange, linearOnly = false }: Gradi
           ))}
         </div>
       </div>
-      <Line label="Stops">
+      <Line label={uiText('Stops')}>
         <span className="flex-1" />
-        <IconButton size="sm" label="Add stop" icon={<Plus className="size-4" strokeWidth={1.5} />} disabled={gradient.stops.length >= MAX_STOPS} title={gradient.stops.length >= MAX_STOPS ? `${MAX_STOPS} stops at most.` : undefined} onClick={addStop} />
+        <IconButton size="sm" label={uiText('Add stop')} icon={<Plus className="size-4" strokeWidth={1.5} />} disabled={gradient.stops.length >= MAX_STOPS} title={gradient.stops.length >= MAX_STOPS ? uiFormat`${MAX_STOPS} stops at most.` : undefined} onClick={addStop} />
       </Line>
-      <div role="list" aria-label="Stops" className="flex flex-col gap-1.5">
+      <div role="list" aria-label={uiText('Stops')} className="flex flex-col gap-1.5">
         {gradient.stops.map((stop, i) => (
           <div key={i} role="listitem" className={cn('flex min-w-0 items-center gap-1.5 rounded-[8px]', i === selected && 'bg-chrome-hover')} onFocus={() => setSelected(i)}>
-            <NumberInput aria-label={`Stop ${i + 1} position`} className="w-[60px] shrink-0" value={Math.round(positions[i]!)} unit="%" min={0} max={100} steppers={false} onCommit={(v) => onChange(moveStop(gradient, i, v ?? positions[i]!))} />
+            <NumberInput aria-label={uiFormat`Stop ${i + 1} position`} className="w-[60px] shrink-0" value={Math.round(positions[i]!)} unit="%" min={0} max={100} steppers={false} onCommit={(v) => onChange(moveStop(gradient, i, v ?? positions[i]!))} />
             <div className="min-w-0 flex-1">
               <ColorField
-                aria-label={`Stop ${i + 1} color`}
+                aria-label={uiFormat`Stop ${i + 1} color`}
                 value={stop.color}
                 groups={groups}
                 onCommit={(color) => color && onChange({ ...gradient, stops: gradient.stops.map((s, j) => (j === i ? { ...s, color } : s)) })}
@@ -164,10 +165,10 @@ export function GradientEditor({ gradient, onChange, linearOnly = false }: Gradi
             </div>
             <IconButton
               size="sm"
-              label={`Remove stop ${i + 1}`}
+              label={uiFormat`Remove stop ${i + 1}`}
               icon={<Minus className="size-4" strokeWidth={1.5} />}
               disabled={gradient.stops.length <= MIN_STOPS}
-              title={gradient.stops.length <= MIN_STOPS ? `A gradient needs ${MIN_STOPS} color stops.` : undefined}
+              title={gradient.stops.length <= MIN_STOPS ? uiFormat`A gradient needs ${MIN_STOPS} color stops.` : undefined}
               onClick={() => removeStop(i)}
             />
           </div>

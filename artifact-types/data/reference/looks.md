@@ -1,5 +1,8 @@
 # Ready-made looks
 
+Check `designSystem` before replacing a look. An absent field tells you nothing about the person's choice.
+Read the saved document to see the actual colors and any adjustments to keep.
+
 Clay, Ocean and Meadow are looks a person can pick in the questions before a first build (`reference/questions.md`), or ask for by name. Each is a whole `dash/look` document. `set` it exactly as it stands, together with the page; every value has been tested to pass the dashboard's checks. The standard look has no document. The page uses the dashboard's tokens and names none of these colors, or the look can't be changed later. Say which look it has.
 
 Deleting the document drops the look, and so does a `set` of another one: it replaces the whole look, a design system's included, so read the document first and say what it replaces. A whole `set` or a `delete` also clears `tweaks`, the person's own style changes from the Style section, and only History brings them back, so say so if it has any.

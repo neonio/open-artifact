@@ -11,13 +11,15 @@ export interface StageRect {
 
 const stageBox = (): DOMRect => stageElement()?.getBoundingClientRect() ?? new DOMRect();
 
-/** A node's box in stage px, as seen: the frame's fit undone, a camera's zoom kept. */
-export function srect(node: Element | Range): StageRect {
-  const box = node.getBoundingClientRect();
+/** A box the browser reports, in stage px as seen: the frame's fit undone, a camera's zoom kept. */
+export function stageRectOf(box: DOMRectReadOnly): StageRect {
   const stage = stageBox();
   const k = stageSize.fit;
   return { x: (box.left - stage.left) / k, y: (box.top - stage.top) / k, w: box.width / k, h: box.height / k };
 }
+
+/** A node's box in stage px, as seen. */
+export const srect = (node: Element | Range): StageRect => stageRectOf(node.getBoundingClientRect());
 
 export const center =
   (node: Element | Range, dx: number = 0, dy: number = 0): (() => Point) =>

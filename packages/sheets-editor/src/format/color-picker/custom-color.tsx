@@ -1,6 +1,7 @@
 import { TextInput } from '../../kit/text-input.tsx';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 import { Tooltip } from '../../kit/tooltip.tsx';
+import { ColorPickerPanel } from '../border-pen-hover.tsx';
 import type { Color } from '@openartifactsai/sheets-core';
 import * as React from 'react';
 import { PAGE_BACKGROUND_COLORS, PAGE_TEXT_COLORS } from '../cell-colors.ts';
@@ -18,6 +19,21 @@ export interface ColorSample {
 export interface ColorSamplePreviewProps {
   sample: ColorSample;
   color: Color;
+}
+export interface CustomColorEditorProps {
+  /** The color, `#rrggbb`, chosen now; null when the color is not one of these. */
+  current: string | null;
+  /** The color the picker shows while none is chosen. */
+  seed: string;
+  sample: ColorSample;
+  /** What the editor shows under the picker. */
+  under: React.ReactNode;
+  onChosen: (color: Color) => void;
+}
+/** The control that had the caret before a press on the picker, to give it back when the mouse lets go. */
+interface CaretBack {
+  pointerId: number;
+  hadCaret: HTMLElement;
 }
 export interface CustomColorPickerProps {
   /** The color, `#rrggbb`, the picker starts at. */
@@ -149,4 +165,103 @@ export function CustomColorPicker(props: CustomColorPickerProps) {
           if (event.key === 'Enter' && !isComposingKey(event.nativeEvent)) commitHexTyped();
         }} /><Tooltip anchor={() => rootRef.current?.closest('[role=dialog]') ?? rootRef.current} open={isPointerDown || isSampleShown} side="right" align="start" sideOffset={8} className="p-xs" content={<ColorSamplePreview sample={sample} color={color} />} /></div>;
 }
+
+export function CustomColorEditor({ current, seed, sample, under, onChosen }: CustomColorEditorProps) {
+  let [committed, setCommitted] = React.useState(current),
+    [sampleHex, setSampleHex] = React.useState(current ?? seed),
+    [currentBefore, setCurrentBefore] = React.useState(current);
+  if (current !== currentBefore) (setCurrentBefore(current), setCommitted(current), setSampleHex(current ?? seed));
+  let isLeavingRef = React.useRef(!1);
+  React.useLayoutEffect(
+    () => (
+      (isLeavingRef.current = !1),
+      () => {
+        isLeavingRef.current = !0;
+      }
+    ),
+    [],
+  );
+  let [pointersDown, setPointersDown] = React.useState<number[]>([]),
+    isPointerDown = pointersDown.length > 0,
+    caretBackRef = React.useRef<CaretBack | null>(null),
+    [isSampleShown, setSampleShown] = React.useState(!1),
+    isSliderKeyHeldRef = React.useRef(!1),
+    panelRef = React.useRef<HTMLDivElement>(null),
+    notePointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+      if (((isLeavingRef.current = !1), (caretBackRef.current = null), event.button !== 0 || !isOutsideColorFields(event.target))) return;
+      let { pointerId } = event;
+      setPointersDown((pointerIds) => [...pointerIds, pointerId]);
+      let focused = event.currentTarget.ownerDocument.activeElement,
+        isFocusInDialog = event.currentTarget.closest('[role=dialog]')?.contains(focused) === !0;
+      if (event.pointerType === 'mouse' && focused instanceof HTMLElement && !isFocusInDialog)
+        caretBackRef.current = {
+          pointerId,
+          hadCaret: focused,
+        };
+    };
+  React.useEffect(() => {
+    let win = panelRef.current?.ownerDocument.defaultView ?? null;
+    if (!isPointerDown || win === null) return;
+    let notePointerUp = (event: PointerEvent) => {
+        if (event.type === 'pointermove' && event.buttons !== 0) return;
+        let { pointerId } = event;
+        if ((setPointersDown((pointerIds) => (pointerIds.includes(pointerId) ? pointerIds.filter((id) => id !== pointerId) : pointerIds)), caretBackRef.current?.pointerId !== pointerId)) return;
+        (caretBackRef.current.hadCaret.focus({
+          preventScroll: !0,
+        }),
+          (caretBackRef.current = null));
+      },
+      eventTypes = ['pointerup', 'pointercancel', 'pointermove'] satisfies (keyof WindowEventMap)[];
+    for (let eventType of eventTypes) win.addEventListener(eventType, notePointerUp);
+    return () => {
+      for (let eventType of eventTypes) win.removeEventListener(eventType, notePointerUp);
+    };
+  }, [isPointerDown]);
+  let noteSliderKey = (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (!isColorSlider(event.target) || !COLOR_SLIDER_KEY_PATTERN.test(event.key)) return;
+      ((isSliderKeyHeldRef.current = !0), setSampleShown(!0));
+    },
+    choose = (hex: string) => {
+      (setSampleHex(hex),
+        setCommitted(hex),
+        onChosen({
+          kind: 'rgb',
+          hex,
+        }));
+    };
+  return <><ColorPickerPanel ref={panelRef} value={committed} seed={seed} onValueChange={(hex) => setSampleHex(normalizeHexColor(hex ?? '') ?? committed ?? seed)} onValueCommitted={(hex) => {
+          let taken = isLeavingRef.current ? null : normalizeHexColor(hex);
+          if (taken === null) setSampleHex(committed ?? seed);
+          else choose(taken);
+        }} onPointerDownCapture={notePointerDown} onKeyDownCapture={noteSliderKey} onKeyDown={(event) => {
+          let { target } = event;
+          if (event.key === 'Tab' && target instanceof HTMLInputElement && !isColorSlider(target)) {
+            let typed = normalizeHexColor(target.value);
+            if (typed !== null && typed !== committed) choose(typed);
+          }
+          if (event.key !== 'Tab' && event.key !== 'Escape') event.stopPropagation();
+          if (!isColorSlider(event.target)) return;
+          if (event.key !== 'Escape' || !isSampleShown || isPointerDown || isSliderKeyHeldRef.current) return;
+          (event.preventDefault(), event.stopPropagation(), setSampleShown(!1));
+        }} onKeyUp={(event) => {
+          if (COLOR_SLIDER_KEY_PATTERN.test(event.key)) isSliderKeyHeldRef.current = !1;
+        }} onFocusCapture={({ target }) => {
+          ((isLeavingRef.current = !1), setSampleShown(isColorSlider(target) && target.matches(':focus-visible')));
+        }} onBlurCapture={(event) => {
+          if (
+            ((isLeavingRef.current = event.relatedTarget !== null || event.target.ownerDocument.hasFocus()),
+            (isSliderKeyHeldRef.current = !1),
+            !event.currentTarget.contains(event.relatedTarget))
+          )
+            setSampleShown(!1);
+        }}>{under}</ColorPickerPanel><Tooltip anchor={() => panelRef.current?.closest('[role=dialog]') ?? panelRef.current} open={isPointerDown || isSampleShown} side="right" align="start" sideOffset={8} className="p-xs" content={<ColorSamplePreview sample={sample} color={{
+            kind: 'rgb',
+            hex: sampleHex,
+          }} />} /></>;
+}
 export const clampToRange = (min: number, value: number, max: number): number => Math.min(max, Math.max(min, value));
+export const COLOR_SLIDER_KEY_PATTERN = /^(Arrow|Page|Home|End)/;
+export const isColorSlider = (target: EventTarget | null) =>
+  target instanceof Element && target.matches('[role=slider], input[type=range]');
+export const isOutsideColorFields = (target: EventTarget | null) =>
+  target instanceof Element && target.closest('input:not([type=range]), button') === null;

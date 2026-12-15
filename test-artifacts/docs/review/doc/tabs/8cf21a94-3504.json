@@ -1,0 +1,165 @@
+{
+  "rev": 3,
+  "blocks": [
+    {
+      "id": "djco06n4y4j.1",
+      "type": "paragraph",
+      "attrs": {
+        "heading": 1
+      },
+      "inline": [
+        {
+          "id": "djco06n4y4j.2",
+          "text": "Bike library pilot"
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.20",
+      "type": "paragraph",
+      "inline": [
+        {
+          "id": "djco06n4y4j.21",
+          "text": "Keep "
+        },
+        {
+          "id": "djco06n4y4j.26",
+          "text": "two extra bikes",
+          "suggest": {
+            "id": "sg_196229a259f1",
+            "op": "del"
+          }
+        },
+        {
+          "id": "djco06n4y4j.216",
+          "text": "three extra bikes",
+          "suggest": {
+            "id": "sg_196229a259f1",
+            "op": "ins"
+          }
+        },
+        {
+          "id": "djco06n4y4j.41",
+          "text": " at the station on Friday."
+        },
+        {
+          "id": "djco06n4y4j.67",
+          "atom": "footnote",
+          "attrs": {
+            "footnote": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.68",
+      "type": "paragraph",
+      "attrs": {
+        "heading": 2
+      },
+      "inline": [
+        {
+          "id": "djco06n4y4j.69",
+          "text": "First week"
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.79",
+      "type": "embed",
+      "attrs": {
+        "ref": "node/8616f55b-7133-4e3c-bf35-d418397e8a8f",
+        "caption": "Sample checkout log · five weekdays"
+      }
+    },
+    {
+      "id": "djco06n4y4j.123",
+      "type": "list",
+      "attrs": {
+        "kind": "bullet"
+      },
+      "children": [
+        {
+          "id": "djco06n4y4j.80",
+          "type": "listItem",
+          "attrs": {
+            "toggle": true
+          },
+          "children": [
+            {
+              "id": "djco06n4y4j.81",
+              "type": "paragraph",
+              "inline": [
+                {
+                  "id": "djco06n4y4j.82",
+                  "text": "How we counted"
+                }
+              ]
+            },
+            {
+              "id": "djco06n4y4j.96",
+              "type": "paragraph",
+              "inline": [
+                {
+                  "id": "djco06n4y4j.97",
+                  "text": "Each checkout counts once."
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.124",
+      "type": "paragraph",
+      "attrs": {
+        "heading": 2
+      },
+      "inline": [
+        {
+          "id": "djco06n4y4j.125",
+          "text": "Borrowing a bike"
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.141",
+      "type": "embed",
+      "attrs": {
+        "ref": "node/4fea8cd4-9a57-4feb-b201-30b8c4356ef1",
+        "caption": "Borrowing a bike in three steps"
+      }
+    },
+    {
+      "id": "djco06n4y4j.142",
+      "type": "paragraph",
+      "inline": [
+        {
+          "id": "djco06n4y4j.143",
+          "text": "Review the return policy before opening."
+        }
+      ]
+    },
+    {
+      "id": "djco06n4y4j.183",
+      "type": "paragraph",
+      "attrs": {
+        "footnote": 1
+      },
+      "inline": [
+        {
+          "id": "djco06n4y4j.184",
+          "text": "The pilot used a single station."
+        }
+      ]
+    }
+  ],
+  "suggestions": {
+    "sg_196229a259f1": {
+      "by": "owner",
+      "at": "2026-12-12T16:49:29.856Z",
+      "via": "agent"
+    }
+  }
+}

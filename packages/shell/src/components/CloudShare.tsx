@@ -202,19 +202,19 @@ export const ROW = 'flex min-h-12 items-center gap-3 py-1';
 export const PILL = 'px-3 text-[13px]';
 
 /** "Copy link", then "Copied" in green for a moment. */
-export function CopyLinkButton({ which, url, share }: { which: string; url: string; share: Pick<ShareActions, 'copied' | 'copy'> }) {
+export function CopyLinkButton({ which, url, share, label, primary }: { which: string; url: string; label?: string; primary?: boolean; share: Pick<ShareActions, 'copied' | 'copy'> }) {
   const copied = share.copied === which;
   return (
     <Button
       size="lg"
-      variant="soft"
+      variant={primary ? "primary" : "soft"}
       icon={copied ? <Check className="size-3.5" /> : <Link className="size-3.5" />}
       className={PILL}
       tone={copied ? 'success' : undefined}
       disabled={!url}
       onClick={() => share.copy(which, url)}
     >
-      {copied ? t('copied') : t('copyLink')}
+      {copied ? t('copied') : label ?? t('copyLink')}
     </Button>
   );
 }
@@ -244,7 +244,7 @@ export function selectTrigger(label: string, props: Record<string, unknown> = {}
 export function LinkRow({ role, view, share, manage = true }: { role: ShareRole; view: ShareView; share: ShareActions; manage?: boolean }) {
   const layers = useContext(LayersContext);
   const link = view.links[role];
-  if (!link) return null;
+  if (!link || (!manage && (!link.on || !link.url))) return null;
   const tailnet = view.lan && view.tailnet ? view.tailnet.links[role] : undefined;
   const items: PanelMenuItem[] = [
     ...(link.on && tailnet
@@ -340,7 +340,7 @@ export function MemberRow({
 }) {
   const layers = useContext(LayersContext);
   const label = member.kind === 'domain' ? t('memberDomain', { domain: member.label.replace(/^@/, '') }) : member.label;
-  const off = memberOff(member, kinds);
+  const off = memberOff(member, kinds) ?? (member.inactive ? 'inactiveGrant' : null);
   const sub = off ? t(off) : member.pending ? t('memberPending') : member.kind === 'group' ? t('memberGroup') : member.email && member.email !== member.label ? member.email : '';
   const picture =
     member.kind === 'domain' ? <Circle dim={!!off}><Building2 className="size-4" /></Circle>

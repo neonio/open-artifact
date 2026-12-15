@@ -1,3 +1,4 @@
+import { streamOfChunks } from '../store/paged-load.ts';
 import type { XlsxFileAnswer } from '@openartifactsai/sheets-core';
 /** A file to put in a zip archive: its path and its text. */
 export interface ZipFileText {
@@ -87,7 +88,7 @@ export function deflateRawCompressor(): ZipCompressor | null {
     return null;
   }
   return async (bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array> => {
-    let stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'));
+    let stream = streamOfChunks([bytes]).pipeThrough(new CompressionStream('deflate-raw'));
     return new Uint8Array(await new Response(stream).arrayBuffer());
   };
 }
@@ -121,3 +122,4 @@ export const zipXlsxParts = ({ parts }: Pick<XlsxFileAnswer, 'parts'>, compress:
     ),
     compress,
   );
+

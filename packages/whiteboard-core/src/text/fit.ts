@@ -13,6 +13,7 @@ import { MIN_ELEMENT_SIZE, TEXT_LINE_HEIGHT, TEXT_SIZE_STYLES,
   textStyleForSize, type BoardContent, type BoardElement, type BoxGeometry, type NoteElement, type ShapeElement, type ShapeKind, type TextAlign, type TextElement, type BoardTextSize } from '../schema.ts';
 import { elementLayoutBox, type ElementMeasures } from '../geometry.ts';
 import { shapeTextInsets } from '../shape-paths.ts';
+import { createFormFit } from './fit-forms.ts';
 import { growthMeetsNeighbor, grownSizeMeetsNeighbor } from './grow-room.ts';
 import { hasBlankText, lineSpanStyles, lineSpanText, textLinesWithHang, type HungTextLine, type TextLine, type TextRunStyle } from './markup.ts';
 import { DEFAULT_TEXT_STYLE, measureRunsWidth, measureTextBlock, textWidthWithListMarker } from './measure.ts';
@@ -182,15 +183,8 @@ interface MeasuredLine {
   pieces: MeasuredPiece[];
 }
 
-/**
- * The size a box needs for its text, starting from `w`×`h` and only
- * growing: wider for its widest word (per `fit.word`), taller for its
- * wrapped lines. Repeats until the size settles, since insets depend on it.
- */
-export function fitBoxToText(element: FittableText, w: number, h: number, fit: FitMode): { w: number; h: number } {
-  if (hasBlankText(element)) return { w, h };
-  const { px } = textStyleOf(element.size);
-  const measure = (runs: readonly TextRunStyle[]): number => measureRunsWidth(runs, element.size, fit.exact);
+function measurePieces(element: MeasurableText, exact: boolean) {
+  const measure = (runs: readonly TextRunStyle[]): number => measureRunsWidth(runs, element.size, exact);
   const spaceCache = new Map<TextRunStyle['italic'], number>();
   const spaceWidth = (italic: TextRunStyle['italic']): number => {
     if (!spaceCache.has(italic)) spaceCache.set(italic, measure([{ text: 'a a', italic }]) - measure([{ text: 'aa', italic }]));
@@ -200,24 +194,13 @@ export function fitBoxToText(element: FittableText, w: number, h: number, fit: F
     hang: line.hang,
     pieces: splitWordPieces(line, splitBreakableWords).map(({ runs, spaced }) => ({ runs, ww: measure(runs), gap: spaced === undefined ? 0 : spaceWidth(spaced) })),
   }));
-  for (let pass = 0; pass < 8; pass++) {
-    const next = fitBoxToTextOnce(element.kind ?? 'rect', w, h, fit, px, lines, measure);
-    if (next.w === w && next.h === h) break;
-    [w, h] = [next.w, next.h];
-  }
-  return { w, h };
+  return { lines, measure };
 }
 
-/** One pass of {@link fitBoxToText} at the current size. */
-function fitBoxToTextOnce(kind: ShapeKind, w: number, h: number, fit: FitMode, px: number, lines: readonly MeasuredLine[], measure: (runs: readonly TextRunStyle[]) => number): { w: number; h: number } {
-  const insets = shapeTextInsets(kind, w, h);
-  const [innerX, innerY] = [1 - insets.left - insets.right, 1 - insets.top - insets.bottom];
-  const round = fit.exact ? (value: number): number => value : Math.ceil;
-  const width =
-    fit.word === undefined ? w : Math.max(w, Math.min(MAX_AUTO_FIT_BOX.w, round((Math.max(...lines.flatMap((line) => line.pieces.map((piece) => line.hang + piece.ww))) + fit.word) / innerX)));
+function wrappedLines(lines: readonly MeasuredLine[], measure: (runs: readonly TextRunStyle[]) => number, available: number): number {
   let lineCount = 0;
   for (const line of lines) {
-    const room = width * innerX - fit.line - line.hang;
+    const room = available - line.hang;
     let cursor = 0;
     lineCount += 1;
     for (const { runs, ww: pieceWidth, gap } of line.pieces) {
@@ -236,6 +219,40 @@ function fitBoxToTextOnce(kind: ShapeKind, w: number, h: number, fit: FitMode, p
       }
     }
   }
+  return lineCount;
+}
+
+/** Visual lines, including hard breaks, list indentation and long words. */
+export function wrappedTextLines(text: Pick<TextElement, 'text' | 'size' | 'wrap'>): number {
+  const { lines, measure } = measurePieces(text, true);
+  return wrappedLines(lines, measure, text.wrap ?? Infinity);
+}
+
+/**
+ * The size a box needs for its text, starting from `w`×`h` and only
+ * growing: wider for its widest word (per `fit.word`), taller for its
+ * wrapped lines. Repeats until the size settles, since insets depend on it.
+ */
+export function fitBoxToText(element: FittableText, w: number, h: number, fit: FitMode): { w: number; h: number } {
+  if (hasBlankText(element)) return { w, h };
+  const { px } = textStyleOf(element.size);
+  const { lines, measure } = measurePieces(element, fit.exact);
+  for (let pass = 0; pass < 8; pass++) {
+    const next = fitBoxToTextOnce(element.kind ?? 'rect', w, h, fit, px, lines, measure);
+    if (next.w === w && next.h === h) break;
+    [w, h] = [next.w, next.h];
+  }
+  return { w, h };
+}
+
+/** One pass of {@link fitBoxToText} at the current size. */
+function fitBoxToTextOnce(kind: ShapeKind, w: number, h: number, fit: FitMode, px: number, lines: readonly MeasuredLine[], measure: (runs: readonly TextRunStyle[]) => number): { w: number; h: number } {
+  const insets = shapeTextInsets(kind, w, h);
+  const [innerX, innerY] = [1 - insets.left - insets.right, 1 - insets.top - insets.bottom];
+  const round = fit.exact ? (value: number): number => value : Math.ceil;
+  const width =
+    fit.word === undefined ? w : Math.max(w, Math.min(MAX_AUTO_FIT_BOX.w, round((Math.max(...lines.flatMap((line) => line.pieces.map((piece) => line.hang + piece.ww))) + fit.word) / innerX)));
+  const lineCount = wrappedLines(lines, measure, width * innerX - fit.line);
   return { w: width, h: Math.max(h, Math.min(MAX_AUTO_FIT_BOX.h, round((lineCount * px * TEXT_LINE_HEIGHT + fit.tall) / innerY))) };
 }
 
@@ -333,18 +350,19 @@ export function widenTextWrapToFit(text: TextElement): TextElement {
  * The page calls it only once its fonts have loaded (and resets metrics
  * then); before that, raw content should be shown as is.
  */
-export function createFontFitContent(): (raw: BoardContent) => BoardContent {
+export function createFontFitContent(): (raw: BoardContent, userEdit?: boolean) => BoardContent {
+  const spaceForms = createFormFit(wrappedTextLines);
   const fitCache = new WeakMap<ShapeElement, ShapeElement>();
   let unchangedById = new Map<string, ShapeElement>();
   let lastRaw: BoardContent | undefined;
   let lastFitted: BoardContent | undefined;
-  return (raw) => {
+  return (raw, userEdit = false) => {
     if (raw === lastRaw && lastFitted !== undefined) return lastFitted;
     const previousById = unchangedById;
     unchangedById = new Map();
-    const elements = raw.elements.map((element): BoardElement => {
+    const sized = raw.elements.map((element): BoardElement => {
       if (element.type === 'text') return widenTextWrapToFit(element);
-      if (element.type !== 'shape' || persistedElementByDerived.has(element)) return element;
+      if (element.type !== 'shape' || persistedElementByDerived.has(element) || (raw.meeting && Object.hasOwn(raw.meeting.managed, element.id))) return element;
       const prior = previousById.get(element.id);
       const sameLayout =
         prior !== undefined &&
@@ -365,6 +383,7 @@ export function createFontFitContent(): (raw: BoardContent) => BoardContent {
       else if (!blocked) unchangedById.set(element.id, element);
       return fitted;
     });
+    const elements = spaceForms(raw, sized, userEdit);
     lastRaw = raw;
     lastFitted = elements.some((element, index) => element !== raw.elements[index]) ? { ...raw, elements } : raw;
     return lastFitted;

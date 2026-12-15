@@ -93,7 +93,7 @@ fn sheet_of(op: &Op) -> Option<&str> {
         | Op::DeleteColumns { sheet_id, .. }
         | Op::UndeleteRows { sheet_id, .. }
         | Op::UndeleteColumns { sheet_id, .. }
-        | Op::DeleteSheet { sheet_id }
+        | Op::DeleteSheet { sheet_id, .. }
         | Op::SetCellFormats { sheet_id, .. }
         | Op::MergeCells { sheet_id, .. }
         | Op::UnmergeCells { sheet_id, .. }
@@ -138,7 +138,7 @@ fn changes_the_sheet(op: &Op) -> bool {
 
 /// Whether any protection of the workbook is held against the person.
 fn is_any_held(workbook: &Workbook, person: Option<&Person>) -> bool {
-    workbook.sheets.iter().any(|s| s.protections.values().any(|(_, p)| Person::is_kept_out(person, &p.editors)))
+    workbook.sheets.iter().chain(&workbook.deleted_sheets).any(|s| s.protections.values().any(|(_, p)| Person::is_kept_out(person, &p.editors)))
 }
 
 /// Checks the operations, in order, against the protections held against the person: the refusal of the first one
@@ -288,6 +288,11 @@ fn check_op(
         (!guards.is_empty()).then_some((sheet, guards))
     };
     match op {
+        // A sheet brought back with protections held against the person: as deleting it is.
+        Op::UndeleteSheet { sheet_id } => {
+            let Some(sheet) = workbook.deleted_sheets.iter().find(|s| s.id == *sheet_id) else { return Ok(None) };
+            return if guards(bases, sheet, sheet, person).is_empty() { Ok(None) } else { Err(SHEET) };
+        }
         Op::SetSheetSettings { sheets } => {
             for set in sheets {
                 let Some((_, guards)) = guards_of(&set.sheet_id) else { continue };

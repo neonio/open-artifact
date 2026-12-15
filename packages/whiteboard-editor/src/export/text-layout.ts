@@ -13,23 +13,28 @@
  * so tests can lay out text without a canvas.
  */
 
-import type { InlineToken } from '@openartifactsai/whiteboard-core';
+import { LINE_MARKS, type InlineToken, type LineMarked } from '@openartifactsai/whiteboard-core';
 import { BOARD_MONO_FONT_STACK, boardFont } from '../lib/fonts.ts';
 
 /** The kind of an inline span (`text`, `bold`, `italic`, `bolditalic`, `code` or `link`). */
 export type SpanKind = InlineToken['kind'];
 
-/** A styled run of text to wrap. */
-export interface WrapSpan {
+/** A styled run of text to wrap, with the lines drawn along it. */
+export interface WrapSpan extends LineMarked {
   kind: SpanKind;
   text: string;
+}
+
+/** Just the line marks a span or piece carries. */
+function lineMarksOf(from: LineMarked): LineMarked {
+  return Object.fromEntries(LINE_MARKS.filter((mark) => from[mark] === true).map((mark) => [mark, true]));
 }
 
 /** Measures a run of text in a span kind's font. */
 export type SpanMeasure = (text: string, kind: SpanKind) => number;
 
 /** One run of a wrapped line, with its measured width (lead and trail padding included). */
-export interface LinePiece {
+export interface LinePiece extends LineMarked {
   text: string;
   kind: SpanKind;
   /** Padding before the text (the chip padding of inline code). */
@@ -45,7 +50,7 @@ export interface WrappedLine {
 }
 
 /** A piece of a word while wrapping. */
-export interface WordPiece {
+export interface WordPiece extends LineMarked {
   text: string;
   /** Index of the span the piece came from. */
   span: number;
@@ -99,6 +104,7 @@ export function wrapWordsOf(spans: readonly WrapSpan[]): WordPiece[][] {
         text: piece,
         span: spanIndex,
         kind: span.kind,
+        ...lineMarksOf(span),
         gap: piece.trim() === '',
         lead: index === 0 ? pad : 0,
         trail: index === pieces.length - 1 ? pad : 0,
@@ -129,10 +135,12 @@ export function buildWrappedLine(pieces: readonly WordPiece[], measure: SpanMeas
     } else merged.push({ ...piece });
   }
   const text = merged.map((piece) => piece.text).join('');
+  // A flattened right-to-left run keeps the lines every piece of it has.
+  const shared = Object.fromEntries(LINE_MARKS.filter((mark) => merged.every((piece) => piece[mark] === true)).map((mark) => [mark, true]));
   const runs: LinePiece[] =
     merged.length > 1 && RTL_CHAR_PATTERN.test(text)
-      ? [{ text, kind: 'text', lead: 0, w: measure(text, 'text') }]
-      : merged.map((piece) => ({ text: piece.text, kind: piece.kind, lead: piece.lead, w: piece.lead + measure(piece.text, piece.kind) + piece.trail }));
+      ? [{ text, kind: 'text', lead: 0, w: measure(text, 'text'), ...shared }]
+      : merged.map((piece) => ({ text: piece.text, kind: piece.kind, lead: piece.lead, w: piece.lead + measure(piece.text, piece.kind) + piece.trail, ...lineMarksOf(piece) }));
   return { pieces: runs, w: runs.reduce((total, run) => total + run.w, 0) };
 }
 
@@ -256,7 +264,7 @@ export function ellipsizeLine(line: WrappedLine, maxWidth: number, measure: Span
   const end = kept[kept.length - 1];
   if (end !== undefined && (end.kind === 'text' || rtl || isRightToLeftText(end.text))) end.text += ELLIPSIS;
   else kept.push({ text: ELLIPSIS, kind: 'text', lead: 0, w: 0, trail: 0 });
-  const pieces: LinePiece[] = kept.map((run) => ({ text: run.text, kind: run.kind, lead: run.lead, w: widthOf(run) }));
+  const pieces: LinePiece[] = kept.map((run) => ({ text: run.text, kind: run.kind, lead: run.lead, w: widthOf(run), ...lineMarksOf(run) }));
   return { pieces, w: pieces.reduce((total, piece) => total + piece.w, 0) };
 }
 

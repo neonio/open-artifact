@@ -1,4 +1,4 @@
-import { AgentMark, usePreloadWorkingMark } from '../kit/agent-mark.tsx';
+import { usePreloadWorkingMark } from '../kit/agent-mark.tsx';
 import { Icon, type IconName } from '../kit/icon.tsx';
 import { Shortcut } from '../kit/shortcut.tsx';
 import * as React from 'react';
@@ -8,14 +8,14 @@ import type { ChartChangeStage } from './ask-to-change-chart.ts';
 import { ChartThumbnail } from './chart-thumbnail.tsx';
 import type { ChartSketch } from './chart-thumbnail-paths.ts';
 import { STOCK_CHART_KINDS, type StockKind } from './stock-programs.ts';
-import { chartKindTypedFor, kindRowsShownAndMore, type KindRowsShownAndMore } from './chart-kind-offers.ts';
+import { kindRowsShownAndMore, type KindRowsShownAndMore, chartKindTypedInAnyLocale } from './chart-kind-offers.ts';
 import { chartKindName, CHART_MESSAGES, type ChartKindOrAny } from './chart-words.ts';
-import { DrawnAndSaid, AgentWritingRow } from '../agent/agent-rows.tsx';
+import { DrawnAndSaid, AgentRowsBar } from '../agent/agent-rows.tsx';
 import { chartMessages } from '../messages/charts.ts';
 import { AskOrPickList } from '../ui/ask-list/ask-or-pick-list.tsx';
 import { SIDE_PANE_DEFAULT_WIDTH } from '../ui/side-pane/side-pane.tsx';
 import { opensMoreRowsLabel } from '../i18n/menu-labels.ts';
-import { CONTEXT_BAR_PART_ATTRIBUTE } from '../ui/toolbar-tooltip.tsx';
+import { CONTEXT_BAR_PART_ATTRIBUTE } from '../ui/toolbar-tooltip-values.ts';
 export let KEEP_CHANGE_ROW: 'keep';
 export let DISCARD_CHANGE_ROW: 'discard';
 /** Why the menu cannot ask the agent: the chat is not to be had, or it is not known yet. */
@@ -112,7 +112,6 @@ export function ChartAskMenu({
   askedOfAgent = '',
   isKindAsked = false,
   isNoteOfFault = true,
-  isLastAskNotToBeRepeated = false,
   onChangeKept,
   onSteppedBackFromChange,
 }: ChartAskMenuProps) {
@@ -130,7 +129,7 @@ export function ChartAskMenu({
           kindAtFirst,
         )
       : defaultChartKindRows(canBeScattered);
-  let kindNamed = change === null ? chartKindTypedFor(typedText, [...shownKinds, ...moreKinds]) : null;
+  let kindNamed = change === null ? chartKindTypedInAnyLocale(typedText, [...shownKinds, ...moreKinds]) : null;
   let canTakeNamedKind = (onOffer.length > 0 && canPageMakeChart) || canAskAgent;
   let canTakeRow = (rowId: ChartMenuRowId) =>
     chartKindOfRow(rowId) === 'any' ? canAskAgent : rowId === kindNamed ? canTakeNamedKind : canTakeKind;
@@ -172,7 +171,7 @@ export function ChartAskMenu({
     id: MORE_KINDS_ROW,
     mark: <Icon name="DotsHorizontal" size="md" />,
     laysItselfOut: true,
-    givesPlaceToRows: !hasRoomBeside,
+
     drawn: (<><span className="min-w-0 flex-1 truncate"><DrawnAndSaid drawn={CHART_MESSAGES.moreTypes()} said={opensMoreRowsLabel(CHART_MESSAGES.moreTypes())} /></span><span className="flex w-5 shrink-0 justify-center text-muted"><Icon name={hasRoomBeside ? 'CaretRight' : 'CaretDown'} size="sm" /></span></>),
   };
   let kindRows: ChartMenuRow[] = [
@@ -195,7 +194,7 @@ export function ChartAskMenu({
           ? [
               {
                 id: ASK_AGENT_ROW,
-                mark: WAND_ROW_MARK,
+                mark: <Icon name="Edit" size="md" />,
                 drawn: changesChart ? CHART_MESSAGES.changeThisChart() : CHART_MESSAGES.makeThisChart(),
               },
             ]
@@ -212,7 +211,7 @@ export function ChartAskMenu({
             rows: [
               withUsability({
                 id: ANY_KIND_ROW,
-                mark: WAND_ROW_MARK,
+                mark: <Icon name="Chart" size="md" />,
                 drawn: <DrawnAndSaid drawn={CHART_MESSAGES.quickChart()} said={CHART_MESSAGES.quickChartSaid()} />,
               }),
             ],
@@ -327,11 +326,11 @@ export function ChartAskMenu({
   };
   return <AskOrPickList nameOfField={fieldName} nameOfList={changesChart ? chartMessages.editWithAgent() : CHART_MESSAGES.insertChart()} placeholder={fieldName} text={change !== null && typedText === '' ? askedOfAgent : typedText} {...((nextIsFieldLocked || change === 'waits') && {
       idOfWhyFieldIsOutOfUse: noteId,
-    })} isFieldLeftOut={showsOnlyKinds} mostCharacters={mostTyped} stands={change === 'agentWrites' ? 'whileAgentWrites' : 'atRest'} hasAnswer={change === 'waits' || isLastAskNotToBeRepeated} isAgentAtWork={change === 'agentWrites'} said={isNoAgentNote ? note : (changeSaid ?? tooLongNote ?? (changesChart ? null : noteOnLastAsk) ?? stoppedSaid)} note={change === 'waits'
+    })} isFieldLeftOut={showsOnlyKinds} mostCharacters={mostTyped} stands={change === 'agentWrites' ? 'whileAgentWrites' : 'atRest'} isAgentAtWork={change === 'agentWrites'} said={isNoAgentNote ? note : (changeSaid ?? tooLongNote ?? (changesChart ? null : noteOnLastAsk) ?? stoppedSaid)} note={change === 'waits'
         ? <div id={noteId} className="sr-only">{changeSaid}</div>
         : note === null
           ? null
-          : <div ref={measureNote} id={noteId} className={`px-md py-1 text-footnote ${isNoAgentNote || (!isNoteOfFault && tooLongNote === null) ? 'text-secondary' : 'text-danger'}`}>{note}</div>} sections={change === 'waits' ? keepOrDiscardSections : sections} {...(hasRoomBeside && {
+          : <div ref={measureNote} id={noteId} className={`px-2.5 py-1 text-footnote ${isNoAgentNote || (!isNoteOfFault && tooLongNote === null) ? 'text-secondary' : 'text-danger'}`}>{note}</div>} sections={change === 'waits' ? keepOrDiscardSections : sections} {...(hasRoomBeside && {
       rowsBeside: {
         ofRow: MORE_KINDS_ROW,
         name: CHART_MESSAGES.moreTypes(),
@@ -339,7 +338,7 @@ export function ChartAskMenu({
         marks: marksOfMoreKinds,
       },
     })} onRoomBesideMeasured={setHasRoomBeside} rowToPointAt={rowToPointAt} {...(change === 'agentWrites' && {
-      inPlaceOfList: (<AgentWritingRow words={{
+      inPlaceOfList: (<AgentRowsBar words={{
           writes: workingText,
           stop: chartMessages.stopChange(),
         }} isAmongRowsOfList onStopped={stepBackFromChange} />),
@@ -367,7 +366,7 @@ export const CHART_MENU_NOTE_REM = 1.5625;
 export const chartMenuHeight = (rowCount: number, hasHeading: boolean, noteHeight: number | 'unmeasured' | null, isFlush = false) =>
   `calc(${CHART_MENU_BASE_REM - (isFlush ? CHART_MENU_FLUSH_REM : 0) + (hasHeading ? CHART_MENU_HEADING_REM : 0) + (noteHeight === 'unmeasured' ? CHART_MENU_NOTE_REM : 0)}rem + ${typeof noteHeight === 'number' ? `${noteHeight}px + ` : ''}${rowCount + 1} * max(var(--ui-h-control), 1.75rem))`;
 export const chartKindsOnlyHeight = (kindCount: number) =>
-  `calc(2 * var(--ui-menu-gutter, 0.25rem) + ${CHART_MENU_HEADING_REM}rem + ${kindCount} * max(var(--ui-h-control), 1.75rem))`;
+  `calc(2 * 0.375rem + ${CHART_MENU_HEADING_REM}rem + ${kindCount} * max(var(--ui-h-control), 1.75rem))`;
 export const CHANGE_PREVIEW_MENU_HEIGHTS: Record<ChartChangeStage, string> = {
   agentWrites: chartMenuHeight(0, false, null, true),
   waits: chartMenuHeight(1, false, null, true),
@@ -377,7 +376,6 @@ export const [MAX_KIND_ROWS_WHEN_CHANGING, MAX_KIND_ROWS_UNDER_ASK] = [6, 4];
 export const ESC_SHORTCUT_HINT = <Shortcut aria-hidden keys="esc" variant="text" className="pointer-coarse:hidden" />;
 export const ignoreChartMenuEvent = () => {};
 export const CHART_THUMBNAIL_SIZE = 20;
-export const CHART_MENU_WAND_SIZE = 14;
 export const EMPTY_ROW_MARK = <span className="w-5 flex-none" />;
 export const DEFAULT_CHART_KINDS: readonly { kind: StockKind; icon: IconName }[] = [
   {
@@ -395,7 +393,6 @@ export const MORE_KINDS_ROW: 'more' = 'more';
 export const CONTEXT_BAR_PART_MARKS: Readonly<Record<string, boolean>> = {
   [CONTEXT_BAR_PART_ATTRIBUTE]: true,
 };
-export const WAND_ROW_MARK = <span className="flex w-5 flex-none justify-center"><AgentMark size={CHART_MENU_WAND_SIZE} /></span>;
 export const isFieldLockedForNoChat = (wasLocked: boolean, whyNot: ChartMenuWhyNot | null) => wasLocked && whyNot === 'noChat';
 export const isStopNoteStillValid = (stoppedWithTyped: string, typed: string, change: ChartChangeStage | null) =>
   stoppedWithTyped === typed && change === null;

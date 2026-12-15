@@ -6,7 +6,7 @@ import { NodeSelection, TextSelection } from 'prosemirror-state';
 import { pmDocOf } from '../src/editor/binding.ts';
 import type { AgentPresenceState } from '../src/presence/agent-presence.ts';
 import { AGENT_ENTRY, colorOf, peopleHere, peopleOnTab, shellPeers } from '../src/presence/people.ts';
-import { type DocsPresence, agentCaretOf, blockRange, parseDocsPresence, rangeOf, selectionPlaces } from '../src/presence/places.ts';
+import { type DocsPresence, agentCaretOf, blockRange, parseDocsPresence, rangeOf, selectionPlaces, workingThread, workingThreadOf } from '../src/presence/places.ts';
 
 const mine = { sess: 's1', next: 1 };
 const theirs = { sess: 's2', next: 1 };
@@ -156,5 +156,33 @@ describe('the people here', () => {
     assert.deepEqual(listed.map(entry => entry.color), [peers[0]!, peers[1]!, peers[4]!].map(colorOf));
     assert.equal(listed[0]!.color, '#019c7f');
     assert.deepEqual(shellPeers([], 'me'), []);
+  });
+});
+
+describe('the thread the agent works on', () => {
+  const thread = (id: string, at: string, extra: Record<string, unknown> = {}) =>
+    ({ id, anchor: '', label: '', location: {}, status: 'open', messages: [{ id: `${id}.m`, at, text: 'x', author: { name: 'Ada' } }], ...extra }) as unknown as Parameters<typeof workingThreadOf>[0][number];
+  const taken = (id: string, at: string, kind: 'thread' | 'request' = 'request') => ({ id, kind, state: 'taken' as const, at });
+
+  it('is the comment whose request the agent took: sent as it was, or named by id', () => {
+    const threads = [
+      thread('t1', '2026-12-10T10:00:00.000Z', { agent: { status: 'pending' } }),
+      thread('t2', '2026-12-10T10:05:00.000Z', { agent: { status: 'pending' } }),
+      thread('t3', '2026-12-10T10:09:00.000Z'),
+    ];
+    // A doc's comment is sent as a request of its own, stamped a moment after its message.
+    assert.equal(workingThreadOf(threads, [taken('r1', '2026-12-10T10:00:00.020Z'), { id: 'r2', kind: 'request', state: 'waiting', at: '2026-12-10T10:05:00.020Z' }]), 't1');
+    assert.equal(workingThreadOf(threads, [taken('r1', '2026-12-10T10:00:00.020Z'), taken('r2', '2026-12-10T10:05:00.020Z')]), 't2', 'the one taken last');
+    assert.equal(workingThreadOf(threads, [taken('ask_1', '2026-12-10T10:20:00.000Z')]), null, 'an Ask-pane request matches no comment');
+    assert.equal(workingThreadOf(threads, [taken('t3', '2026-12-10T10:30:00.000Z', 'thread'), taken('gone', '2026-12-10T10:40:00.000Z', 'thread')]), 't3', 'by id, a thread no longer open aside');
+    // When it took it: the caret waits there only until the agent writes after that.
+    assert.deepEqual(workingThread(threads, [taken('r1', '2026-12-10T10:00:00.020Z')]), { id: 't1', since: Date.parse('2026-12-10T10:00:00.020Z') });
+  });
+
+  it('else the newest one the agent has; never one left for the person to send, or resolved', () => {
+    const delivered = [thread('t1', '2026-12-10T10:00:00Z', { agent: { status: 'delivered' } }), thread('t2', '2026-12-10T10:05:00Z', { agent: { status: 'delivered' } }), thread('t3', '2026-12-10T10:09:00Z', { agent: { status: 'pending' } })];
+    assert.equal(workingThreadOf(delivered, []), 't2');
+    assert.equal(workingThreadOf([thread('t1', '2026-12-10T10:00:00Z', { status: 'resolved', agent: { status: 'delivered' } })], undefined), null);
+    assert.equal(workingThreadOf([thread('t1', '2026-12-10T10:00:00Z', { agent: { status: 'delivered', drafted: true } })], [taken('r1', '2026-12-10T10:00:00.020Z')]), null);
   });
 });

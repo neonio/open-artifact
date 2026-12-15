@@ -7,6 +7,10 @@
 //! transitions at one place make three flashes; the shortest time over
 //! which that happens says how much faster the scene could play before it
 //! flashes more than three times a second.
+//!
+//! Red flashes are watched the same way, on a second picture: how saturated
+//! the red of each pixel is, so going to or from a saturated red counts as
+//! a flash even where the luminance hardly changes.
 
 /// Frames are sampled this often.
 pub const SAMPLE_FPS: f64 = 30.0;
@@ -24,6 +28,10 @@ const REFERENCE_AREA: f64 = 21824.0;
 const TRANSITIONS: usize = 6;
 /// Three flashes may take this long at the least (seconds) before it is too fast.
 const SAFE_SPAN: f64 = 1.0333333333333334;
+/// How strongly a pixel's red over its green and blue counts as a change of level.
+const RED_GAIN: f64 = 1.6;
+/// Where the red level of a pixel starts: far below any change that counts.
+const RED_FLOOR: f32 = -100.0;
 
 fn srgb_to_linear() -> [f32; 256] {
     std::array::from_fn(|value| {
@@ -32,30 +40,86 @@ fn srgb_to_linear() -> [f32; 256] {
     })
 }
 
+/// A frame as the analysis reads it: relative luminance, and the linear red
+/// and green + blue of each pixel, halved until the long side is at most 200.
+struct Planes {
+    width: usize,
+    height: usize,
+    lum: Vec<f32>,
+    red: Vec<f32>,
+    green_blue: Vec<f32>,
+}
+
+fn halve(plane: &[f32], width: usize, half_width: usize, half_height: usize) -> Vec<f32> {
+    let mut half = vec![0f32; half_width * half_height];
+    for y in 0..half_height {
+        for x in 0..half_width {
+            let (top, bottom) = (2 * y * width + 2 * x, (2 * y + 1) * width + 2 * x);
+            half[y * half_width + x] =
+                ((plane[top] as f64 + plane[top + 1] as f64 + plane[bottom] as f64 + plane[bottom + 1] as f64) / 4.0) as f32;
+        }
+    }
+    half
+}
+
+fn planes(rgba: &[u8], width: usize, table: &[f32; 256]) -> Planes {
+    let pixels = rgba.len() / 4;
+    let (mut lum, mut red, mut green_blue) = (Vec::with_capacity(pixels), Vec::with_capacity(pixels), Vec::with_capacity(pixels));
+    for pixel in rgba.chunks_exact(4) {
+        let (r, g, b) = (table[pixel[0] as usize], table[pixel[1] as usize], table[pixel[2] as usize]);
+        lum.push((0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64) as f32);
+        red.push(r);
+        green_blue.push(g + b);
+    }
+    let mut frame = Planes { width, height: lum.len().checked_div(width).unwrap_or(0), lum, red, green_blue };
+    while frame.width.max(frame.height) > MAX_SIDE {
+        let (half_width, half_height) = (frame.width >> 1, frame.height >> 1);
+        frame = Planes {
+            width: half_width,
+            height: half_height,
+            lum: halve(&frame.lum, frame.width, half_width, half_height),
+            red: halve(&frame.red, frame.width, half_width, half_height),
+            green_blue: halve(&frame.green_blue, frame.width, half_width, half_height),
+        };
+    }
+    frame
+}
+
 /// Relative luminance of RGBA pixels, halved until the long side is at most 200.
 pub fn luminance(rgba: &[u8], width: usize, table: &[f32; 256]) -> (usize, usize, Vec<f32>) {
-    let mut lum: Vec<f32> = rgba
-        .chunks_exact(4)
-        .map(|pixel| {
-            (0.2126 * table[pixel[0] as usize] as f64 + 0.7152 * table[pixel[1] as usize] as f64 + 0.0722 * table[pixel[2] as usize] as f64)
-                as f32
-        })
-        .collect();
-    let mut width = width;
-    let mut height = lum.len().checked_div(width).unwrap_or(0);
-    while width.max(height) > MAX_SIDE {
-        let (half_width, half_height) = (width >> 1, height >> 1);
-        let mut half = vec![0f32; half_width * half_height];
-        for y in 0..half_height {
-            for x in 0..half_width {
-                let (top, bottom) = (2 * y * width + 2 * x, (2 * y + 1) * width + 2 * x);
-                half[y * half_width + x] =
-                    ((lum[top] as f64 + lum[top + 1] as f64 + lum[bottom] as f64 + lum[bottom + 1] as f64) / 4.0) as f32;
-            }
-        }
-        (width, height, lum) = (half_width, half_height, half);
+    let frame = planes(rgba, width, table);
+    (frame.width, frame.height, frame.lum)
+}
+
+/// Turns each frame's red into a level the flash detector reads like
+/// luminance: a pixel that is or was a saturated red moves by how much its
+/// red over its green and blue changed, never above 0.
+struct Redness {
+    started: bool,
+    level: Vec<f32>,
+    previous: Vec<f32>,
+    was_red: Vec<bool>,
+}
+
+impl Redness {
+    fn new(pixels: usize) -> Redness {
+        Redness { started: false, level: vec![RED_FLOOR; pixels], previous: vec![0.0; pixels], was_red: vec![false; pixels] }
     }
-    (width, height, lum)
+
+    fn add(&mut self, frame: &Planes) -> &[f32] {
+        for index in 0..self.level.len() {
+            let (red, green_blue) = (frame.red[index], frame.green_blue[index]);
+            let redness = ((red - green_blue).max(0.0) as f64 * RED_GAIN) as f32;
+            let saturated = red > 0.0 && red >= 4.0 * green_blue;
+            if self.started && (saturated || self.was_red[index]) {
+                self.level[index] = (self.level[index] + redness - self.previous[index]).min(0.0);
+            }
+            self.previous[index] = redness;
+            self.was_red[index] = saturated;
+        }
+        self.started = true;
+        &self.level
+    }
 }
 
 /// Per pixel: the direction luminance is moving in and the turns that are
@@ -205,6 +269,55 @@ struct Detector {
     decay: f64,
 }
 
+impl Detector {
+    fn new(width: usize, height: usize) -> Detector {
+        let pixels = width * height;
+        Detector {
+            window: Window::new(width, height),
+            transitions: Transitions::new(pixels),
+            found: vec![0; pixels],
+            integral: vec![0.0; (width + 1) * (height + 1)],
+            sums: vec![0.0; pixels],
+            carried: vec![0.0; pixels],
+            last_sign: vec![0; pixels],
+            ring: vec![-1; TRANSITIONS * pixels],
+            ring_at: vec![0; pixels],
+            decay: 1.0,
+        }
+    }
+
+    /// Reads frame `frame`'s levels; three flashes faster than `fastest`
+    /// that reach into the judged frames `judged` become the fastest.
+    fn feed(&mut self, levels: &[f32], frame: i64, judged: (i64, i64), fastest: &mut Option<Burst>) {
+        self.decay *= (-2.0f64 / 9.0).exp();
+        if !self.transitions.add(levels, &mut self.found) {
+            return;
+        }
+        self.window.sums(&self.found, &mut self.integral, &mut self.sums);
+        let area = self.window.area;
+        let pixels = levels.len();
+        for index in 0..pixels {
+            let total = self.carried[index] as f64 * self.decay + self.sums[index] as f64;
+            let sign: i8 = if total > area { 1 } else if total < -area { -1 } else { 0 };
+            if sign == 0 || sign == self.last_sign[index] {
+                self.carried[index] = total.clamp(-area, area) as f32;
+                continue;
+            }
+            self.last_sign[index] = sign;
+            self.carried[index] = 0.0;
+            let slot = self.ring_at[index] as usize * pixels + index;
+            let earlier = self.ring[slot] as i64;
+            let span = fastest.map_or(i64::MAX, |burst| burst.last as i64 - burst.first as i64);
+            if earlier >= 0 && earlier < judged.1 && frame > judged.0 && frame - earlier < span {
+                *fastest = Some(Burst { first: earlier as u32, last: frame as u32 });
+            }
+            self.ring[slot] = frame as i32;
+            self.ring_at[index] = ((self.ring_at[index] as usize + 1) % TRANSITIONS) as u8;
+        }
+        self.decay = 1.0;
+    }
+}
+
 /// Where three flashes happened fastest: the frames of the first and last transition.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Burst {
@@ -219,7 +332,8 @@ pub struct FlashAnalyzer {
     table: [f32; 256],
     frame: i64,
     size: Option<(usize, usize)>,
-    detector: Option<Detector>,
+    /// One detector for the light, one for the red, and the red's level.
+    detectors: Option<(Detector, Detector, Redness)>,
     fastest: Option<Burst>,
 }
 
@@ -251,7 +365,7 @@ impl FlashAnalyzer {
             table: srgb_to_linear(),
             frame: -1,
             size: None,
-            detector: None,
+            detectors: None,
             fastest: None,
         }
     }
@@ -267,7 +381,8 @@ impl FlashAnalyzer {
         if width == 0 || !(rgba.len() / 4).is_multiple_of(width) {
             return Err(FlashError::Width);
         }
-        let (width, height, lum) = luminance(rgba, width, &self.table);
+        let frame = planes(rgba, width, &self.table);
+        let (width, height) = (frame.width, frame.height);
         if let Some((first_width, first_height)) = self.size
             && (first_width, first_height) != (width, height)
         {
@@ -275,45 +390,11 @@ impl FlashAnalyzer {
         }
         self.frame += 1;
         self.size = Some((width, height));
-        let pixels = width * height;
-        let detector = self.detector.get_or_insert_with(|| Detector {
-            window: Window::new(width, height),
-            transitions: Transitions::new(pixels),
-            found: vec![0; pixels],
-            integral: vec![0.0; (width + 1) * (height + 1)],
-            sums: vec![0.0; pixels],
-            carried: vec![0.0; pixels],
-            last_sign: vec![0; pixels],
-            ring: vec![-1; TRANSITIONS * pixels],
-            ring_at: vec![0; pixels],
-            decay: 1.0,
-        });
-        detector.decay *= (-2.0f64 / 9.0).exp();
-        if !detector.transitions.add(&lum, &mut detector.found) {
-            return Ok(());
-        }
-        detector.window.sums(&detector.found, &mut detector.integral, &mut detector.sums);
-        let area = detector.window.area;
-        let frame = self.frame;
-        for index in 0..pixels {
-            let total = detector.carried[index] as f64 * detector.decay + detector.sums[index] as f64;
-            let sign: i8 = if total > area { 1 } else if total < -area { -1 } else { 0 };
-            if sign == 0 || sign == detector.last_sign[index] {
-                detector.carried[index] = total.clamp(-area, area) as f32;
-                continue;
-            }
-            detector.last_sign[index] = sign;
-            detector.carried[index] = 0.0;
-            let slot = detector.ring_at[index] as usize * pixels + index;
-            let earlier = detector.ring[slot] as i64;
-            let span = self.fastest.map_or(i64::MAX, |burst| burst.last as i64 - burst.first as i64);
-            if earlier >= 0 && earlier < self.to_frame && frame > self.from_frame && frame - earlier < span {
-                self.fastest = Some(Burst { first: earlier as u32, last: frame as u32 });
-            }
-            detector.ring[slot] = frame as i32;
-            detector.ring_at[index] = ((detector.ring_at[index] as usize + 1) % TRANSITIONS) as u8;
-        }
-        detector.decay = 1.0;
+        let (light, red, redness) =
+            self.detectors.get_or_insert_with(|| (Detector::new(width, height), Detector::new(width, height), Redness::new(width * height)));
+        let judged = (self.from_frame, self.to_frame);
+        light.feed(&frame.lum, self.frame, judged, &mut self.fastest);
+        red.feed(redness.add(&frame), self.frame, judged, &mut self.fastest);
         Ok(())
     }
 
@@ -365,6 +446,23 @@ mod tests {
         assert!((lum[0] - 1.0).abs() < 1e-6);
         let (_, _, grey) = luminance(&flat(2, 2, 128), 2, &table);
         assert!((grey[0] - 0.2158605).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_red_flash_counts_where_the_light_hardly_changes() {
+        // Saturated red and a dim grey swapping every 2 frames: their luminance differs by less than a transition.
+        let (width, height) = (64, 36);
+        let red = [200, 0, 0, 255].repeat(width * height);
+        let grey = flat(width, height, 60);
+        let table = srgb_to_linear();
+        let (_, _, red_lum) = luminance(&red, width, &table);
+        let (_, _, grey_lum) = luminance(&grey, width, &table);
+        assert!(((red_lum[0] - grey_lum[0]) as f64).abs() < TRANSITION);
+        let mut analyzer = FlashAnalyzer::new(0, 90);
+        for frame in 0..90 {
+            analyzer.add(if (frame / 2) % 2 == 0 { &red } else { &grey }, width).unwrap();
+        }
+        assert_eq!(analyzer.safe_scale(), 1.0);
     }
 
     #[test]

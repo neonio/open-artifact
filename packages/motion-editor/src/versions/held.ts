@@ -1,3 +1,5 @@
+import {useVersions} from './store.ts';
+import {isBlankVersion} from '@openartifactsai/motion-core';
 import { useExport, isRunning } from '../export/store.ts';
 import { useFilm, type StagePhase } from '../stores/film.ts';
 import { LOADING } from '../player/words.ts';
@@ -18,5 +20,6 @@ export function heldReason(stage: StagePhase, exporting: boolean): string | null
 export function useHeld(): string | null {
   const stage = useFilm((s) => s.stage);
   const exporting = useExport(isRunning);
-  return heldReason(stage, exporting);
+  const blank = useVersions((state) => state.view.version !== null && isBlankVersion(state.versions, state.view.version));
+  return blank && !exporting ? null : heldReason(stage, exporting);
 }

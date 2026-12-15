@@ -17,13 +17,30 @@ export interface CaptureRecipe {
 }
 
 /**
- * The design editor draws each artboard as a `[data-board]` element holding the board's iframe; the first artboard on
- * the canvas is the picture. The motion editor draws its stage inside `[data-video-stage]`. The slides editor draws the
+ * The design editor draws each artboard as a `[data-board]` element holding the board's iframe; a chosen thumbnail is
+ * drawn alone for the capture, falling back to the first artboard when none is set. The motion editor draws its stage inside `[data-video-stage]`, which says while the film
+ * is loading, or holds a thumbnail frame of its own that is not on the stage yet (`data-thumbnail-frame`): the recipe
+ * waits for it, and asks the editor to move to that frame. The slides editor draws the
  * slide it shows as the `.shadow-slide` box on its stage, without the slide list and the panels around it.
  */
+const DESIGN_COVER = `(() => {
+  const canvas = document.querySelector('[data-design-cover]');
+  if (!canvas) return document.querySelector('[data-board] > iframe')?.parentElement ?? null;
+  if (canvas.dataset.designCover === 'ready') return canvas;
+  canvas.dispatchEvent(new CustomEvent('showthumbnailframe'));
+  return null;
+})()`;
+
+const MOTION_STAGE = `(() => {
+  const stage = document.querySelector('[data-video-stage] > iframe')?.parentElement ?? null;
+  const frame = stage?.getAttribute('data-thumbnail-frame');
+  if (frame === 'ready') stage.dispatchEvent(new CustomEvent('showthumbnailframe'));
+  return frame === 'wait' || frame === 'ready' ? null : stage;
+})()`;
+
 const RECIPES: Record<string, CaptureRecipe> = {
-  design: { width: 1280, height: 800, find: `document.querySelector('[data-board] > iframe')?.parentElement ?? null` },
-  motion: { width: 1280, height: 800, find: `document.querySelector('[data-video-stage] > iframe')?.parentElement ?? null` },
+  design: { width: 1280, height: 800, find: DESIGN_COVER },
+  motion: { width: 1280, height: 800, find: MOTION_STAGE },
   slides: { width: 1280, height: 800, find: `document.querySelector('[data-open-artifacts-stage] .shadow-slide')` },
 };
 

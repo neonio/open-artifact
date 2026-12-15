@@ -42,3 +42,9 @@ export function closeRescue(): void {
   if (useRescue.getState().state === 'restored' || useRescue.getState().state === 'restoring') return;
   useRescue.setState({ sync: null, state: 'asking' });
 }
+
+/** Asks again, from the banner's “Save document”, for a tab still halted. */
+export function openRescue(sync: TabSync): void {
+  if (!sync.needsRescue || useRescue.getState().sync) return;
+  useRescue.setState({ sync, state: 'asking' });
+}

@@ -28,6 +28,7 @@ function boot(html: string) {
     },
   };
   const classes = new Map<string, boolean>();
+  const rootAttrs = new Map<string, string>();
   const elements = new Map<string, Record<string, unknown>>();
   const attrs = new Map<string, Map<string, string>>();
   const element = (id: string) => {
@@ -71,22 +72,27 @@ function boot(html: string) {
       posted.push({ message, origin });
     },
   };
+  // Timers wait until `fire` runs those of a given delay that were not cleared.
+  const timers: { fn: () => void; ms: number; off: boolean }[] = [];
   const context = vm.createContext({
     JSON,
     Promise,
     URL,
-    setTimeout: () => 0,
-    clearTimeout: () => {},
+    setTimeout: (fn: () => void, ms: number) => timers.push({ fn, ms, off: false }),
+    clearTimeout: (id: number) => {
+      if (timers[id - 1]) timers[id - 1]!.off = true;
+    },
     parent,
     navigator: {},
     location: { href: 'https://view.example/view.html' },
     document: {
-      documentElement: { setAttribute() {}, getAttribute: () => null },
+      documentElement: { setAttribute: (name: string, val: string) => rootAttrs.set(name, val), getAttribute: (name: string) => rootAttrs.get(name) ?? null },
       body: {
         classList: {
           toggle(name: string, force?: boolean) {
             classes.set(name, force === undefined ? !classes.get(name) : !!force);
           },
+          contains: (name: string) => classes.get(name) === true,
         },
         getBoundingClientRect: () => ({ height: 40 }),
       },
@@ -104,8 +110,14 @@ function boot(html: string) {
   const emit = (source: unknown, origin: string, data: unknown) => {
     for (const listener of listeners) listener({ source, origin, data });
   };
-  return { posted, toFrame, emit, parent, elements, classes, attrs };
+  const fire = (ms: number) => {
+    for (const timer of timers.splice(0)) if (!timer.off && timer.ms === ms) timer.fn();
+  };
+  return { posted, toFrame, emit, fire, parent, elements, classes, attrs };
 }
+
+/** A value made in the view's context, as a plain one of this realm. */
+const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
 
 /** Presses a button of the view (its `onclick`). */
 function click(view: ReturnType<typeof boot>, id: string): void {
@@ -197,6 +209,61 @@ describe('the ChatGPT card and the MCP App view', () => {
     assert.equal(view.attrs.get('page')!.get('src'), 'http://127.0.0.1:7000/');
   });
 
+  it('under a library, the Shell draws the way back: home and browser caps, no bar once it is ready, close and Open in browser through the view', async () => {
+    const view = boot(VIEW_HTML.replaceAll('__OPEN_ARTIFACTS_VERSION__', JSON.stringify('0.0.0-test')));
+    const library = 'http://127.0.0.1:7000/_open-artifacts/home/library/';
+    const daemon = 'http://127.0.0.1:7000';
+    view.emit(view.parent, 'null', { jsonrpc: '2.0', id: 1, result: { hostCapabilities: { openLinks: {} }, hostContext: { theme: 'dark' } } });
+    await new Promise((resolve) => setImmediate(resolve));
+    view.emit(view.parent, 'null', { jsonrpc: '2.0', method: 'ui/notifications/tool-result', params: { structuredContent: { kind: 'library', title: 'Open Artifacts', view_url: library } } });
+    const frame = view.elements.get('page')!.contentWindow;
+    view.emit(frame, daemon, { openArtifacts: 'home_hello' });
+    // A card opens its artifact: no bar from the start, while its Shell loads.
+    view.emit(frame, daemon, { openArtifacts: 'open_artifact', id: 'art_3', title: 'Board', type: 'whiteboard' });
+    assert.equal(view.attrs.get('page')!.get('src'), `${daemon}/a/art_3`);
+    assert.deepEqual([view.classes.get('library'), view.classes.get('bare')], [false, true]);
+
+    view.emit(frame, daemon, { openArtifacts: 'shell_hello', version: '1', protocol: 1, artifact: 'open-artifacts://artifact/art_3', id: 'art_3', title: 'Board', type: 'whiteboard' });
+    const hello = view.toFrame.at(-1)!;
+    assert.equal(hello.origin, daemon);
+    assert.deepEqual(plain(hello.message), { openArtifacts: 'host_hello', caps: { home: true, browser: true }, protocol: 1, theme: { scheme: 'dark' } });
+    // From another origin, a ready says nothing.
+    view.emit(frame, 'https://evil.example', { openArtifacts: 'shell_ready', artifact: 'open-artifacts://artifact/art_3' });
+    view.emit(frame, daemon, { openArtifacts: 'shell_ready', artifact: 'open-artifacts://artifact/art_3' });
+    view.fire(4000);
+    assert.equal(view.classes.get('bare'), true, 'the bar came back over a Shell that took the view');
+
+    // The Shell's Open in browser: its address at its place, through the host; nothing else is opened.
+    const opened = () => view.posted.filter((p) => p.message.method === 'ui/open-link').map((p) => (p.message as { params?: { url?: string } }).params!.url);
+    view.emit(frame, daemon, { openArtifacts: 'open_browser', url: `${daemon}/a/art_3#page=Sheet2` });
+    view.emit(frame, daemon, { openArtifacts: 'open_browser', url: 'https://evil.example/a/art_3' });
+    view.emit(frame, daemon, { openArtifacts: 'open_browser', url: `${daemon}/api/open-artifacts.list` });
+    view.emit(frame, 'https://evil.example', { openArtifacts: 'open_browser', url: 'https://evil.example/a/art_3' });
+    assert.deepEqual(opened(), [`${daemon}/a/art_3#page=Sheet2`]);
+
+    // A theme change reaches the Shell too.
+    view.emit(view.parent, 'null', { jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { theme: 'light' } });
+    assert.deepEqual(plain(view.toFrame.at(-1)!.message), { openArtifacts: 'host_hello', caps: { home: true, browser: true }, protocol: 1, theme: { scheme: 'light' } });
+
+    // Its home button (close): back to the library.
+    view.emit(frame, 'https://evil.example', { openArtifacts: 'close' });
+    assert.equal(view.classes.get('library'), false);
+    view.emit(frame, daemon, { openArtifacts: 'close' });
+    assert.deepEqual([view.classes.get('library'), view.classes.get('bare')], [true, false]);
+    assert.equal(view.attrs.get('page')!.get('src'), library);
+  });
+
+  it('a card in the conversation keeps its bar: it does not answer the Shell', () => {
+    const view = boot(VIEW_HTML.replaceAll('__OPEN_ARTIFACTS_VERSION__', JSON.stringify('0.0.0-test')));
+    view.emit(view.parent, 'null', result);
+    const frame = view.elements.get('page')!.contentWindow;
+    view.emit(frame, 'http://127.0.0.1:7000', { openArtifacts: 'shell_hello', version: '1', protocol: 1, artifact: ARTIFACT.url, id: 'art_1', title: 'Notes', type: 'docs' });
+    assert.deepEqual(view.toFrame, []);
+    assert.notEqual(view.classes.get('bare'), true);
+    view.emit(frame, 'http://127.0.0.1:7000', { openArtifacts: 'close' });
+    assert.equal(view.elements.get('title')!.textContent, 'Notes', 'a close it never asked for changes nothing');
+  });
+
   it('the view in a sidebar shows the artifact the library page opened in its frame, with a Library button back', () => {
     const view = boot(VIEW_HTML.replaceAll('__OPEN_ARTIFACTS_VERSION__', JSON.stringify('0.0.0-test')));
     const library = 'http://127.0.0.1:7000/_open-artifacts/home/library/';
@@ -207,6 +274,11 @@ describe('the ChatGPT card and the MCP App view', () => {
     assert.equal(view.classes.get('library'), false);
     assert.equal(view.elements.get('title')!.textContent, 'Board');
     assert.equal(view.elements.get('back')!.hidden, false);
+    // The view asked its Shell to draw the way back; the bar waits for the answer.
+    assert.equal(view.classes.get('bare'), true);
+    // The Shell took no host either (the same adapters): the bar comes back, with its Library button.
+    view.fire(4000);
+    assert.equal(view.classes.get('bare'), false, 'no way back without the bar');
     // The Shell closed to the home page: back to the library, bar hidden.
     view.emit(frame, 'http://127.0.0.1:7000', { openArtifacts: 'home_hello' });
     assert.equal(view.classes.get('library'), true);

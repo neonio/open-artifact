@@ -16,6 +16,7 @@ import {
   FILM_META_PATH,
   MAX_ASSET_NOTE_CHARS,
   MAX_VIDEO_UPLOAD_BYTES,
+  SOURCE_SELECTION_PATH,
   USER_DATA_COLLECTION,
   checkFilm,
   scaffoldFilmFiles,
@@ -38,8 +39,9 @@ export function scaffoldMotion(title: string): Record<string, string> {
 
 export const validateMotionContext = (value: unknown): unknown => validateVideoViewContext(value);
 
-/** People's own documents (`data/…`) are not edits of the film, so the version history leaves them out. */
-export const motionHistoryIgnores = (path: string): boolean => path.startsWith(`${USER_DATA_COLLECTION}/`);
+/** Leave viewer data, inspection traffic and the editor's capability marker out of film history. */
+export const motionHistoryIgnores = (path: string): boolean =>
+  path.startsWith(`${USER_DATA_COLLECTION}/`) || path.startsWith('look/') || path === SOURCE_SELECTION_PATH;
 
 /**
  * Parses code as the player runs it: a classic script, inside a block, with `kit` in scope. Nothing is run. The

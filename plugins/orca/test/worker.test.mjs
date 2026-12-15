@@ -130,7 +130,7 @@ describe('sessions', () => {
     const { fake, worker } = await setUp({
       workspaces: [ws('w1', '/repo/one'), ws('w2', '/repo/two', { hostId: 'ssh:box' }), ws('w3', '//wsl.localhost/Ubuntu/repo'), ws('w4', '/repo/four', { status: { state: 'inactive', terminalCount: 0 } })],
       agents: {
-        w1: [agent('codex', 'thread-1', 't1', 'working'), agent('pi', 'pi-1', 't2'), agent('opencode', 'oc-1', 't3'), agent('codex', null, 't4')],
+        w1: [agent('codex', 'thread-1', 't1', 'working'), agent('pi', 'pi-1', 't2'), agent('gemini', 'gm-1', 't3'), agent('codex', null, 't4'), agent('opencode', 'ses_1', 't8')],
         w2: [agent('codex', 'remote-1', 't5')],
         w3: [agent('codex', 'wsl-1', 't6')],
         w4: [agent('codex', 'never', 't7')],
@@ -140,7 +140,7 @@ describe('sessions', () => {
     const attached = fake.sessions.get('codex:thread-1');
     assert.equal(attached.workspace, '/repo/one');
     assert.equal(attached.status, 'running');
-    assert.deepEqual([...worker.entries().keys()], ['codex:thread-1'], 'pi has its own adapter, opencode is not taken by default, remote and WSL agents are not this daemon');
+    assert.deepEqual([...worker.entries().keys()], ['codex:thread-1'], 'pi and opencode have their own adapters, gemini is not taken by default, remote and WSL agents are not this daemon');
   });
 
   it('follows agent.status.changed: the status goes to the daemon, a closed terminal is detached', async () => {
@@ -177,14 +177,16 @@ describe('sessions', () => {
   it('the agents setting picks the agents; otherAgents attaches the rest as orca, by pane key', async () => {
     const { fake, o, worker } = await setUp({
       workspaces: [ws('w1', '/repo/one')],
-      agents: { w1: [agent('codex', 'thread-1', 't1'), agent('opencode', 'oc-1', 't3')] },
+      agents: { w1: [agent('codex', 'thread-1', 't1'), agent('gemini', 'gm-1', 't3'), agent('opencode', 'ses_1', 't8')] },
       settings: { agents: 'claude', otherAgents: true },
     });
     await worker.sync();
-    assert.equal(worker.entries().size, 0, 'codex is not in the list; opencode has no pane key yet');
-    o.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'tab-3:leaf-3', terminalId: 't3', state: 'done', receivedAt: 1 });
+    assert.equal(worker.entries().size, 0, 'codex is not in the list; gemini has no pane key yet');
+    o.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'tab-8:leaf-8', terminalId: 't8', state: 'done', receivedAt: 1 });
+    o.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'tab-3:leaf-3', terminalId: 't3', state: 'done', receivedAt: 2 });
     await until(() => fake.sessions.has('orca:tab-3:leaf-3'));
-    assert.deepEqual([...worker.entries().keys()], ['orca:tab-3:leaf-3']);
+    await worker.sync();
+    assert.deepEqual([...worker.entries().keys()], ['orca:tab-3:leaf-3'], 'opencode has its own adapter, even with other agents on');
   });
 });
 
@@ -240,7 +242,7 @@ describe('wakes', () => {
   });
 
   it('an orca agent is told the tool call that reads the messages', async () => {
-    const { fake, o } = await setUp({ workspaces: [ws('w1', '/repo/one')], agents: { w1: [agent('opencode', 'oc-1', 't3', 'done')] }, settings: { otherAgents: true } });
+    const { fake, o } = await setUp({ workspaces: [ws('w1', '/repo/one')], agents: { w1: [agent('gemini', 'gm-1', 't3', 'done')] }, settings: { otherAgents: true } });
     o.emit('agent.status.changed', { workspaceId: 'w1', paneKey: 'tab:leaf', terminalId: 't3', state: 'done', receivedAt: 1 });
     await until(() => fake.sessions.has('orca:tab:leaf'));
     assert.equal((await fake.wake({ session: 'tab:leaf', artifactId: 'abc123', text: 'x' })).status, 'held');

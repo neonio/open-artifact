@@ -1,5 +1,6 @@
 /** The Sources list: its groups, its rows' statuses and captions, and the trail of sources opened from one another. */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { ConnectionFix, Dataset, DatasetRun, GetRun } from '@openartifactsai/data-core';
 import { getDatasetQuery } from '@openartifactsai/data-core';
 import { getConnectionFix, getLastSuccessfulRun, isFailedDatasetRun } from '../data/query-store.ts';
@@ -40,7 +41,7 @@ export interface LocalRunEntry {
 export const LOCAL_RUN_STORAGE_PREFIX = 'dash-runs:';
 export const MAX_LOCAL_RUN_HISTORY = 20;
 
-/** Query sources by connector (in order of first use), then files, saved rows, the rest, and calculations ("Transforms"). */
+/** Query sources by connector (in order of first use), then files, saved rows, the rest, and calculations. */
 export function groupSourcesByConnector(datasets: readonly Dataset[]): SourceGroups {
   const connectors: ConnectorSourceGroup[] = [];
   const files: Dataset[] = [];
@@ -157,13 +158,13 @@ function joinConnectorAge(connector: string, age: string): string {
 }
 
 function lastLoadedLabel(at: number, now: number): string {
-  return isJustNow(at, now) ? 'last loaded just now' : `last loaded ${formatTimeAgo(at, now, true)}`;
+  return isJustNow(at, now) ? uiText('last loaded just now') : uiFormat`last loaded ${formatTimeAgo(at, now, true)}`;
 }
 
 /** A row's caption: its connector and how long ago it loaded ("Postgres · 5m ago"). */
-export function getSourceRowCaption(dataset: Dataset, run: DatasetRun, now: number, storage?: Storage | null): string {
+export function getSourceRowCaption(dataset: Dataset, run: DatasetRun, now: number, storage?: Storage | null, grouped = false): string {
   const at = getLastLoadedAt(dataset, run, storage);
-  return joinConnectorAge(getDatasetQuery(dataset)?.connector ?? '', at === null ? '' : formatTimeAgo(at, now));
+  return joinConnectorAge(grouped ? '' : getDatasetQuery(dataset)?.connector ?? '', at === null ? '' : formatTimeAgo(at, now));
 }
 
 /** A row's accessible name: its title, connector and age spelled out. */

@@ -32,7 +32,7 @@ export interface TextEditState {
 }
 
 /** Canvas tools. */
-export type Tool = 'select' | 'hand' | 'board' | 'sticky' | 'title' | 'rect' | 'oval' | 'line' | 'arrow' | 'pen' | 'path' | 'image';
+export type Tool = 'select' | 'hand' | 'board' | 'section' | 'sticky' | 'title' | 'rect' | 'oval' | 'line' | 'arrow' | 'table' | 'pen' | 'path' | 'image';
 
 export type {
   BoardElements,
@@ -73,6 +73,8 @@ export interface ViewState {
   peek: string | null;
   /** In-place text editing. */
   textEdit: TextEditState | null;
+  /** Words highlighted in an element while editing its text, kept after the edit ends until the selection moves; dropped once the text changes. */
+  pickedWords: { board: string; tid: number; text: string; at: number } | null;
   /** The note whose text is being edited. */
   noteEdit: string | null;
   /** The image or video note being cropped (services/note-crop.ts holds the draft). */
@@ -83,6 +85,8 @@ export interface ViewState {
   /** The artboard shown in the focused view. */
   focused: string | null;
   focusedExportWidth: number | null;
+  /** Zoom keys belong to the visible preview, even when the canvas is parked. */
+  focusedZoom: ((step: -1 | 0 | 1) => void) | null;
   playing: string | null;
   /** Right panel. */
   panel: 'properties' | 'code' | 'tweaks' | 'theme';
@@ -102,6 +106,8 @@ export interface ViewState {
   findOpen: boolean;
   /** The canvas tools sit at the top of the window instead of the bottom. */
   toolbarTop: boolean;
+  guidesVisible: boolean;
+  canvasFps: boolean;
   /**
    * Prototype view: the one screen the canvas shows (null: the whole canvas).
    * The screen plays while the properties panel is closed; opening the panel
@@ -116,7 +122,7 @@ export interface ViewState {
   /** The screen to show again when the focused view, opened from Prototype view, closes. */
   screenBehind: string | null;
   /** Image crop mode: the `<img>` (or `<video>`) being cropped. */
-  crop: { board: string; tid: number; path: number[] } | null;
+  crop: { board: string; tid: number; path: number[]; instance: number } | null;
   /** The list of artboards with errors (top right) is open. */
   errorsOpen: boolean;
   /** Error notices this viewer closed (lib/board-errors.ts). */
@@ -145,6 +151,7 @@ export interface ViewActions {
   requestFocus(target: string | null): void;
   setPeek(peek: string | null): void;
   setTextEdit(edit: ViewState['textEdit']): void;
+  setPickedWords(words: ViewState['pickedWords']): void;
   /** Updates the text edit in progress (nothing when none is). */
   patchTextEdit(patch: Partial<TextEditState>): void;
   setNoteEdit(id: string | null): void;
@@ -175,6 +182,37 @@ export interface ViewActions {
 }
 
 const TOOLBAR_KEY = 'mc-toolbar/top';
+const GUIDES_KEY = 'design/layout-guides';
+const FPS_KEY = 'design/canvas-fps';
+
+function storedSwitch(key: string, fallback: boolean): boolean {
+  try {
+    const value = localStorage.getItem(key);
+    return fallback ? value !== 'off' : value === 'on';
+  } catch {
+    return fallback;
+  }
+}
+
+function saveSwitch(key: string, enabled: boolean): void {
+  try {
+    localStorage.setItem(key, enabled ? 'on' : 'off');
+  } catch {
+    // The current tab can still choose its own view.
+  }
+}
+
+export function toggleGuides(): void {
+  const guidesVisible = !useView.getState().guidesVisible;
+  useView.setState({ guidesVisible });
+  saveSwitch(GUIDES_KEY, guidesVisible);
+}
+
+export function toggleCanvasFps(): void {
+  const canvasFps = !useView.getState().canvasFps;
+  useView.setState({ canvasFps });
+  saveSwitch(FPS_KEY, canvasFps);
+}
 
 /** The tools sit at the bottom unless the viewer moved them to the top. */
 function storedToolbarTop(): boolean {
@@ -188,6 +226,12 @@ function storedToolbarTop(): boolean {
 /** In Prototype view the screen plays while the properties panel is closed. */
 const screenPlaying = (screen: ScreenView | null, panelOpen: boolean): string | null => (screen && !panelOpen ? screen.file : null);
 
+/** Highlighted words outlive a selection change only when the same one element stays selected. */
+function keepsPickedWords(words: ViewState['pickedWords'], selection: Selection): boolean {
+  if (!words) return true;
+  return selection.kind === 'elements' && selection.board === words.board && selection.items.length === 1 && selection.items[0]!.tid === words.tid;
+}
+
 export const useView = create<ViewState & ViewActions>()((set, get) => ({
   camera: { x: 0, y: 0, zoom: 1 },
   page: null,
@@ -199,12 +243,14 @@ export const useView = create<ViewState & ViewActions>()((set, get) => ({
   focusRequest: null,
   peek: null,
   textEdit: null,
+  pickedWords: null,
   noteEdit: null,
   noteCrop: null,
   renamingBoard: null,
   mode: 'canvas',
   focused: null,
   focusedExportWidth: null,
+  focusedZoom: null,
   playing: null,
   panel: 'properties',
   panelOpen: false,
@@ -216,6 +262,8 @@ export const useView = create<ViewState & ViewActions>()((set, get) => ({
   pen: { stroke: 3, dash: 'solid' },
   findOpen: false,
   toolbarTop: storedToolbarTop(),
+  guidesVisible: storedSwitch(GUIDES_KEY, true),
+  canvasFps: storedSwitch(FPS_KEY, false),
   screen: null,
   canvasPanelOpen: false,
   lastScreen: null,
@@ -250,6 +298,7 @@ export const useView = create<ViewState & ViewActions>()((set, get) => ({
       noteEdit: null,
       ...(opens ? { panel: 'properties' as const, panelOpen: true } : {}),
       ...(get().crop ? { crop: null } : {}),
+      ...(keepsPickedWords(get().pickedWords, next) ? {} : { pickedWords: null }),
     });
   },
   setHover(hover) {
@@ -273,6 +322,11 @@ export const useView = create<ViewState & ViewActions>()((set, get) => ({
   },
   setTextEdit(textEdit) {
     set({ textEdit });
+  },
+  setPickedWords(pickedWords) {
+    const current = get().pickedWords;
+    if (current === pickedWords || (current && pickedWords && JSON.stringify(current) === JSON.stringify(pickedWords))) return;
+    set({ pickedWords });
   },
   patchTextEdit(patch) {
     const { textEdit } = get();

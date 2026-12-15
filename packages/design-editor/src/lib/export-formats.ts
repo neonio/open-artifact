@@ -7,6 +7,7 @@
  * and the mapping can be tested without a browser.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import type { ChromeReport } from '@openartifactsai/runtime';
 import type { Selection } from '../state/view.ts';
 import { boardsReached } from './selection.ts';
@@ -41,12 +42,12 @@ export type ExportJob =
 
 /** Screen widths a page can be laid out at for "PNG at width" (as the focused view's preview width menu). */
 export const SCREEN_WIDTHS: readonly (readonly [number, string])[] = [
-  [390, 'Phone'],
-  [768, 'Tablet'],
-  [1024, 'Tablet, landscape'],
-  [1280, 'Laptop'],
-  [1440, 'Desktop'],
-  [1920, 'Large desktop'],
+  [390, uiText('Phone')],
+  [768, uiText('Tablet')],
+  [1024, uiText('Tablet, landscape')],
+  [1280, uiText('Laptop')],
+  [1440, uiText('Desktop')],
+  [1920, uiText('Large desktop')],
 ];
 
 /**
@@ -76,47 +77,47 @@ export function exportFormats(scene: ExportScene): ChromeFormat[] {
     {
       format: 'png',
       label: 'PNG',
-      description: 'Artboards as images',
+      description: uiText('Artboards as images'),
       variants: [
-        { id: 'current', label: 'Selected artboard, 1×', ...off(none || !one.png[0]) },
-        { id: 'current2x', label: 'Selected artboard, 2×', ...off(none || !one.png[1]) },
+        { id: 'current', label: uiText('Selected artboard, 1\u00d7'), ...off(none || !one.png[0]) },
+        { id: 'current2x', label: uiText('Selected artboard, 2\u00d7'), ...off(none || !one.png[1]) },
         ...(one?.preview ? [
-          { id: 'preview', label: `Preview width (${one.preview.width} px), 1×`, ...off(!one.preview.fits[0]) },
-          { id: 'preview2x', label: `Preview width (${one.preview.width} px), 2×`, ...off(!one.preview.fits[1]) },
+          { id: 'preview', label: uiFormat`Preview width (${one.preview.width} px), 1\u00d7`, ...off(!one.preview.fits[0]) },
+          { id: 'preview2x', label: uiFormat`Preview width (${one.preview.width} px), 2\u00d7`, ...off(!one.preview.fits[1]) },
         ] : []),
-        ...SCREEN_WIDTHS.map(([width, label]) => ({ id: `w${width}`, label: `At ${width} px (${label}), full length`, ...off(none) })),
-        { id: 'all', label: 'All artboards on this page (.zip)', ...off(all) },
+        ...SCREEN_WIDTHS.map(([width, label]) => ({ id: `w${width}`, label: uiFormat`At ${width} px (${label}), full length`, ...off(none) })),
+        { id: 'all', label: uiText('All artboards on this page (.zip)'), ...off(all) },
       ],
     },
     {
       format: 'jpeg',
       label: 'JPEG',
-      description: 'The selected artboard as a photo-sized image',
+      description: uiText('The selected artboard as a photo-sized image'),
       variants: [
-        { id: 'current', label: 'Selected artboard, 1×', ...off(none || !one.png[0]) },
-        { id: 'current2x', label: 'Selected artboard, 2×', ...off(none || !one.png[1]) },
+        { id: 'current', label: uiText('Selected artboard, 1\u00d7'), ...off(none || !one.png[0]) },
+        { id: 'current2x', label: uiText('Selected artboard, 2\u00d7'), ...off(none || !one.png[1]) },
       ],
     },
     {
       format: 'pdf',
       label: 'PDF',
-      description: 'One page per artboard at its size; Flow artboards on paper pages. Text is selectable',
+      description: uiText('One page per artboard at its size; Flow artboards on paper pages. Text is selectable'),
       variants: [
-        { id: 'current', label: 'Selected artboard', ...off(none) },
-        { id: 'all', label: 'All artboards on this page', ...off(all) },
+        { id: 'current', label: uiText('Selected artboard'), ...off(none) },
+        { id: 'all', label: uiText('All artboards on this page'), ...off(all) },
       ],
     },
     {
       format: 'html',
       label: 'HTML',
-      description: 'Artboards as web pages',
+      description: uiText('Artboards as web pages'),
       variants: [
-        { id: 'current', label: 'Selected artboard with its images and code (.zip)', ...off(none) },
-        { id: 'single', label: 'Selected artboard as one file that works offline', ...off(none) },
-        { id: 'figma', label: 'Selected artboard as one page for Figma’s capture extension', ...off(none) },
-        { id: 'standalone', label: 'Standalone web page (all artboards on this page)', ...off(all) },
-        { id: 'figmapage', label: 'All artboards on this page for Figma', ...off(all) },
-        { id: 'canvas', label: 'Entire project (.zip)', ...off(scene.canvasArtboards === 0) },
+        { id: 'current', label: uiText('Selected artboard with its images and code (.zip)'), ...off(none) },
+        { id: 'single', label: uiText('Selected artboard as one file that works offline'), ...off(none) },
+        { id: 'figma', label: uiText('Selected artboard as one page for Figma\u2019s capture extension'), ...off(none) },
+        { id: 'standalone', label: uiText('Standalone web page (all artboards on this page)'), ...off(all) },
+        { id: 'figmapage', label: uiText('All artboards on this page for Figma'), ...off(all) },
+        { id: 'canvas', label: uiText('Entire project (.zip)'), ...off(scene.canvasArtboards === 0) },
       ],
     },
   ];

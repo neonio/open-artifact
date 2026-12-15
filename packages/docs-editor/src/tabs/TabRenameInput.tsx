@@ -1,10 +1,11 @@
-/** A tab's name, being typed over in its row: Enter or leaving the field keeps it, Escape puts the old one back. */
+/** A tab's name, being typed over in its row: Enter or leaving the field keeps it, Escape puts the old one back (see `useRenameField`). */
 import { type ReactNode, useEffect, useRef } from 'react';
+import { useRenameField } from '@openartifactsai/ui';
 import { isComposingKey } from '@openartifactsai/ui/keys';
 import { renameTab } from './actions.ts';
 import { getTabsUi, setTabsUi, useTabsUi } from './state.ts';
 
-export function TabRenameInput({ id }: { id: string }): ReactNode {
+export function TabRenameInput({ id, name }: { id: string; name: string }): ReactNode {
   const draft = useTabsUi(state => (state.renaming?.id === id ? state.renaming.draft : ''));
   const input = useRef<HTMLInputElement>(null);
   const done = useRef(false);
@@ -22,6 +23,7 @@ export function TabRenameInput({ id }: { id: string }): ReactNode {
     setTabsUi({ renaming: null });
     if (keep && renaming?.id === id) void renameTab(id, renaming.draft);
   };
+  const ends = useRenameField(input, name, finish);
 
   return (
     <input
@@ -34,7 +36,8 @@ export function TabRenameInput({ id }: { id: string }): ReactNode {
       maxLength={255}
       className="-my-0.5 h-6 min-w-0 flex-1 rounded-[6px] bg-chrome-field px-1.5 text-[14px] text-chrome-fg outline-none ring-1 ring-chrome-accent"
       onChange={event => setTabsUi({ renaming: { id, draft: event.target.value } })}
-      onBlur={() => finish(true)}
+      onFocus={ends.onFocus}
+      onBlur={ends.onBlur}
       onKeyDown={event => {
         event.stopPropagation();
         if (event.repeat && event.key === 'Enter') {

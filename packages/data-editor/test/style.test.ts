@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
 import { keepChangedTweaks, mergeStyleTweaks, previewLook, shownStyleTweaks, styleAfterSave } from '../src/page/look.ts';
 
 test('a style change keeps only what differs from the stored tweaks', () => {
@@ -26,4 +27,21 @@ test('a change made while a style save runs stays unsaved after it', () => {
   // A failed save gives its change back, under what changed since.
   assert.deepEqual(styleAfterSave({ corners: 8 }, { font: 'Serif', corners: 6 }, before, false), { font: 'Serif', corners: 8 });
   assert.deepEqual(styleAfterSave(null, { font: 'Serif' }, before, false), { font: 'Serif' });
+});
+
+test('an unsaved style change holds the warning that leaving loses work', async () => {
+  // The ui package's components are `.tsx`, which the test runner can't load: a stub stands in for its toasts.
+  const stub = new URL('./toast-stub.ts', import.meta.url).href;
+  registerHooks({
+    resolve: (specifier, context, next) => (specifier === '@openartifactsai/ui' ? { url: stub, shortCircuit: true } : next(specifier, context)),
+  });
+  const { changeStyle, useStyleEditor } = await import('../src/design/style.ts');
+  const { leaveHolds } = await import('../src/sync/leave.ts');
+  const before = leaveHolds();
+  changeStyle({ font: 'Serif' });
+  assert.equal(leaveHolds(), before + 1);
+  changeStyle({ size: 'large' });
+  assert.equal(leaveHolds(), before + 1);
+  useStyleEditor.setState({ pending: null });
+  assert.equal(leaveHolds(), before);
 });

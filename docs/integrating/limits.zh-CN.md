@@ -61,6 +61,12 @@ DSH 插件是 L3 接入。由于缺少 DSH 的 API，有三件事没有接上：
 页面发来的请求在 DSH 的对话里显示为人输入的原话，旁边是一个所选内容的标签
 （[`userText` 和 `selectionSnapshot`](wake.zh-CN.md#用户打的字和选中的内容usertext-与-selectionsnapshot)）。DSH 的用户消息没有单独的显示文本：Agent 和对话框用的是同一段文字，也就是 daemon 写的那段。插件的浏览器部分改为从消息的 source 画卡片，所以没有加载它的 DSH 界面会显示那整段文字，连同框起来的选区。
 
+## OpenCode
+
+OpenCode 插件是 L3 接入，只支持 OpenCode 2（已用 2.5.1 测试）：OpenCode 1 的插件用的是另一套 API，也没有 `opencode plugin` 命令。页面在 OpenCode Desktop 的侧边浏览器里打开，经由插件给 Desktop 窗口的那部分（`./gui-experimental`，OpenCode 的实验性 API）：插件对 `host.open` 的回答，就是显示着该会话标签页的窗口给的回答，最多等 8 秒；Desktop 只为全局 `opencode.json` 里的插件运行这部分。OpenCode 的命令行和终端界面没有页面视图，所以在那里页面在电脑的浏览器里打开；没有 Desktop 窗口显示这个会话时也一样。侧边浏览器经由 Desktop 自己的服务器访问 daemon，所以 Desktop 连接的其他服务器上的会话也用电脑的浏览器。这部分是对着 OpenCode 的 API、用假的 Desktop 窗口测试的，没有在 OpenCode Desktop 里实际运行过。`open-artifacts agents` 只在 macOS 上找 OpenCode Desktop 自带的命令行，其他系统上运行 `PATH` 上的 `opencode`。
+
+页面向模型提问时，由 OpenCode 的 `generate.text` 回答（[替页面调用模型](sampling.zh-CN.md)）：它只收一条用户消息、回答一段文字，不进任何会话。所以插件把这一轮的系统提示和各轮对话写进这一条消息，每段放在对应角色的标签里；它声明默认档（OpenCode 的默认模型）和 `inherit`（做出这个作品的会话所用的模型），不声明图片、原生工具和流式：页面的工具由 daemon 用文字描述，回答一次整段到达。OpenCode 在这里不收输出上限，所以这一轮的 `maxOutputTokens` 保证不了；它也不说回答为什么结束，所以被截断的回答也算答完（`stop: "end"`）；它也不返回 token 用量。
+
 ## 安全
 
 会话权限和仅限本人的命令让诚实的 Agent 走在正路上；它们拦不住以人的身份运行的代码（[安全](security.zh-CN.md#它不做什么)）。

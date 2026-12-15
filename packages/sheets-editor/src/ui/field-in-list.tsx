@@ -1,6 +1,7 @@
 import { menuItemVariants } from '../kit/menu.tsx';
 import * as React from 'react';
 import { isInListUnderCell } from './list-under-cell.tsx';
+import { isAddressComposing } from './address-field.tsx';
 import { CellChip } from '../grid/cell-drawing.tsx';
 import type { ChipPaints } from '../grid/cell-drawing.tsx';
 import { LiveAnnouncer } from './live-announcer.tsx';
@@ -74,13 +75,6 @@ export interface FieldInListProps {
 interface FieldRefusal {
   text: string;
   isDrawn: boolean;
-}
-/** What presses outside the field reach through, kept up to date on every render. */
-interface FieldInListHandlers {
-  enter: (how: FieldEnteredBy) => boolean;
-  doesPressDropText: FieldInListProps['doesPressDropText'];
-  doesPressAskForNext: FieldInListProps['doesPressAskForNext'];
-  endWithoutKey: () => void;
 }
 export function fieldInListKeyAction(
   key: string,
@@ -157,12 +151,6 @@ export function FieldInList({
         };
   let atRest = isForNew === true ? '' : value;
   let isTypedChanged = typed !== atRest && typed !== onItsWay;
-  let handlersRef = React.useRef<FieldInListHandlers>({
-    enter: () => true,
-    doesPressDropText,
-    doesPressAskForNext,
-    endWithoutKey: () => {},
-  });
   let isChip = asChip !== undefined;
   let dealtWithRef = React.useRef<string | null>(null);
   let enterNames = (names: string[]) => {
@@ -222,40 +210,33 @@ export function FieldInList({
   React.useEffect(() => onTypedChange(typedToOffer), [typedToOffer, onTypedChange]);
   let rowRef = React.useRef<HTMLDivElement>(null);
   let inputRef = React.useRef<HTMLInputElement>(null);
-  React.useEffect(() => {
-    handlersRef.current = {
-      enter: enterTyped,
-      doesPressDropText,
-      doesPressAskForNext,
-      endWithoutKey,
-    };
+  let whereIsPress = (pressTarget: EventTarget | null): PressAroundFieldInList => {
+    if (!(pressTarget instanceof Element)) return 'elsewhere';
+    if (rowRef.current?.contains(pressTarget) === true) return 'ownRow';
+    if (!isInListUnderCell(pressTarget) || pressTarget.closest(`[${ROW_OF_FIELD_IN_LIST_ATTRIBUTE}]`) !== null) return 'elsewhere';
+    let rowOrButton = pressTarget.closest(LIST_ROW_OR_BUTTON_SELECTOR);
+    if (rowOrButton === null) return 'restOfListOrCard';
+    if (doesPressAskForNext?.(rowOrButton) === true) return 'rowThatAsksForNext';
+    return doesPressDropText?.(rowOrButton) === true ? 'rowThatDropsText' : 'rowOrButton';
+  };
+  let onPressOutside = React.useEffectEvent(({ type, target }: Event) => {
+    let pressedWhere = whereIsPress(target);
+    if (pressedWhere === 'rowThatDropsText' && type === 'click') onTypedChange(null);
+    if (!doesPressEnterFieldInList(pressedWhere, type === 'click' ? 'click' : 'pointerdown')) return;
+    enterTyped(isPressThatEndsField(pressedWhere) ? 'press' : 'key');
+    if (isPressThatEndsField(pressedWhere)) endWithoutKey();
   });
   React.useEffect(() => {
     let fieldDocument = inputRef.current?.ownerDocument;
     if (!isFocused || (!isTypedChanged && !isChip) || fieldDocument === undefined) return;
-    let whereIsPress = (pressTarget: EventTarget | null): PressAroundFieldInList => {
-      if (!(pressTarget instanceof Element)) return 'elsewhere';
-      if (rowRef.current?.contains(pressTarget) === true) return 'ownRow';
-      if (!isInListUnderCell(pressTarget) || pressTarget.closest(`[${ROW_OF_FIELD_IN_LIST_ATTRIBUTE}]`) !== null) return 'elsewhere';
-      let rowOrButton = pressTarget.closest(LIST_ROW_OR_BUTTON_SELECTOR);
-      if (rowOrButton === null) return 'restOfListOrCard';
-      if (handlersRef.current.doesPressAskForNext?.(rowOrButton) === true) return 'rowThatAsksForNext';
-      return handlersRef.current.doesPressDropText?.(rowOrButton) === true ? 'rowThatDropsText' : 'rowOrButton';
-    };
-    let onPressOutside = ({ type, target }: Event) => {
-      let pressedWhere = whereIsPress(target);
-      if (pressedWhere === 'rowThatDropsText' && type === 'click') onTypedChange(null);
-      if (!doesPressEnterFieldInList(pressedWhere, type === 'click' ? 'click' : 'pointerdown')) return;
-      handlersRef.current.enter(isPressThatEndsField(pressedWhere) ? 'press' : 'key');
-      if (isPressThatEndsField(pressedWhere)) handlersRef.current.endWithoutKey();
-    };
-    fieldDocument.addEventListener('pointerdown', onPressOutside, true);
-    fieldDocument.addEventListener('click', onPressOutside, true);
+    let onPress = (event: Event) => onPressOutside(event);
+    fieldDocument.addEventListener('pointerdown', onPress, true);
+    fieldDocument.addEventListener('click', onPress, true);
     return () => {
-      fieldDocument.removeEventListener('pointerdown', onPressOutside, true);
-      fieldDocument.removeEventListener('click', onPressOutside, true);
+      fieldDocument.removeEventListener('pointerdown', onPress, true);
+      fieldDocument.removeEventListener('click', onPress, true);
     };
-  }, [isFocused, isTypedChanged, isChip, onTypedChange]);
+  }, [isFocused, isTypedChanged, isChip]);
   React.useLayoutEffect(() => {
     if (timesAsked === undefined) return;
     let sheetFrame = inputRef.current?.closest('[data-presentation="sheet"]') ?? null;
@@ -270,9 +251,8 @@ export function FieldInList({
   };
   let onKeyDownInField = (event: React.KeyboardEvent<HTMLInputElement>) => {
     event.stopPropagation();
-    let isOfInputMethod = event.nativeEvent.isComposing || event.keyCode === 229;
     let keyAction = fieldInListKeyAction(event.key, {
-      isOfInputMethod,
+      isOfInputMethod: isAddressComposing(event.nativeEvent),
       isForNew: isForNew === true,
       isBlank: typed.trim() === '',
       isHeldDown: event.repeat,

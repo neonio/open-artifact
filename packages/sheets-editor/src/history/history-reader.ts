@@ -26,7 +26,10 @@ import type { AgentSampler } from '../agent/sampling.ts';
 import { isNonNullObject } from '../utils/objects.ts';
 import { loadAtRevisionRequest, readLoadedOps, type LoadedOps } from '../store/requests.ts';
 import type { StoreCall, StoreOutcome } from '../store/sheet-stream.ts';
-import type { OpenedNode, ViewOnlyVersion } from '../store/sheet-connection.ts';
+import type { ConnectionListeners, OpenedNode, ViewOnlyVersion } from '../store/sheet-connection.ts';
+import type { CaughtUpByLoad } from '../store/workbook-sync.ts';
+import type { WorkbookReads } from '../model/workbook.ts';
+import type { EditOfAnother, SheetId } from '@openartifactsai/sheets-core';
 import { reportErrorSoftly } from '../engine/loader.ts';
 import type { BrowserSide } from '../state/controller.ts';
 import type { VersionOfWorkbook } from '../state/initial-state.ts';
@@ -402,8 +405,104 @@ export function createVersionSummaries(deps: {
     },
   };
 }
+
+/** Whether any row of a sheet holds other cells, or cells that read otherwise, after than before. */
+export function haveRowCellsChanged(sheetId: SheetId, before: WorkbookReads, after: WorkbookReads): boolean {
+  let [rowsBefore, rowsAfter] = [before.cellsHeldByRow(sheetId), after.cellsHeldByRow(sheetId)];
+  if (rowsBefore === rowsAfter) return false;
+  if (rowsBefore.size !== rowsAfter.size) return true;
+  for (let [rowId, rowCells] of rowsAfter) {
+    let rowCellsBefore = rowsBefore.get(rowId);
+    if (rowCellsBefore === rowCells) continue;
+    if (rowCellsBefore?.size !== rowCells.size) return true;
+    for (let columnId of rowCells.columnsThatReadOtherwiseIn(rowCellsBefore))
+      if (JSON.stringify(rowCellsBefore.get(columnId)?.input) !== JSON.stringify(rowCells.get(columnId)?.input))
+        return true;
+  }
+  return false;
+}
+
+/**
+ * The sheets the edits changed cells of; with the workbook as it was, also the sheets whose size or cells differ
+ * between the two.
+ */
+export function sheetsChangedSince(
+  edits: readonly Pick<EditOfAnother, 'placeChanged'>[],
+  before: WorkbookReads | null,
+  after: WorkbookReads,
+): SheetId[] {
+  let sheetsOfEdits = new Set(
+    edits.flatMap(({ placeChanged }) => (placeChanged === null || placeChanged.cells === null ? [] : [placeChanged.sheetId])),
+  );
+  if (before === null) return [...sheetsOfEdits];
+  let sheetsBefore = new Map(before.listSheets().map((sheet) => [sheet.sheetId, sheet]));
+  return after
+    .listSheets()
+    .filter(({ sheetId, rowCount, columnCount }) => {
+      if (before.sheetAsItStands(sheetId) === after.sheetAsItStands(sheetId)) return false;
+      let sheetBefore = sheetsBefore.get(sheetId);
+      return (
+        sheetsOfEdits.has(sheetId) ||
+        sheetBefore?.rowCount !== rowCount ||
+        sheetBefore.columnCount !== columnCount ||
+        haveRowCellsChanged(sheetId, before, after)
+      );
+    })
+    .map(({ sheetId }) => sheetId);
+}
+
+/** What the connection tells of edits, as the batch of revisions read needs it. */
+export type RevisionsHeard = Pick<
+  ConnectionListeners,
+  'streamChanged' | 'editByAgentStreamed' | 'editsOfOthersMade' | 'caughtUpByLoad'
+>;
+/**
+ * Tells which sheets the agent's own streamed edits changed, once the edits of others that carry them arrive, or once
+ * a load has caught up past every one of them.
+ */
+export function batchRevisionsRead(onSheetsChanged: (sheetIds: SheetId[]) => void): RevisionsHeard {
+  let revisionsOfAgent = new Set<number>();
+  let forgetUpTo = (revision: number) => {
+    for (let heard of revisionsOfAgent) if (heard <= revision) revisionsOfAgent.delete(heard);
+  };
+  let tell = (sheetIds: SheetId[]) => {
+    if (sheetIds.length > 0) onSheetsChanged(sheetIds);
+  };
+  let caughtUp: CaughtUpByLoad | null = null;
+  let tellOfLoadOnceAllHeard = () => {
+    if (caughtUp === null) return;
+    let { revisionBefore, revision, before, after } = caughtUp;
+    let heardInLoad = Array.from(revisionsOfAgent).filter((heard) => heard > revisionBefore && heard <= revision);
+    if (heardInLoad.length < revision - revisionBefore) return;
+    caughtUp = null;
+    tell(sheetsChangedSince([], before, after));
+  };
+  return {
+    streamChanged() {
+      revisionsOfAgent.clear();
+      caughtUp = null;
+    },
+    editByAgentStreamed(revision, isOfViewer) {
+      if (!isOfViewer) return;
+      revisionsOfAgent.add(revision);
+      tellOfLoadOnceAllHeard();
+    },
+    editsOfOthersMade(edits, before, after) {
+      caughtUp = null;
+      let editsOfAgent = edits.filter(({ revision }) => revisionsOfAgent.has(revision));
+      for (let { revision } of edits) forgetUpTo(revision);
+      if (editsOfAgent.length > 0)
+        tell(sheetsChangedSince(editsOfAgent, editsOfAgent.length === edits.length ? before : null, after));
+    },
+    caughtUpByLoad(load) {
+      forgetUpTo(load.revisionBefore);
+      caughtUp = load;
+      tellOfLoadOnceAllHeard();
+    },
+  };
+}
 export const MAX_CACHED_VERSION_BODIES = 4;
-export const MAX_HISTORY_READ_TRIES = 3;
+export const MAX_HISTORY_READ_TRIES = 4;
 export const MOST_SUMMARY_LENGTH = 100;
 export const VERSION_SUMMARY_PROMPT = `You write the one-line summaries in a spreadsheet's version history. The data lists versions, the newest first, each between <version> marks. A version is a run of edits. In its changes, "acts" counts what was done, by kind and sheet, with a few of the names, row labels and column headers concerned. "areActsLeftOut" says that more was done. "cells" is a small sample of the cells that were filled in, with what each holds. What a cell held before is not known. Names are as they are now, and renameSheet gives the new name. "isFirst" marks the version that made the spreadsheet.
 
@@ -431,4 +530,4 @@ export const versionTaggedForSummary = ({ revision, firstRevision, changes }: Ve
 export const hasActsToSummarize = ({ changes }: VersionToSummarize): boolean | null =>
   isNonNullObject(changes) && Array.isArray(changes.acts) ? changes.acts.length > 0 : null;
 export let MAX_SUMMARIES_PER_REQUEST = 8;
-export let MOST_SUMMARY_ASKS_IN_VAIN = 2;
+export const MOST_SUMMARY_ASKS_IN_VAIN = 2;

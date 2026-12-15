@@ -4,6 +4,7 @@ import {
   buildDashboardPresenceContext,
   choosePresenceContext,
   collectPagePresenceHooks,
+  dashboardThemeState,
   decodeLocationFragment,
   formatPresenceHook,
   isSafePresenceId,
@@ -119,6 +120,17 @@ describe('presence', () => {
     assert.equal(Object.hasOwn(onDashboard, 'writeTo'), false);
   });
 
+  it('reports usable saved themes without disclosing their contents or offering a change to a reader', () => {
+    const light = { ground: '#FFFFFF' };
+    const dark = { ground: '#101010' };
+    assert.equal(dashboardThemeState({ tweaks: { size: 'small' } }, true), 'none');
+    assert.equal(dashboardThemeState({ light: dark }, false), null);
+    assert.equal(dashboardThemeState({ light, dark: light }, false), 'light');
+    assert.equal(dashboardThemeState({ light: {}, dark }, true), 'dark');
+    assert.equal(dashboardThemeState({ light, dark, system: { name: 'Private name' } }, true), 'applied');
+    assert.deepEqual(sanitizePresenceContext({ designSystem: 'light' }).lean, { designSystem: 'light' });
+  });
+
   it('formats hooks and fragments', () => {
     assert.equal(formatPresenceHook('kpi-1'), 'kpi-1');
     assert.deepEqual(formatPresenceHook('Total revenue'), { text: 'Total revenue' });
@@ -148,4 +160,17 @@ describe('view context', () => {
     assert.equal(validateDataViewContext([1]), null);
     assert.equal(validateDataViewContext({ big: 'x'.repeat(40000) }), null);
   });
+});
+
+it('reports only usable pairs of visible cell coordinates and a partial selection', () => {
+  const hooks = collectPagePresenceHooks([]);
+  const describe = (coordinates: Record<string, unknown>) => buildDashboardPresenceContext(null, hooks, new Map(), {
+    data: false, dirty: false, place: '', shown: null, filters: [], form: null, draft: null,
+    pointed: { at: [], field: '', sources: [], ...coordinates },
+  });
+  const empty = describe({});
+  assert.deepEqual(describe({ row: 0, column: 2, toRow: 0, toColumn: 2, part: true }), { ...empty, row: 0, column: 2, part: true });
+  assert.deepEqual(describe({ row: 2, column: 1, toRow: 4, toColumn: 2, part: true }), { ...empty, row: 2, column: 1, toRow: 4, toColumn: 2 });
+  assert.deepEqual(describe({ row: 0, column: 0 }), empty);
+  assert.deepEqual(describe({ row: -2, column: 1, toRow: 1, toColumn: 1 }), empty);
 });

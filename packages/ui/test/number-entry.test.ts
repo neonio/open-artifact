@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
+  characterIgnoredMessage,
   entryMessage,
   heldAtLimitMessage,
   isMinusKey,
@@ -8,6 +9,7 @@ import {
   notANumberMessage,
   NUMBER_ENTRY_WORDS,
   parseEntry,
+  refusesCharacter,
   refusesMinus,
   settleEntry,
   startsWithMinus,
@@ -155,5 +157,25 @@ describe('the words every number field says', () => {
     for (const sign of ['-', '−', '－', '‒', '–', '—', '﹣']) assert.ok(isMinusKey(sign), sign);
     assert.equal(isMinusKey('‐'), false);
     assert.equal(isMinusKey('―'), false);
+  });
+});
+
+describe('characters a number field never takes', () => {
+  it('are refused one at a time, and said by the field\u2019s name', () => {
+    for (const key of ['q', '#', '!', '=', '\u4e00']) assert.ok(refusesCharacter(key, false), key);
+    assert.equal(characterIgnoredMessage('Width'), 'Character ignored. Width takes only numbers.');
+    assert.equal(characterIgnoredMessage(''), 'Character ignored. This field takes only numbers.');
+  });
+
+  it('leave digits, marks, signs, parentheses, spaces and keys that type nothing', () => {
+    for (const key of ['7', '\u0663', '\uff17', '.', ',', '\uff0e', '\uff0c', '\u066b', '+', '-', '\u2212', '*', '/', '\u00d7', '\u00f7', '(', ')', ' ', '\u200e']) assert.equal(refusesCharacter(key, false), false, key);
+    for (const key of ['Enter', 'ArrowUp', 'Tab', 'Backspace', 'F2']) assert.equal(refusesCharacter(key, false), false, key);
+  });
+
+  it('leave letters and percent to a field that takes a unit', () => {
+    for (const key of ['p', 'X', '%']) {
+      assert.equal(refusesCharacter(key, true), false, key);
+      assert.equal(refusesCharacter(key, false), true, key);
+    }
   });
 });

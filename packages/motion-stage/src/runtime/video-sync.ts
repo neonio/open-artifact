@@ -78,9 +78,10 @@ export function warnOnce(video: HTMLVideoElement, key: string, message: string):
 export function videoTime(video: HTMLVideoElement, t: FilmSeconds): { at: number; live: boolean; explicit: boolean } {
   const explicit = videoSeeks.has(video);
   const timed = clipSecondAt(video, t);
-  let at = explicit ? (videoSeeks.get(video) ?? 0) : timed.second;
+  const start = Number(video.dataset?.previewStart) || 0;
+  let at = (explicit ? (videoSeeks.get(video) ?? 0) : timed.second) - start;
   const duration = video.duration;
-  let live = explicit ? at >= 0 : timed.on;
+  let live = at >= 0 && (explicit || timed.on);
   if (duration > 0 && isFinite(duration)) {
     if (video.loop) {
       if (at >= 0) at = at % duration;
@@ -184,6 +185,8 @@ export interface VideoClock {
   /** Film seconds per played second at this moment; clips play at it while the scenes are retimed. */
   rate: number;
   retimed: boolean;
+  /** Played seconds per second while the page plays. */
+  pace: number;
 }
 
 /**
@@ -210,7 +213,7 @@ function syncVideo(video: HTMLVideoElement, t: FilmSeconds, mode: VideoMode, eps
   if (mode === 'play' && time.live && !time.explicit) {
     const steady = !video.paused && !video.seeking && video.readyState >= 3;
     const drift = time.at - video.currentTime;
-    const rate = nudgedRate(steady ? drift : 0, clock.retimed ? clock.rate : 1);
+    const rate = nudgedRate(steady ? drift : 0, (clock.retimed ? clock.rate : 1) * clock.pace);
     if (Math.abs(video.playbackRate - rate) > 1e-4) video.playbackRate = rate;
     if ((video.paused || steady) && Math.abs(drift) > RESEEK_SECONDS) video.currentTime = time.at;
     if (video.paused) {

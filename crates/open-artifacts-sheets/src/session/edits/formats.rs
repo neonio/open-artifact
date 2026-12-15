@@ -254,10 +254,13 @@ fn format_cells(workbook: &Workbook, cells: &Cells, format: &Json) -> Result<Mad
         }
         // Dropdowns no cell shows any more are taken away, when the formats change.
         if changes {
-            unused = sheet.dropdowns.values().map(|(id, _)| id).filter(|id| !formats.uses_dropdown(id)).collect();
+            unused = sheet.dropdowns.values().map(|(id, ..)| id).filter(|id| !formats.uses_dropdown(id)).collect();
         }
         if !unused.is_empty() {
-            let dropdowns = unused.iter().map(|&id| DropdownToSet { dropdown_id: id.clone(), options: None }).collect();
+            let dropdowns = unused
+                .iter()
+                .map(|&id| DropdownToSet { dropdown_id: id.clone(), options: None, allows_several: false })
+                .collect();
             ops.push(Op::SetDropdowns { sheet_id: sheet.id.clone(), dropdowns });
         }
         // A checkbox is given to what the cells hold whether or not they had it; the others only when the formats change.
@@ -305,7 +308,7 @@ fn inputs_under_control(
     let sheet = block.sheet;
     let boxes = crate::workbook::layout::merged_boxes(&workbook.bases, sheet);
     let locale = crate::locale::find(&workbook.locale).unwrap_or_else(crate::locale::en_us);
-    let options = control["dropdownId"].as_str().and_then(|id| sheet.dropdowns.get(id)).map(|(_, options)| options);
+    let dropdown = control["dropdownId"].as_str().and_then(|id| sheet.dropdowns.get(id));
     let mut out = Vec::new();
     let mut given = 0;
     for (position, at) in block.cells() {
@@ -326,6 +329,7 @@ fn inputs_under_control(
                     Input::DropdownOption { option_id, label } => {
                         Value::Text(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).as_str().into())
                     }
+                    Input::DropdownOptions { options } => Value::Text(sheet.picked_text(options).as_str().into()),
                     Input::Formula { .. } => unreachable!("a formula is taken away"),
                     Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
                         Value::Text(input.reads_as_text().unwrap_or_default().into())
@@ -333,16 +337,25 @@ fn inputs_under_control(
                 };
                 let pattern = formats.get(Leaf::NumberFormat, at).and_then(|f| f["pattern"].as_str());
                 let text = match shown(&value, pattern, Room::AsText, locale) {
-                    Ok(ShownValue::Text { text, .. }) => Some(text.to_lowercase()),
+                    Ok(ShownValue::Text { text, .. }) => Some(text),
                     _ => None,
                 };
-                let option = options.into_iter().flatten().find(|o| Some(o.label.to_lowercase()) == text);
-                option.map(|o| Input::DropdownOption { option_id: o.option_id.clone(), label: o.label.clone() })
+                // A dropdown that allows several takes the options a text names between commas.
+                text.zip(dropdown).and_then(|(text, (_, options, several))| {
+                    crate::workbook::objects::options_named(options, *several, &text)
+                })
             }
             (_, Some(Input::DropdownOption { option_id, .. })) => match sheet.dropdown_option(option_id) {
                 Some(option) => Some(Input::Text { value: option.label.clone() }),
                 None => continue,
             },
+            // Several options no dropdown gives any more become the text they read as.
+            (_, Some(Input::DropdownOptions { options })) => {
+                if options.iter().all(|o| sheet.dropdown_option(&o.option_id).is_none()) {
+                    continue;
+                }
+                Some(Input::Text { value: sheet.picked_text(options) })
+            }
             _ => continue,
         };
         if new.as_ref() == input {
@@ -573,19 +586,14 @@ fn merge_cells(workbook: &Workbook, cells: &Cells) -> Result<Made, Refused> {
         let mut inputs = Vec::new();
         if kept != top_left {
             // An option moved is written by its id, which must be well formed.
-            if let Input::DropdownOption { option_id, .. } = &sheet.cells[&kept].input {
-                if !is_well_formed_id(option_id, "opt") {
-                    return Err(Refused::Because("idNotWellFormed"));
-                }
+            if !crate::typing::option_ids(&sheet.cells[&kept].input).all(|id| is_well_formed_id(id, "opt")) {
+                return Err(Refused::Because("idNotWellFormed"));
             }
             // A cell with a dropdown should hold one of its options (by id). The merge may not make more cells that
             // don't: the value moved may break the top left's dropdown only when a cell cleared broke its own.
             let breaks = |at: (LineId, LineId), input: &Input| {
-                let control = sheet.formats.value(Leaf::CellControl, at);
-                let options = control["dropdownId"].as_str().and_then(|id| sheet.dropdowns.get(id)).map(|(_, options)| options);
-                control["kind"] == "dropdown"
-                    && !matches!(input, Input::DropdownOption { option_id, .. }
-                        if options.is_some_and(|o| o.iter().any(|o| o.option_id == *option_id)))
+                sheet.formats.value(Leaf::CellControl, at)["kind"] == "dropdown"
+                    && !crate::typing::holds_what_its_dropdown_offers(sheet, at, input)
             };
             broken = breaks(top_left, &sheet.cells[&kept].input) && !filled.iter().any(|&at| breaks(at, &sheet.cells[&at].input));
             inputs.push(set(kept, None));

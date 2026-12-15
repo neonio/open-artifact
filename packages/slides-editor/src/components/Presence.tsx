@@ -1,17 +1,19 @@
 /**
  * Presence and following in the slides editor: PresenceView.tsx drawn from
  * the shared presence store (peers, with their colors), the agent store
- * (follow state) and the grid cursors.
+ * (follow state) and others' cursors.
  */
 
-import { useMemo, type ReactNode } from 'react';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { useMemo, useState, type ReactNode } from 'react';
+import { MenuCheckboxItem, MenuSeparator } from '@openartifactsai/ui';
 import { useShallow } from 'zustand/react/shallow';
 import { followAgent, followedName, FOLLOW_AGENT, useAgent, usePresence, type PeerView } from '../services/agent.ts';
-import { useCursors } from '../services/cursors.ts';
+import { offersCursorsRow, toggleOthersCursors, useCursors, useCursorsShown, type CursorView } from '../services/cursors.ts';
 import { FollowingBanner, PeerCursorLayer, PresenceMenu, type PresencePeer } from './PresenceView.tsx';
 
 function presencePeer(peer: PeerView): PresencePeer {
-  const where = peer.state?.slideIndex ? `On slide ${peer.state.slideIndex}` : undefined;
+  const where = peer.state?.slideIndex ? uiFormat`On slide ${peer.state.slideIndex}` : undefined;
   const drawn = { id: peer.id, name: peer.name, kind: peer.kind, color: peer.color };
   return where ? { ...drawn, where } : drawn;
 }
@@ -52,11 +54,37 @@ export function FollowingPill(): ReactNode {
 
 /** Peers' cursors over one grid tile. */
 export function TileCursors({ id }: { id: string }): ReactNode {
+  return <SlideCursors id={id} on="grid" />;
+}
+
+/** Peers' cursors over the slide on the stage. */
+export function StageCursors({ id }: { id: string }): ReactNode {
+  return <SlideCursors id={id} on="stage" />;
+}
+
+function SlideCursors({ id, on }: { id: string; on: CursorView }): ReactNode {
   const cursors = useCursors((s) => s.cursors);
+  const shown = useCursorsShown((s) => s.shown);
   const peers = usePresencePeers();
   const here = useMemo(
-    () => Object.entries(cursors).filter(([, cursor]) => cursor.slideId === id).map(([peerId, cursor]) => ({ peerId, x: cursor.x, y: cursor.y })),
-    [cursors, id],
+    () => (shown ? Object.entries(cursors).filter(([, cursor]) => cursor.slideId === id && cursor.on === on).map(([peerId, cursor]) => ({ peerId, x: cursor.x, y: cursor.y })) : []),
+    [cursors, id, on, shown],
   );
   return <PeerCursorLayer cursors={here} peers={peers} />;
+}
+
+/** "Show others’ cursors", for the slide menus: once hidden, or while another person is here. */
+export function OthersCursorsRow(): ReactNode {
+  const shown = useCursorsShown((s) => s.shown);
+  // Decided when the menu opens, so the row does not come and go under the pointer.
+  const [offered] = useState(() => offersCursorsRow(usePresence.getState().peers));
+  if (!offered) return null;
+  return (
+    <>
+      <MenuSeparator />
+      <MenuCheckboxItem checked={shown} closeOnClick onCheckedChange={() => toggleOthersCursors()}>
+        {uiText('Show others\u2019 cursors')}
+      </MenuCheckboxItem>
+    </>
+  );
 }

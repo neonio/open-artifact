@@ -45,10 +45,11 @@ export function parseInline(text: string): Inline[] {
       continue;
     }
     // Code span.
-    const code = /^(`+)([\s\S]*?[^`])\1(?!`)/.exec(rest);
+    const code = /^(`+)(?!`)([\s\S]*?[^`])\1(?!`)/.exec(rest);
     if (code) {
       flush();
-      out.push({ kind: 'code', text: code[2]!.trim() });
+      const content = code[2]!;
+      out.push({ kind: 'code', text: /^ .* $/.test(content) && content.trim() ? content.slice(1, -1) : content });
       i += code[0].length;
       continue;
     }
@@ -205,9 +206,10 @@ export function parseMarkdown(source: string, starts?: number[]): Block[] {
       !/^\s{0,3}(#{1,6}\s|>|```|~~~)/.test(lines[i]!) &&
       !(body.length && LIST_ITEM.test(lines[i]!))
     ) {
+      if (body.length) body.push(lines[i - 1]!.endsWith('  ') ? '\n' : ' ');
       body.push(lines[i++]!.trim());
     }
-    blocks.push({ kind: 'paragraph', children: parseInline(body.join(' ')) });
+    blocks.push({ kind: 'paragraph', children: parseInline(body.join('')) });
   }
   return blocks;
 }

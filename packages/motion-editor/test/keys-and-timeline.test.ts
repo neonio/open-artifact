@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { isTextEntryTarget, TEXT_ENTRY_SELECTOR } from '../src/keyboard/install.ts';
 import { comboMatches, createKeyRegistry, normalizeKey, type KeyPress } from '../src/keyboard/registry.ts';
 import { formatSceneSeconds, partSpans, scrubTime, spanAt, thumbnailTimes, timeToX, xToTime } from '../src/timeline/timeline-math.ts';
+import { highlightedWords, validateVideoViewContext } from '@openartifactsai/motion-core';
 import { videoViewContext, viewMode } from '../src/app/view-shape.ts';
 
 const press = (key: string, more: Partial<KeyPress> = {}): KeyPress => ({ key, shiftKey: false, metaKey: false, ctrlKey: false, altKey: false, repeat: false, ...more });
@@ -68,19 +69,70 @@ test('thumbnails fill a card, each showing the middle of its stretch', () => {
   assert.deepEqual(thumbnailTimes({ start: 2, dur: 4, width: 130 }, 64), [3, 5]);
   assert.deepEqual(thumbnailTimes({ start: 0, dur: 4, width: 10 }, 64), [2]);
   assert.deepEqual(thumbnailTimes({ start: 0, dur: 0, width: 100 }, 64), []);
-  assert.equal(formatSceneSeconds(4), '4 s');
-  assert.equal(formatSceneSeconds(2.46), '2.5 s');
+  assert.equal(formatSceneSeconds(4), '4s');
+  assert.equal(formatSceneSeconds(2.46), '2.5s');
 });
 
 test('the view context names the mode, and the playhead only while paused', () => {
   assert.equal(viewMode(null), 'player');
   assert.equal(viewMode('export'), 'export');
   assert.equal(viewMode('layers'), 'tweaks');
-  const paused = videoViewContext({ panel: null, time: 3.456, playing: false, sceneKey: 'intro', dirty: false, handEditRecords: ['modules/recut.json'] });
-  assert.deepEqual(paused, { mode: 'player', dirty: false, selected: [], handEditRecords: ['modules/recut.json'], at: 3.46, scene: 'intro' });
-  const playing = videoViewContext({ panel: null, time: 3, playing: true, sceneKey: null, dirty: true, handEditRecords: [] });
+  const none = { entries: [], box: null };
+  const paused = videoViewContext({ panel: null, time: 3.456, playing: false, sceneKey: 'intro', place: { number: 2, count: 5 }, filmTime: 4.2, picks: none, dirty: false, handEditRecords: ['modules/recut.json'] });
+  assert.deepEqual(paused, {
+    mode: 'player',
+    dirty: false,
+    selected: [],
+    handEditRecords: ['modules/recut.json'],
+    at: 3.46,
+    scene: 'intro',
+    sceneNumber: 2,
+    sceneCount: 5,
+    atMs: 4200,
+  });
+  const playing = videoViewContext({ panel: null, time: 3, playing: true, sceneKey: null, place: null, filmTime: 3, picks: none, dirty: true, handEditRecords: [] });
   assert.equal('at' in playing, false);
+  assert.equal('atMs' in playing, false);
   assert.equal(playing.dirty, true);
+});
+
+test('a film without a list of scenes says scene null and its number; picks give the selection and their box', () => {
+  const picks = {
+    entries: [
+      { id: 'picture', kind: 'text', label: 'Eleven hundred degrees, four minutes, and then the long wait while the glass cools down' },
+      { id: 't1', kind: 'title', label: 'Hello' },
+    ],
+    box: { x: 10.4, y: 20.6, w: 300.2, h: 40 },
+  };
+  const context = videoViewContext({ panel: null, time: 1, playing: false, sceneKey: null, place: { number: 1, count: 3 }, filmTime: 1, picks, dirty: false, handEditRecords: [] });
+  assert.equal(context['scene'], null);
+  assert.equal(context['sceneNumber'], 1);
+  assert.deepEqual(context['selected'], ['picture', 't1']);
+  assert.deepEqual(context['box'], { x: 10, y: 21, w: 300, h: 40 });
+  const [first] = context['selection'] as { label: string }[];
+  assert.ok((first?.label.length ?? 0) <= 60 && first?.label.includes(' … '));
+  assert.deepEqual(validateVideoViewContext(context), context);
+});
+
+test('highlighted words while retyping go in the context trimmed, with how many characters come before them', () => {
+  assert.deepEqual(highlightedWords('Bake at  eleven hundred', 7, 16), { words: 'eleven', at: 9 });
+  assert.equal(highlightedWords('Bake at eleven', 3, 3), null);
+  assert.equal(highlightedWords('Bake at eleven', 0, 14), null);
+  assert.equal(highlightedWords(' Bake ', 0, 6), null);
+  const context = videoViewContext({
+    panel: 'layers',
+    time: 1,
+    playing: false,
+    sceneKey: 'oven',
+    place: { number: 1, count: 1 },
+    filmTime: 1,
+    picks: { entries: [{ id: 'picture', kind: 'text', label: 'Bake at eleven' }], box: null, highlight: { words: 'eleven', at: 8 } },
+    dirty: false,
+    handEditRecords: [],
+  });
+  assert.deepEqual(context['words'], { text: 'eleven' });
+  assert.equal(context['wordsAt'], 8);
+  assert.deepEqual(validateVideoViewContext(context), context);
 });
 
 test('non-text inputs do not count as text-entry controls for shortcuts or undo', () => {
@@ -95,4 +147,28 @@ test('non-text inputs do not count as text-entry controls for shortcuts or undo'
   assert.equal(isTextEntryTarget({ tagName: 'TEXTAREA' }), true);
   assert.equal(isTextEntryTarget({ tagName: 'DIV', isContentEditable: true }), true);
   assert.equal(isTextEntryTarget({ tagName: 'BUTTON' }), false);
+});
+
+test('editing requests advertise available controls, pages and recording without sharing script or sound choices', () => {
+  const context = videoViewContext({
+    panel: 'layers',
+    time: 0,
+    playing: false,
+    sceneKey: 'main',
+    place: { number: 1, count: 1 },
+    filmTime: 0,
+    picks: { entries: [], box: null },
+    dirty: false,
+    handEditRecords: ['modules/laid.json', 'modules/tuned.json', 'modules/clip-music.json', 'sources/on'],
+    versions: { most: 8, list: ['night'], version: 'night' },
+    pages: true,
+    editing: { record: true, controls: true, sources: true },
+  });
+  assert.equal(context['record'], 'on');
+  assert.equal(context['controls'], 'on');
+  assert.equal(context['pages'], 'on');
+  assert.equal(context['sources'], 'on');
+  assert.equal(context['version'], 'night');
+  assert.deepEqual(context['handEditRecords'], ['modules/laid.json', 'modules/tuned.json', 'modules/clip-music.json']);
+  assert.deepEqual(validateVideoViewContext(context), context);
 });

@@ -13,7 +13,7 @@ export interface StatusValues extends ValuesFound {
 }
 export function viewersValuesColumn(columns: ColumnHolds[], viewerId: string | null): ValuesFound | null {
   let [found, ...others] = columns.flatMap((column): ValuesFound[] => {
-    let viewersValues = column.values.filter(({ userIds }) => viewerId !== null && userIds.includes(viewerId));
+    let viewersValues = column.values.filter(({ userId }) => viewerId !== null && userId === viewerId);
     return viewersValues.length === 0
       ? []
       : [

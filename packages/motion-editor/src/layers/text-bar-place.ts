@@ -139,3 +139,43 @@ export function boldItalicKey(press: ModKeyPress, apple: boolean): 'b' | 'i' | n
   const code = /^\p{Script=Latin}$/u.test(press.key) ? 'Key' + press.key.toUpperCase() : press.code;
   return code === 'KeyB' ? 'b' : code === 'KeyI' ? 'i' : null;
 }
+
+/** The sizes the px field's caret offers. */
+export const COMMON_FONT_SIZES: readonly number[] = [
+  ...[5, 6, 7, 8, 9, 10].map((half) => half * 2),
+  ...[6, 7, 8, 10, 12].map((quarter) => quarter * 4),
+  ...[8, 9, 12, 15, 20, 25].map((eighth) => eighth * 8),
+];
+
+/** The common sizes within `min`–`max`, with `current` among them, smallest first. */
+export const commonSizes = (current: number | null, min: number, max: number): number[] =>
+  [...new Set([...COMMON_FONT_SIZES, ...(current === null ? [] : [current])])].filter((size) => size >= min && size <= max).sort((a, b) => a - b);
+
+const primaryWithShift = (press: ModKeyPress, apple: boolean): boolean => press.shiftKey && !press.altKey && (apple ? press.metaKey && !press.ctrlKey : press.ctrlKey && !press.metaKey);
+
+/** Cmd+Shift+L, E or R (Ctrl elsewhere): where the lines stand. */
+export function alignKey(press: ModKeyPress, apple: boolean): 'left' | 'center' | 'right' | null {
+  if (!primaryWithShift(press, apple)) return null;
+  const code = /^\p{Script=Latin}$/u.test(press.key) ? 'Key' + press.key.toUpperCase() : press.code;
+  return code === 'KeyL' ? 'left' : code === 'KeyE' ? 'center' : code === 'KeyR' ? 'right' : null;
+}
+
+/** Cmd+Shift+. a size up, Cmd+Shift+, a size down (Ctrl elsewhere); null: neither. */
+export function sizeStepKey(press: ModKeyPress, apple: boolean): 1 | -1 | null {
+  if (!primaryWithShift(press, apple) || press.code === 'Slash' || press.code === 'Backquote' || press.code === 'IntlBackslash') return null;
+  if (apple && (press.key === '?' || press.key === ':' || press.key === ';')) return null;
+  if (press.code === 'Period' || press.key === '.' || press.key === '>') return 1;
+  return press.code === 'Comma' || press.key === ',' || press.key === '<' ? -1 : null;
+}
+
+/** The size a step up or down goes to: the next common size, or a quarter more or less past them; held to `min`–`max`. */
+export function nextSizeStep(size: number, step: 1 | -1, min: number, max: number): number {
+  const top = COMMON_FONT_SIZES[COMMON_FONT_SIZES.length - 1]!;
+  const next =
+    step > 0
+      ? (COMMON_FONT_SIZES.find((common) => common > size) ?? Math.round(size * 1.25))
+      : size > top
+        ? Math.max(top, Math.round(size / 1.25))
+        : ([...COMMON_FONT_SIZES].reverse().find((common) => common < size) ?? Math.ceil(size) - 1);
+  return Math.min(max, Math.max(min, next));
+}

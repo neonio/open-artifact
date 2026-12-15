@@ -9,7 +9,7 @@ import { useEffect } from 'react';
 import { commenting, useComments } from '../comments/comments.ts';
 import { onPlaybackMoved } from '../engine/actions.ts';
 import { filmEngine } from '../engine/engine-context.ts';
-import { useFilm, type FilmState } from '../stores/film.ts';
+import { selectDuration, useFilm, type FilmState } from '../stores/film.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useWorking } from '../stores/working.ts';
 import { firstRaised, moveForBuilds, reachedStop, sameBuilds, stopFor, type AutoplayMove, type SceneBuild } from './autoplay-plan.ts';
@@ -92,7 +92,7 @@ export function useAutoplay(): void {
       const move = moveForBuilds({
         before,
         after: builds,
-        duration: state.meta?.duration ?? 0,
+        duration: selectDuration(state),
         fps: state.meta?.fps ?? 30,
         time: playback.time,
         playing: playback.playing,

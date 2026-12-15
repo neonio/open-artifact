@@ -14,13 +14,13 @@ import type { CalculatingToShow, Wait } from '../state/calculating-shown.ts';
 import type { refreshConditionalFormatsPane } from '../format/conditional/pane-reducer.ts';
 import type { ReadsWithTextMeasurer, ShiftOfView } from '../state/controller.ts';
 import type { OpenedWorkbook } from '../engine/worker-workbook.ts';
-import { mergedAreaOrCellOf, activeAnchorCell, selectedArea, isSameArea, selectionKindOf, isSameCell } from '../selection/model.ts';
+import { mergedAreaOrCellOf, activeAnchorCell, selectedArea, isSameArea, selectionKindOf, isSameCell, isSearchingSeveralOptions } from '../selection/model.ts';
 import { boxOfCellRange, rangeSpansOnScreen, cellsHeightAboveFloats, isInSpan } from '../grid/geometry.ts';
 import { layoutOfView, hiddenByBorderAtFoot, resetScrollForFreezeDrag, sheetOfView } from '../grid/layout.ts';
 import { ROW_HEADER_WIDTH, rowHeightForLines, fontPointsToPixels } from '../grid/cell-metrics-values.ts';
 import { COLUMN_HEADER_HEIGHT, editorTextInsets, heightAfterShrinkingFont } from '../grid/cell-metrics.ts';
-import { gridViewOf, keptHeaderViewsOf, isKeptHeaderUnderEditor, movedCellsView } from '../grid/grid-view.ts';
-import { drawnBoxOfSpans, BIG_BOX_MARGIN_PAST_SIGHT, NO_EDITOR_LAYOUT } from '../grid/view-boxes.ts';
+import { gridViewOf, keptHeaderViewsOf, isKeptHeaderUnderEditor, movedCellsView, selectedCellsInView } from '../grid/grid-view.ts';
+import { drawnBoxOfSpans, BIG_BOX_MARGIN_PAST_SIGHT, NO_EDITOR_LAYOUT, widthAtActiveCell, rowsClearOfSideCard } from '../grid/view-boxes.ts';
 import { editorLayoutOf } from '../editor/editor-box.ts';
 import { flagStandOutside } from '../presence/flags.ts';
 import { agentSuggestionsStatus } from '../format/conditional/ask-agent.ts';
@@ -38,8 +38,9 @@ import {
 import { MAX_DROPDOWN_OPTIONS, menuItemKey } from '../chips/dropdown-options.ts';
 import { areaToA1AsStored, areasToA1AsStored } from '../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet, wholeRowSpanIn } from '../model/line-ids.ts';
-import { interactiveBarOf, interactiveOfSheet, isSheetTabShown, cellOfInteractivePlace, type InteractiveSheet } from '../state/places.ts';
-import { drawnPivotTablePane, pivotTableCellAt, type DrawnPivotTablePane } from '../tables/pivot-tables.ts';
+import { interactiveOfSheet, isSheetTabShown, cellOfInteractivePlace, type InteractiveSheet, interactiveResetOffer } from '../state/places.ts';
+import { interactivesChangedInTurn } from '../grid/grid-drawing.tsx';
+import { drawnPivotTablePane, pivotTableCellAt, type DrawnPivotTablePane, canMakePivotTableHere } from '../tables/pivot-tables.ts';
 import { pivotTableOutOfDateOnBar } from '../state/pivot-tables-out-of-date.ts';
 import { isWholeSheetProtected, protectionPaneOf, isActiveCellKeptFromViewer } from '../state/protection.ts';
 import { namedRangesPaneOf, nameOfSelectedRange } from '../state/named-ranges.ts';
@@ -50,43 +51,24 @@ import { callToConfirmShown, connectedTableBarOf, sourceOfTableShown } from '../
 import { foundInRecordsOf } from '../ui/find-records.ts';
 import type { SelectedInRecords } from '../tables/records-view.tsx';
 import { dropdownHeaderRowState } from '../chips/dropdown-editor.ts';
-import {
-  rangesOtherThanIndex,
-  dropdownListRows,
-  drawDropdownCard,
-  entryCellHasDropdown,
-  dropdownAtActiveCell,
-  isCellTextUntouched,
-} from '../chips/dropdowns.ts';
+import { rangesOtherThanIndex, dropdownListRows, drawDropdownCard, entryCellHasDropdown, dropdownAtActiveCell, isCellTextUntouched, optionsOfActiveCell } from '../chips/dropdowns.ts';
 import { nearestShownLine } from '../model/line-sizes.ts';
 import { readsWithFormatsToCome } from '../presence/follow-person.ts';
-import { areasOfAllRanges, coveredCellCount, hasOtherRanges, selectedLineCountOnAxis } from '../selection/several-ranges.ts';
-import { cellExplained, cellLinkShown, linkAddressesAt, cellKeyText, canExplainUnderCell } from '../state/explained-under-cell.ts';
+import { areasOfAllRanges, coveredCellCount, hasOtherRanges, selectedLineCountOnAxis, unionOfRowAlignedRanges } from '../selection/several-ranges.ts';
+import { cellExplained, cellLinkShown, linkAddressesAt, cellKeyText, canExplainUnderCell, chipGoneToInCell, chipIdsOfCell } from '../state/explained-under-cell.ts';
 import { singleAddressList } from '../links/text-links.ts';
 import { cellOfFixNotice } from '../formulas/fix/ask.ts';
-import { selectedLines } from '../selection/move-lines.ts';
+import { selectedLines, moveTargetOfLines } from '../selection/move-lines.ts';
 import { isIdleOrTapping, sortColumnOfMenu, cellsToSortOfMenu } from '../state/transitions.ts';
 import { figuresOfSelection, isSumWithFormulaCell } from '../selection/figures.ts';
-import {
-  peopleListRows,
-  isEntryInChipCell,
-  indexOfPeopleListRowGoneTo,
-  drawnPeopleListCard,
-  peopleListCard,
-  isNoOneFound,
-  peopleSearchStage,
-  peopleChipsOfListCell,
-  chipGoneToInPeopleCell,
-  personInCellMatchingSearch,
-  isEnterHeldInPeopleList,
-} from '../chips/people-list.ts';
+import { peopleListRows, isEntryInChipCell, indexOfPeopleListRowGoneTo, drawnPeopleListCard, peopleListCard, isNoOneFound, peopleSearchStage, peopleChipsOfListCell, personInCellMatchingSearch, profilesForBareSign } from '../chips/people-list.ts';
 import { timeListFocusOf } from '../editor/time-list.ts';
 import { secondsOfTime } from '../chips/time-of-day.ts';
 import { wordsOfferedNow } from '../editor/words-offered.ts';
 import { ownFilterListView, ownFilterListAnchor } from '../tables/own-filter-list.ts';
 import { showSheetPointedIn, sheetsToPointInFor } from '../formulas/sheet-pointed-in.ts';
-import { outlineGutters, ungroupableGroupsAtSelection, collapsibleGroupsAtSelection, expandableGroupsAtSelection } from '../grid/outline-groups.ts';
-import { rowsWithCellsBehindBars, edgesOfBarsAtFoot } from '../grid/cells-behind-bars.ts';
+import { outlineGutters, ungroupableGroupsAtSelection, collapsibleGroupsAtSelection, expandableGroupsAtSelection, outlineRunsOfSelection } from '../grid/outline-groups.ts';
+import { rowsWithCellsBehindBars, cellsTopClearOfBars, NO_COLORS_OF_CELLS } from '../grid/cells-behind-bars.ts';
 import { withKeptHeadersRiding } from '../grid/moved-columns.ts';
 import type { DrawnCell, DrawnRow } from '../grid/grid-drawing.tsx';
 import { openCommentCountBySheet, canCommentModePickNow, hasCommentToOpenAtSelection, isActiveCellInOpenComment } from '../comments/comment-state.ts';
@@ -95,12 +77,10 @@ import { NO_PEER_FLAGS, peerFlagsOnSheet } from '../presence/selections.ts';
 import { cellKeyOf } from '../formulas/error-tells.ts';
 import { countInIndexRun } from '../grid/line-runs.ts';
 import { canAskAgentForFormat } from '../format/custom-number-format.ts';
-import { holdsOnAgentsAnswers } from '../format/answer-holds.ts';
 import { shownPasteThatWaits } from '../clipboard/paste-that-waits.ts';
 import { shownCellHistory, canOpenCellHistory } from '../history/cell-history.ts';
 import { filterButtonOffer } from '../tables/filter-button.ts';
 import { formatAsTableState } from '../tables/format-as-table.ts';
-import { tableColumnOffers } from '../formulas/column-offers.ts';
 import { ownFilterBar } from '../tables/own-filter-bar.ts';
 import { onlyOwnFilterKeyOfSheet, drawnRowsAsk, isSortAndFilterOnBar } from '../tables/rows-asked-for.ts';
 import { ownFilterNotDrawnYet, recordCountsOfPendingOwnFilter } from '../tables/own-filters.ts';
@@ -112,13 +92,14 @@ import { drawnSortPane } from '../tables/sort-pane.ts';
 import { shownRowCountIn, hasFilteredRowsIn } from '../tables/filtered-rows.ts';
 import { canRemoveDropdown } from '../selection/cells-seen.ts';
 import { freezeChoicesOf } from '../grid/freeze.ts';
+import { countOfLinesOutOfView } from '../edits/rows-out-of-view.ts';
 import { sheetSortColumnLetters, sortHoldsForMenu, canSortRange, rangeSortColumnLetters, recordsOfConnectedTable, type RecordsOfTable } from '../tables/sort.ts';
-import { headingToSortBy, columnsOfferedToSortBy } from '../ui/sort-menu.ts';
+import { headingToSortBy } from '../ui/sort-menu.ts';
 import { holdsOfTableSortColumn } from '../tables/table-to-sort.ts';
 import { formatOfSelectionWithEntry } from '../editor/entry-looks.ts';
 import { NO_FIGURES_OF_SELECTION } from '../state/figures-of-selection.ts';
 import { popupOverEntry } from '../state/list-cards.ts';
-import { escapeInCellsDoes, canDismissLinkedCells } from '../state/escape.ts';
+import { escapeInCellsDoes, canDismissLinkedCells, doesEscapeShutSidePane } from '../state/escape.ts';
 import { fixPillOfActiveCell, fixesBarStage, fixesInSelectionStage, cellsOfFixes } from '../formulas/fix/fixes-on-cells.ts';
 import { linkActionAtActiveCell, canEditLinkAtActiveCell, richTextLinkAddresses, canRemoveLinkFromCellCard } from '../links/link-form.ts';
 import { isLinkBuilt } from '../links/cell-links.ts';
@@ -126,8 +107,8 @@ import { isFixInPlacePending, canOfferFixAtEntryCell } from '../state/reasons-fo
 import { errorsOfferedView, sideForExplainedCard } from '../grid/cards-place.ts';
 import { formulaSpilledOverCell } from '../grid/entry-hints.ts';
 import { doesEntryTakeLineBreaks, isSelectionMoreThanActiveCell } from '../editor/start-entry.ts';
-import { pointedCellsTip } from '../formulas/reference-pointing.ts';
-import { isErrorsOfferBlocked } from '../formulas/fix/errors-offer.ts';
+import { pointedCellsTip, NO_REFERENCES } from '../formulas/reference-pointing.ts';
+import { isErrorsOfferBlocked } from '../formulas/fix/errors-offer.tsx';
 import { isFormulaUnfinishedInEntry } from '../editor/formula-closing.ts';
 import { whyUndoRedoUnavailable } from '../history/steps-together.ts';
 import { fractionSavedToShow } from '../state/saving-progress.ts';
@@ -139,7 +120,9 @@ import { shownCellOf } from '../grid/formulas-shown.ts';
 import { customHexColors, DEFAULT_CELL_FORMAT } from '../model/cell-format.ts';
 import { itemAt } from '../utils/objects.ts';
 import { readsWithPendingFormulaColumn } from '../tables/formula-column-preview.ts';
-import { namedRangeDestinations } from '../agent/shown-by-agent.ts';
+import { namedRangeDestinations, cellsLinkedToShow } from '../agent/shown-by-agent.ts';
+import { codeWithScenarioOn } from '../words/rule-in-table.ts';
+import { sharedRowsOfInteractive, NO_SHARED_ROWS, type ScenarioRowsShared } from '../words/table-holds.ts';
 import { isConnectedFormulaCell } from '../editor/connected-formula-edit.ts';
 export function insertSortedBy<Item>(items: readonly Item[], item: Item, orderOf: (item: Item) => number): Item[] {
   let countBefore = items.filter((other) => orderOf(other) < orderOf(item)).length;
@@ -162,6 +145,7 @@ export function withActiveCellElement(rowsDrawn: DrawnRowOfGrid[], state: PageSt
   let tinyGrid = {
     gridWidth: ROW_HEADER_WIDTH + 1,
     gridHeight: COLUMN_HEADER_HEIGHT + 1,
+    widthUnderSideCard: 0,
   };
   let stateAtActiveCell = {
     ...state,
@@ -169,7 +153,7 @@ export function withActiveCellElement(rowsDrawn: DrawnRowOfGrid[], state: PageSt
     scrollLeft: left,
     scrollTop: top,
   };
-  let [activeRow] = gridViewOf(stateAtActiveCell, reads, null, isReadOnly).rows;
+  let [activeRow] = gridViewOf(stateAtActiveCell, reads, isReadOnly).rows;
   let activeCell = activeRow?.cells.find(isActiveDrawnCell);
   if (activeRow === undefined || activeCell === undefined) return withoutElement;
   let cellsWithActiveCell = ({ top: rowTop, cells }: DrawnRowOfGrid) =>
@@ -235,7 +219,7 @@ export function editorOverOtherSheet(state: PageState, reads: ReadsWithTextMeasu
       editorFlagStands: null,
     };
   let clearPageSize = {
-    width: pageSize.width,
+    width: widthAtActiveCell(state, activeCellBox),
     height: cellsHeightAboveFloats(state),
   };
   let { editorBox, ...editorLayout } = editorLayoutOf(
@@ -258,7 +242,7 @@ export function editorOverOtherSheet(state: PageState, reads: ReadsWithTextMeasu
     showsIn: {
       left: 0,
       top: 0,
-      width: pageSize.width,
+      width: clearPageSize.width,
       height: pageSize.height,
     },
   };
@@ -294,7 +278,6 @@ export function conditionalFormatsViewOf(pane: RulesInPane | null): ConditionalF
   let view: ConditionalFormatsView = {
     ...pane.shown,
     drawnAs: pane.drawnAs,
-    isAboutWords: pane.wordsOfMenu !== null,
     isAskedForRules: pane.isAskedForRules,
     agent: agentStatusOfConditionalFormats(pane),
     isAskBeyondRules: pane.agent.kind === 'hasFailed' && pane.agent.isBeyondRules,
@@ -329,6 +312,7 @@ export function dropdownEditorViewOf(state: PageState, areaOfSelection: CellArea
     cellsRefused: dropdownEditor.cellsRefused ?? null,
     cellsTyped: dropdownEditor.cellsTyped ?? null,
     isMade: dropdownEditor.dropdownId !== null,
+    allowsSeveral: dropdownEditor.allowsSeveral,
     headerRow: dropdownHeaderRowState(state, reads, dropdownEditor),
     otherRanges: rangesOtherThanIndex(stretches, indexOfOwnStretch),
     reach: dropdownEditor.reach,
@@ -372,7 +356,17 @@ export function selectedInTableOf(state: PageState, reads: ReadsWithTextMeasurer
   let lines = records.linesOf(area);
   let activeLine = records.lineOf(activeCell);
   let cornerLine = reads.positionOfCell(selectionCorner)?.rowIndex === area.topRowIndex ? lines.first : Math.max(lines.first, lines.end - 1);
+  let copiedArea =
+    state.copiedCells?.activeCell.sheetId === records.sheetId ? selectedArea(state.copiedCells, reads) : null;
   let selected: SelectedInRecords = {
+    copied:
+      copiedArea === null
+        ? null
+        : {
+            lines: records.linesOf(copiedArea),
+            leftColumnIndex: copiedArea.leftColumnIndex,
+            columnCount: copiedArea.columnCount,
+          },
     lines,
     leftColumnIndex: area.leftColumnIndex,
     columnCount: area.columnCount,
@@ -403,6 +397,7 @@ export function pageViewOf(
   hasKeyInHandWaitedForPeople: boolean = false,
   shiftYetToGlide: ShiftOfView | null = null,
   doesKeyAwaitEndOfEntry: boolean = false,
+  isPolishOn: boolean = false,
 ): PageView {
   let reads: ReadsWithTextMeasurer = readsWithPendingFormulaColumn( readsWithFormatsToCome(readsAsStored, state), state);
   let areaOfSelection = selectedArea(state, reads);
@@ -445,6 +440,10 @@ export function pageViewOf(
   let isEditingOrBusy = state.mode.kind === 'editing' || !isIdleOrTapping(state);
   let isListOpen = state.dropdown !== null || state.peopleList !== null;
   let figures = isEditingOrBusy || isListOpen ? null : figuresOfSelection(state, reads);
+  let { rowsOutOfSight } = layoutOfView(state, reads);
+  // The figures of the selection under the bar leave out the rows out of sight.
+  let figuresOfCellsInSight =
+    isPolishOn && !isEditingOrBusy && !isListOpen && rowsOutOfSight.length > 0 ? figuresOfSelection(state, reads, rowsOutOfSight) : figures;
   let dropdownRows = dropdownListRows(state, reads);
   let dropdownCardView = dropdownRows === null ? null : drawDropdownCard(state, reads, dropdownRows);
   let highlightedOption = state.dropdown?.highlighted ?? null;
@@ -459,7 +458,8 @@ export function pageViewOf(
   let stateForGrid = resetScrollForFreezeDrag(stateShown);
   let groupMargins = outlineGutters(stateForGrid, reads);
   let isReadOnly = viewOnlyBecause !== null;
-  let interactive = interactiveBarOf(state, reads);
+  let interactive = interactiveResetOffer(state, reads);
+  let sheetsOfInteractivesChanged = interactivesChangedInTurn(state, reads);
   let recordsOfTable = recordsOfConnectedTable(stateShown, reads);
   let recordRowsOf = (area: CellArea | null): RecordRowSpan | null =>
     area === null || recordsOfTable === null || recordsOfTable.sheetId !== state.activeCell.sheetId
@@ -469,10 +469,9 @@ export function pageViewOf(
   let isSelectionOfCells = interactive === null && (recordsOfTable === null || state.sheetPointedIn !== null);
   let isConnectedTableShown = reads.connectedTableIn(state.sheetId) !== null;
   let isAddressBoxDrawn = isSelectionOfCells && !isConnectedTableShown;
-  let columnsInPlaceOfAddress = state.sheetPointedIn === null && recordsOfTable?.recordCount === 0 ? '' : (columnsOfTable ?? '');
   let isPausedNoticeHidden =
     state.notice?.kind === 'editRefused' && state.notice.why === 'editingPaused' && viewOnlyBecause !== 'editingPaused';
-  let gridView = gridViewOf(stateForGrid, reads, null, isReadOnly, shiftYetToGlide);
+  let gridView = gridViewOf(stateForGrid, reads, isReadOnly, shiftYetToGlide, isPolishOn);
   let isEntryInOtherSheet = stateShown.sheetId !== state.sheetId;
   let headersKept = keptHeaderViewsOf(stateForGrid, reads, isReadOnly, shiftYetToGlide).filter(
     (headerView: KeptHeaderView) => !isKeptHeaderUnderEditor(headerView, gridView.expandedEntryCard ?? gridView.editorBox, gridView.editorFoldsAt),
@@ -483,11 +482,8 @@ export function pageViewOf(
     ...activeCellElement,
     rowsDrawn: rowsWithCellsBehindBars(
       activeCellElement.rowsDrawn,
-      isReadOnly ? [] : edgesOfBarsAtFoot(stateForGrid, gridView.body.left),
-      {
-        density: gridView.density,
-        leftOfBody: gridView.body.left,
-      },
+      isReadOnly ? Infinity : cellsTopClearOfBars(stateForGrid),
+      gridView.density,
       reads,
     ),
     headersKept,
@@ -539,16 +535,28 @@ export function pageViewOf(
               }
             : null,
         facesOfOthers: sheetId === stateShown.sheetId ? NO_PEER_FLAGS : peerFlagsOnSheet(sheetId, state),
-        isWhereAgentWorks: state.changesByAgent.some(
-          ({ fadeBeginsAtMs, cells }) => fadeBeginsAtMs === null && cells.activeCell.sheetId === sheetId,
-        ),
+        isWhereAgentWorks:
+          sheetsOfInteractivesChanged.includes(sheetId) ||
+          state.changesByAgent.some(({ fadeBeginsAtMs, cells }) => fadeBeginsAtMs === null && cells.activeCell.sheetId === sheetId),
+        isChangedSinceSeen: state.sheetsChangedSinceSeen.includes(sheetId),
         openCommentCount: openCommentCounts.get(sheetId) ?? 0,
       }),
     ),
-    interactive,
+    whereCellsAreLit: cellsLinkedToShow(state, reads),
+    interactive:
+      interactive === null
+        ? null
+        : {
+            ...interactive,
+            code: codeWithScenarioOn(state, reads, interactive),
+          },
     cellBehindInteractive: cellOfInteractivePlace(state, reads),
     cellBehindToSay:
       interactive !== null && state.cellBehindToSay?.place === state.placeInInteractive ? state.cellBehindToSay : null,
+    changesInInteractive:
+      interactive === null || isReadOnly
+        ? null
+        : (sharedRowsOfInteractive(state, reads, interactive.viewId) ?? (interactive.hasUnlistedChangeToUndo ? NO_SHARED_ROWS : null)),
     nameBoxText,
     entryCellText:
       state.mode.kind === 'editing' && activeArea !== null
@@ -580,7 +588,7 @@ export function pageViewOf(
             ...(rowsOfTable !== null && {
               rowsOfTable,
             }),
-            summary: figures,
+            summary: figuresOfCellsInSight,
             outOfSight: {
               rowCount: countInIndexRun(layoutOfView(state, reads).rowsOutOfSight, {
                 firstIndex: areaOfSelection.topRowIndex,
@@ -604,8 +612,19 @@ export function pageViewOf(
     allSelectedText: hasOtherRanges(state)
       ? areasToA1AsStored(allRangeAreas, ownRowOrderOfSheet(reads, state.sheetId))
       : (columnsOfTable ?? nameBoxText),
+    activeCellAmongSelected:
+      areaOfSelection === null || activeArea === null || columnsOfTable !== null || (isSingleCellSelected && !hasOtherRanges(state))
+        ? null
+        : areaToA1AsStored(
+            {
+              ...activeArea,
+              rowCount: 1,
+              columnCount: 1,
+            },
+            ownRowOrderOfSheet(reads, state.sheetId),
+          ),
     isAddressBoxDrawn,
-    columnsInPlaceOfAddress: isConnectedTableShown && interactive === null ? columnsInPlaceOfAddress : null,
+    columnsInPlaceOfAddress: isConnectedTableShown && interactive === null ? (columnsOfTable ?? '') : null,
     nameOfSelection: nameOfSelectedRange(
       state,
       reads,
@@ -615,9 +634,9 @@ export function pageViewOf(
     menu: state.menu,
     customNumberFormat: state.customNumberFormat,
     isAgentOfferedForPattern: canAskAgentForFormat(state),
-    holdsOnAgentsAnswers: holdsOnAgentsAnswers(state),
     pasteThatWaits: shownPasteThatWaits(state, reads),
     callToConfirm: callToConfirmShown(state),
+    isRefreshAskedByAgent: state.refreshesAskedByAgent.length > 0,
     timeZone: reads.timeZone,
     locale: reads.locale,
     decimalSign: reads.decimalSign,
@@ -630,7 +649,6 @@ export function pageViewOf(
     ownFilterOffers: state.menu === null ? null : filterButtonOffer(state, reads),
     formatAsTableOffer: state.menu === null ? null : formatAsTableState(state, reads, viewOnlyBecause === null),
     tablesNotFormatted: state.tablesNotFormatted,
-    columnsToGoTo: state.menu === null ? null : tableColumnOffers(state, reads),
     ownFilterBar: ownFilterBar(stateShown, reads),
     tableThatFilterBarAddsTo: recordsOfTable === null ? onlyOwnFilterKeyOfSheet(stateShown) : null,
     hasFilterNotDrawnYet: ownFilterNotDrawnYet(stateShown) !== null,
@@ -655,7 +673,6 @@ export function pageViewOf(
       viewOnlyBecause === null && state.wordsOffered?.isShown === true && !state.wordsOffered.isGone ? state.wordsOffered.offered : null,
     isOfferGoneToBeSaid: viewOnlyBecause === null && state.wordsOffered?.isGone === true && !state.isActShownAsCalculated,
     importOfAFile: state.importOfAFile,
-    marksOfImport: state.marksOfImport,
     fileAwaited: state.fileAwaited,
     xlsxFileReady: state.xlsxFileReady,
     calendar: state.calendar,
@@ -677,6 +694,7 @@ export function pageViewOf(
               ownRowOrderOfSheet(reads, state.sheetId),
             ),
             rows: dropdownRows,
+            namesOfOptions: (dropdownAtActiveCell(state, reads)?.options ?? []).map(({ label }) => label),
             highlightedRow: highlightedRow === -1 ? null : highlightedRow,
             card: dropdownCardView,
             haveOptionsCards: isCellTextUntouched(state),
@@ -684,8 +702,11 @@ export function pageViewOf(
             isCardOfPointerAlone: state.dropdown?.isCardOfPointerAlone ?? false,
             isNewOptionBeingNamed: state.dropdown?.isNewOptionBeingNamed ?? false,
             timesNewOptionAsked: state.dropdown?.timesNewOptionAsked ?? 0,
+            inField: optionsOfActiveCell(state, reads),
+            chipGoneTo: chipGoneToInCell(state, reads),
           },
     isSidePaneOpen: isSidePaneShownAsPane(state),
+    kindOfSidePane: state.sidePane?.kind ?? null,
     doRulesOpenInCard: canOfferAgentForRules(state),
     isSomethingTypedInSidePane: hasUnsavedSidePaneTyping(state),
     waysIn: viewOnlyBecause === null ? state.waysIn : 'areNotToCome',
@@ -710,7 +731,9 @@ export function pageViewOf(
     foundInTable: recordsOfTable === null ? null : foundInRecordsOf(state, recordsOfTable),
     selectedInTable: recordsOfTable === null ? null : selectedInTableOf(state, reads, recordsOfTable),
     sourcePane: sourceOfTableShown(state, reads),
+    isSourcePaneUnasked: state.sidePane?.kind === 'sourceOfTable' && state.sidePane.isUnasked === true,
     isActiveCellOfPivotTable: state.menu !== null && pivotTableCellAt(reads, state.activeCell) !== null,
+    canPivotTableBeAsked: state.menu !== null && canMakePivotTableHere(state, reads),
     figures: state.menu !== null && isSumWithFormulaCell(figures) ? figures : null,
     hasFiguresToWrite: viewOnlyBecause === null && isSumWithFormulaCell(figures),
     selectionIsOf,
@@ -728,7 +751,9 @@ export function pageViewOf(
     ...selectedRowHeightOf(state, reads, grid.rowCount, areaOfSelection?.topRowIndex ?? 0),
     selectedColumnWidth: selectedColumnWidthOf(layoutOfView(state, reads).columnEdges, grid.columnCount, areaOfSelection?.leftColumnIndex ?? 0),
     isOneRangeNeeded: hasOtherRanges(state),
+    colorsThatWin: isPolishOn ? selectedCellsInView(state, reads, rowsClearOfSideCard(grid)) : NO_COLORS_OF_CELLS,
     selectionByAddress: isSelectionOfCells ? (state.selectedToldToAgent?.byAddress ?? null) : null,
+    selectionInTable: state.selectedToldToAgent?.inTable ?? null,
     isSelectionCutByOwnFilters:
       areaOfSelection !== null && state.rowsOutOfViewByOwnFilters.size > 0 && hasFilteredRowsIn(state, reads, areaOfSelection),
     isSelectionCutByOwnSort:
@@ -738,22 +763,32 @@ export function pageViewOf(
         count: areaOfSelection.rowCount,
       }) === null,
     chartsOnOffer: state.chartsOnOffer,
+    isChartOfSelectionThere: state.isChartOfSelectionThere,
     canMergeSelection: areaOfSelection !== null && !isSingleCellSelected,
     canUnmergeSelection: areaOfSelection !== null && reads.mergedAreasIn(state.sheetId, areaOfSelection).length > 0,
-    canMoveSelectionBack: linesSelected !== null && linesSelected.first > 0,
-    canMoveSelectionOn: linesSelected !== null && linesSelected.first + linesSelected.count < linesSelected.lineCount,
+    canMoveSelectionBack: linesSelected !== null && moveTargetOfLines(state, reads, linesSelected, 'back') !== null,
+    canMoveSelectionOn: linesSelected !== null && moveTargetOfLines(state, reads, linesSelected, 'on') !== null,
     freezeChoices: state.menu === null ? null : freezeChoicesOf(state, reads),
     groupChoices:
       state.menu === null || linesSelected === null
         ? null
         : {
             of: linesSelected.what,
+            hideCountOverRanges: hasOtherRanges(state) ? outlineRunsOfSelection(state, reads, linesSelected.what, state.menu) : null,
             canUngroup: ungroupableGroupsAtSelection(state, reads, linesSelected.what).length > 0,
             collapseCount: collapsibleGroupsAtSelection(state, reads, linesSelected.what).length,
             expandCount: expandableGroupsAtSelection(state, reads, linesSelected.what).length,
             levelCount: groupMargins[linesSelected.what as keyof typeof groupMargins]?.levelCount ?? 0,
           },
     groupMargins,
+    overEveryRange:
+      !isPolishOn || state.menu === null || !hasOtherRanges(state)
+        ? null
+        : {
+            rowCountToDelete: countOfLinesOutOfView(state, reads, 'rows', state.menu),
+            columnCountToDelete: countOfLinesOutOfView(state, reads, 'columns', state.menu),
+            canCopy: unionOfRowAlignedRanges(state, reads) !== null,
+          },
     canDeleteSelectedRows: areaOfSelection !== null && areaOfSelection.rowCount < grid.rowCount,
     canDeleteSelectedColumns: areaOfSelection !== null && areaOfSelection.columnCount < grid.columnCount,
     areWholeRowsSelected: areaOfSelection !== null && areaOfSelection.columnCount === grid.columnCount,
@@ -772,7 +807,6 @@ export function pageViewOf(
       state.menu.tableToSort !== null &&
       pivotTableCellAt(reads, state.activeCell) === null,
     menuSortsFor: state.menu?.sortsFor,
-    columnsOfferedToSortBy: state.menu?.holds === 'all' && selectedCellCount > 1 ? columnsOfferedToSortBy(state, reads) : null,
     canSortSelectedRange: hasOtherRanges(state) || canSortRange(state, reads),
     columnToSortSelectedRangeBy: hasOtherRanges(state) ? null : rangeSortColumnLetters(state, reads, sortColumnOfMenu(state.menu, 'range')),
     headingToSortSelectedRangeBy: state.menu?.holds === 'all' ? headingToSortBy(state, reads, 'range', sortColumnOfMenu(state.menu, 'range')) : '',
@@ -799,6 +833,7 @@ export function pageViewOf(
             ),
             under: state.mode.kind === 'editing' ? state.mode.typingIn : 'cell',
             rows: peopleRows,
+            peopleToCome: profilesForBareSign(state, reads, peopleRows),
             highlightedRow: indexOfPeopleListRowGoneTo(state.peopleList, peopleRows),
             card: drawnPeopleListCard(state.peopleList, peopleRows),
             isCardOfPointerAlone: peopleListCard.isCardOfPointerAlone(state),
@@ -807,7 +842,7 @@ export function pageViewOf(
             searchedFor: state.peopleList.searchedFor,
             isOfPeopleAlone: state.peopleList.isOfPeopleAlone,
             inField: peopleChipsOfListCell(state, reads),
-            chipGoneTo: chipGoneToInPeopleCell(state, reads),
+            chipGoneTo: chipGoneToInCell(state, reads),
             foundInField: personInCellMatchingSearch(state, reads),
           },
     timeList:
@@ -837,6 +872,7 @@ export function pageViewOf(
     functionWrittenWhole: state.formulaHelp.writtenWhole,
     openUnderCell: popupOverEntry(state, reads),
     escapeInCells: escapeInCellsDoes(state),
+    isEscapeForPane: doesEscapeShutSidePane(state),
     isEscapeFreeForGuide: canDismissLinkedCells(state),
     isEscapeForFix: escapeInCellsDoes(state) === 'stepsOut' && fixPillOfActiveCell(state, reads) !== null,
     isSteppedOutOfCells: state.isSteppedOutOfCells,
@@ -850,11 +886,11 @@ export function pageViewOf(
     hasStepsToUndoForNextPageToKnowOf: state.areStepsToUndoLost || state.stepsToUndo > 0,
     isFollowingAgent: state.isFollowingAgent || state.shownByAgent !== null,
     isFollowingPerson: state.followed !== null,
-    movesOfViewByItself: state.movesOfViewByItself,
     linkOfActiveCell: linkUnderActiveCell?.drawnAs === 'words' ? null : (linkUnderActiveCell?.url ?? null),
     linkForm: state.linkForm,
     linkByHandOffered: viewOnlyBecause === null ? linkActionAtActiveCell(state, reads) : null,
     doesKeyOpenLinkForm: viewOnlyBecause === null && canEditLinkAtActiveCell(state, reads),
+    isInFieldOfOptions: isSearchingSeveralOptions(state, reads),
     linkInWordsOfActiveCell:
       linkUnderActiveCell?.drawnAs === 'words' && canExplainUnderCell(state)
         ? {
@@ -919,7 +955,7 @@ export function pageViewOf(
       viewOnlyBecause === null && state.formulaFromWords.agent === 'available' && state.reasonsForErrors.isEntryCellToFixInPlace,
     isFixOfActiveCellYetToBeKnown: viewOnlyBecause === null && canOfferFixAtEntryCell(state),
     formulaBarText:
-      state.mode.kind === 'editing' && peopleChipsOfListCell(state, reads) === null
+      state.mode.kind === 'editing' && chipIdsOfCell(state, reads) === null
         ? state.mode.text
         : state.textToEditOfEntryCell,
     formulaSpilledOverEntryCell: recordsOfTable === null ? formulaSpilledOverCell(reads, entryCellId) : null,
@@ -929,6 +965,7 @@ export function pageViewOf(
         : (cellsOfFixes(state).find(({ cellId }: ReturnType<typeof cellsOfFixes>[number]) => isSameCell(cellId, entryCellId))?.formula ?? null),
     pointedReference: state.pointedReference,
     referencesInEntry: state.referencesInEntry,
+    referencesOfEntryCell: state.placementSelected === null ? state.referencesOfEntryCell : NO_REFERENCES,
     sheetPointedIn: state.sheetPointedIn,
     sheetsToPointIn: sheetsToPointInFor(state, reads, !isReadOnly),
     doesEntryTakeLineBreaks: doesEntryTakeLineBreaks(state, reads),
@@ -971,6 +1008,7 @@ export function pageViewOf(
         state.undoOffer?.kind === 'moveOfColumnsChangedResults' ||
         state.undoOffer?.kind === 'dropdownClearedCells' ||
         state.undoOffer?.kind === 'optionsGoneClearedCells' ||
+        state.undoOffer?.kind === 'allowsSeveralChangedCells' ||
         state.undoOffer?.kind === 'dropdownOptionDeleted')
         ? null
         : state.undoOffer,
@@ -994,8 +1032,8 @@ export function pageViewOf(
     waitForAgentOnComments: state.commentsWithAgent?.wait ?? null,
     contextBarMenu: state.contextBarMenu,
     viewOnlyBecause,
-    isCaretWithCellsBeforeEntryEnds: doesKeyAwaitEndOfEntry || (hasKeyInHandWaitedForPeople && !isEnterHeldInPeopleList(state, reads, true)),
-    mostBytesOfAFileToImport: reads.mostBytesOfATableToImport(),
+    isCaretWithCellsBeforeEntryEnds: doesKeyAwaitEndOfEntry || hasKeyInHandWaitedForPeople,
+    mostBytesOfAFileToImport: reads.limits.mostBytesOfATableToImport,
     areFormulasShown: state.areFormulasShown,
     density: state.density,
     lastDone: state.lastDone?.what === 'entryCameToError' && state.lastDone.reason.isTellOnItsWay === true ? null : state.lastDone,
@@ -1010,7 +1048,11 @@ export function pageViewOf(
             isCapped: state.find.isCapped,
             editsSinceLooked: state.find.editsSinceLooked,
             roomAboveGrid: state.find.roomAboveGrid,
+            liftOfBar: state.find.liftOfBar,
+            sizeOfBar: state.find.sizeOfBar,
             isReplaceShown: state.find.isReplaceShown && viewOnlyBecause === null,
+            isCardShown: state.find.isCardShown && viewOnlyBecause === null,
+            onOtherSheets: state.find.onOtherSheets,
             options: state.find.options,
             within: ((within: { at: CellArea } | null) => (within === null ? null : areaToA1AsStored(within.at, ownRowOrderOfSheet(reads, state.sheetId))))(
               findWithinOf(state.find.options),
@@ -1104,6 +1146,7 @@ export const colorPickerChoicesOf = (state: PageState, reads: ReadsWithTextMeasu
     ),
   ]),
   textOfActiveCell: cellShownText(reads.cellOnShowIn(activeAnchorCell(state, reads)), reads.decimalSign),
+  keyOfSelection: JSON.stringify([state.activeCell, state.selectionCorner, state.otherRanges]),
 });
 /** Why the page only shows the workbook and takes no edits, as the opened workbook tells it. */
 export type ViewOnlyBecause = NonNullable<ReturnType<OpenedWorkbook['refusalOfEveryEdit']>>;
@@ -1133,7 +1176,6 @@ export type ShownInRulesPane = ReturnType<typeof refreshConditionalFormatsPane>[
 /** Of the conditional formats, what is drawn besides what the rules pane shows. */
 export interface ConditionalFormatsOfPane {
   drawnAs: RulesInPane['drawnAs'];
-  isAboutWords: boolean;
   isAskedForRules: RulesInPane['isAskedForRules'];
   agent: AgentStatusOfRules | null | undefined;
   isAskBeyondRules: boolean;
@@ -1152,7 +1194,7 @@ export type FilterButtonOfGrid = ReturnType<typeof gridViewOf>['filterButtons'][
 export type SeamOfGridRows = ReturnType<typeof gridViewOf>['seams']['rows'][number];
 /** Of the grid, what the page puts in besides what `gridViewOf` draws. */
 export interface GridOnPage {
-  rowsDrawn: ReturnType<typeof rowsWithCellsBehindBars>;
+  rowsDrawn: readonly DrawnRow[];
   activeCellElementId: ReturnType<typeof withActiveCellElement>['activeCellElementId'];
   headersKept: KeptHeaderView[];
   /** The columns riding in hand, with the rows of the headers kept in sight riding with them. */
@@ -1186,6 +1228,8 @@ export interface DropdownEditorView {
   cellsRefused: DropdownCellsRefused | null;
   cellsTyped: string | null;
   isMade: boolean;
+  /** A cell of the dropdown may hold several of its options. */
+  allowsSeveral: boolean;
   headerRow: ReturnType<typeof dropdownHeaderRowState>;
   otherRanges: ReturnType<typeof rangesOtherThanIndex>;
   reach: DropdownEditorInPane['reach'];
@@ -1196,6 +1240,8 @@ export interface DropdownEditorView {
 export interface ColorPickerChoices {
   hexColorsInSheet: string[];
   textOfActiveCell: ReturnType<typeof cellShownText>;
+  /** What the selection is, to tell when it changes under the open picker. */
+  keyOfSelection: string;
 }
 /** A sheet among the tabs. */
 /** The selection as the records of a connected table last showed it, and the text it was made from. */
@@ -1219,6 +1265,8 @@ export interface ListedSheet {
   renaming: { typed: NonNullable<StateOf<'sheetBeingRenamed'>>['typed']; refused: NonNullable<StateOf<'sheetBeingRenamed'>>['refused'] } | null;
   facesOfOthers: typeof NO_PEER_FLAGS | ReturnType<typeof peerFlagsOnSheet>;
   isWhereAgentWorks: boolean;
+  /** The agent changed the sheet since the person last looked at it. */
+  isChangedSinceSeen: boolean;
   openCommentCount: number;
 }
 /** The range selected, when it is more than the active cell. */
@@ -1238,6 +1286,7 @@ export interface DropdownListView {
   dropdownId: NonNullable<ReturnType<typeof dropdownAtActiveCell>>['dropdownId'] | null;
   cell: string;
   rows: NonNullable<ReturnType<typeof dropdownListRows>>;
+  namesOfOptions: string[];
   highlightedRow: number | null;
   card: ReturnType<typeof drawDropdownCard> | null;
   haveOptionsCards: boolean;
@@ -1245,12 +1294,17 @@ export interface DropdownListView {
   isCardOfPointerAlone: boolean;
   isNewOptionBeingNamed: boolean;
   timesNewOptionAsked: number;
+  /** The options the cell holds, while typing in it only searches them. */
+  inField: ReturnType<typeof optionsOfActiveCell>;
+  chipGoneTo: ReturnType<typeof chipGoneToInCell>;
 }
 /** The list of people open under a cell. */
 export interface PeopleListView {
   cell: string;
   under: EditingMode['typingIn'] | 'cell';
   rows: NonNullable<ReturnType<typeof peopleListRows>>;
+  /** People to come in the list under a bare sign, while they are looked up. */
+  peopleToCome: ReturnType<typeof profilesForBareSign>;
   highlightedRow: ReturnType<typeof indexOfPeopleListRowGoneTo>;
   card: ReturnType<typeof drawnPeopleListCard>;
   isCardOfPointerAlone: boolean;
@@ -1259,7 +1313,7 @@ export interface PeopleListView {
   searchedFor: NonNullable<StateOf<'peopleList'>>['searchedFor'];
   isOfPeopleAlone: NonNullable<StateOf<'peopleList'>>['isOfPeopleAlone'];
   inField: ReturnType<typeof peopleChipsOfListCell>;
-  chipGoneTo: ReturnType<typeof chipGoneToInPeopleCell>;
+  chipGoneTo: ReturnType<typeof chipGoneToInCell>;
   foundInField: ReturnType<typeof personInCellMatchingSearch>;
 }
 /** The list of times of day open under a cell. */
@@ -1300,7 +1354,11 @@ export interface FindView {
   isCapped: NonNullable<StateOf<'find'>>['isCapped'];
   editsSinceLooked: NonNullable<StateOf<'find'>>['editsSinceLooked'];
   roomAboveGrid: NonNullable<StateOf<'find'>>['roomAboveGrid'];
+  liftOfBar: NonNullable<StateOf<'find'>>['liftOfBar'];
+  sizeOfBar: NonNullable<StateOf<'find'>>['sizeOfBar'];
   isReplaceShown: boolean;
+  isCardShown: boolean;
+  onOtherSheets: NonNullable<StateOf<'find'>>['onOtherSheets'];
   options: NonNullable<StateOf<'find'>>['options'];
   within: string | null;
   isInAllSheets: boolean;
@@ -1317,7 +1375,11 @@ export interface PageView extends SelectedRowHeight {
   /** The grid as drawn: its rows, headers, boxes and cards; the shape comes from `gridViewOf`. */
   grid: GridOfPage;
   listedSheets: ListedSheet[];
+  /** The cells a link or the agent lights, to draw. */
+  whereCellsAreLit: ReturnType<typeof cellsLinkedToShow>;
   interactive: InteractiveSheet | null;
+  /** The changes made in the interactive view, to share or put back; null off one. */
+  changesInInteractive: ScenarioRowsShared | null;
   cellBehindInteractive: ReturnType<typeof cellOfInteractivePlace>;
   /** The cell behind an interactive place, to say once the caret comes to that place. */
   cellBehindToSay: StateOf<'cellBehindToSay'>;
@@ -1330,6 +1392,8 @@ export interface PageView extends SelectedRowHeight {
   entrySheetName: string | null;
   selectedRange: SelectedRangeView | null;
   allSelectedText: string;
+  /** The active cell, among several selected, as the address field tells it. */
+  activeCellAmongSelected: string | null;
   /** The address field shows the selection's address; off over a connected table. */
   isAddressBoxDrawn: boolean;
   /** Over a connected table, the columns the selection covers, shown in place of an address. */
@@ -1341,9 +1405,10 @@ export interface PageView extends SelectedRowHeight {
   menu: StateOf<'menu'>;
   customNumberFormat: StateOf<'customNumberFormat'>;
   isAgentOfferedForPattern: boolean;
-  holdsOnAgentsAnswers: ReturnType<typeof holdsOnAgentsAnswers>;
   pasteThatWaits: ReturnType<typeof shownPasteThatWaits>;
   callToConfirm: ReturnType<typeof callToConfirmShown>;
+  /** The agent asked for a connected table to be refreshed. */
+  isRefreshAskedByAgent: boolean;
   timeZone: ReadsWithTextMeasurer['timeZone'];
   locale: ReadsWithTextMeasurer['locale'];
   decimalSign: ReadsWithTextMeasurer['decimalSign'];
@@ -1356,7 +1421,6 @@ export interface PageView extends SelectedRowHeight {
   ownFilterOffers: ReturnType<typeof filterButtonOffer> | null;
   formatAsTableOffer: ReturnType<typeof formatAsTableState> | null;
   tablesNotFormatted: StateOf<'tablesNotFormatted'>;
-  columnsToGoTo: ReturnType<typeof tableColumnOffers> | null;
   ownFilterBar: ReturnType<typeof ownFilterBar>;
   tableThatFilterBarAddsTo: ReturnType<typeof onlyOwnFilterKeyOfSheet> | null;
   hasFilterNotDrawnYet: boolean;
@@ -1368,7 +1432,6 @@ export interface PageView extends SelectedRowHeight {
   wordsOfferedSaid: NonNullable<StateOf<'wordsOffered'>>['offered'] | null;
   isOfferGoneToBeSaid: boolean;
   importOfAFile: StateOf<'importOfAFile'>;
-  marksOfImport: StateOf<'marksOfImport'>;
   fileAwaited: StateOf<'fileAwaited'>;
   xlsxFileReady: StateOf<'xlsxFileReady'>;
   calendar: StateOf<'calendar'>;
@@ -1377,6 +1440,7 @@ export interface PageView extends SelectedRowHeight {
   versionHistory: ReturnType<typeof shownVersionHistory>;
   dropdownList: DropdownListView | null;
   isSidePaneOpen: boolean;
+  kindOfSidePane: NonNullable<StateOf<'sidePane'>>['kind'] | null;
   doRulesOpenInCard: boolean;
   isSomethingTypedInSidePane: boolean | undefined;
   waysIn: StateOf<'waysIn'> | 'areNotToCome';
@@ -1399,7 +1463,10 @@ export interface PageView extends SelectedRowHeight {
   foundInTable: ReturnType<typeof foundInRecordsOf> | null;
   selectedInTable: SelectedInRecords | null;
   sourcePane: ReturnType<typeof sourceOfTableShown>;
+  /** The source pane was opened by the page, not asked for. */
+  isSourcePaneUnasked: boolean;
   isActiveCellOfPivotTable: boolean;
+  canPivotTableBeAsked: boolean;
   /** The sum of the numbers selected, while a menu is open and a cell can take a formula of it. */
   figures: SumFigure | null;
   hasFiguresToWrite: boolean;
@@ -1412,17 +1479,31 @@ export interface PageView extends SelectedRowHeight {
   columnCountToSize: number;
   selectedColumnWidth: number;
   isOneRangeNeeded: boolean;
+  /** The colors the cells selected show, that the color tools start from. */
+  colorsThatWin: ReturnType<typeof selectedCellsInView>;
   selectionByAddress: NonNullable<StateOf<'selectedToldToAgent'>>['byAddress'] | null;
+  selectionInTable: NonNullable<NonNullable<StateOf<'selectedToldToAgent'>>['inTable']> | null;
   isSelectionCutByOwnFilters: boolean;
   isSelectionCutByOwnSort: boolean;
   chartsOnOffer: StateOf<'chartsOnOffer'>;
+  isChartOfSelectionThere: StateOf<'isChartOfSelectionThere'>;
   canMergeSelection: boolean;
   canUnmergeSelection: boolean;
   canMoveSelectionBack: boolean;
   canMoveSelectionOn: boolean;
   freezeChoices: ReturnType<typeof freezeChoicesOf> | null;
-  groupChoices: { of: SelectedLines['what']; canUngroup: boolean; collapseCount: number; expandCount: number; levelCount: number } | null;
+  groupChoices: {
+    of: SelectedLines['what'];
+    /** How many runs of lines hiding the ranges selected hides, when several are. */
+    hideCountOverRanges: number | null;
+    canUngroup: boolean;
+    collapseCount: number;
+    expandCount: number;
+    levelCount: number;
+  } | null;
   groupMargins: ReturnType<typeof outlineGutters>;
+  /** What the menu does over every range selected, when there are several. */
+  overEveryRange: { rowCountToDelete: number | null; columnCountToDelete: number | null; canCopy: boolean } | null;
   canDeleteSelectedRows: boolean;
   canDeleteSelectedColumns: boolean;
   areWholeRowsSelected: boolean;
@@ -1432,7 +1513,6 @@ export interface PageView extends SelectedRowHeight {
   keysToSortBy: ReturnType<typeof holdsOfTableSortColumn> | ReturnType<typeof sortHoldsForMenu> | null;
   canSortTableAtCell: boolean;
   menuSortsFor: NonNullable<StateOf<'menu'>>['sortsFor'];
-  columnsOfferedToSortBy: ReturnType<typeof columnsOfferedToSortBy> | null;
   canSortSelectedRange: boolean;
   columnToSortSelectedRangeBy: ReturnType<typeof rangeSortColumnLetters> | null;
   headingToSortSelectedRangeBy: ReturnType<typeof headingToSortBy> | '';
@@ -1453,6 +1533,7 @@ export interface PageView extends SelectedRowHeight {
   functionWrittenWhole: StateOf<'formulaHelp'>['writtenWhole'];
   openUnderCell: PopupOverEntry | null;
   escapeInCells: EscapeInCells;
+  isEscapeForPane: boolean;
   /** No layer but cells lit by a link takes Escape, so Escape may shut the guide. */
   isEscapeFreeForGuide: boolean;
   isEscapeForFix: boolean;
@@ -1467,7 +1548,6 @@ export interface PageView extends SelectedRowHeight {
   hasStepsToUndoForNextPageToKnowOf: boolean;
   isFollowingAgent: boolean;
   isFollowingPerson: boolean;
-  movesOfViewByItself: StateOf<'movesOfViewByItself'>;
   linkOfActiveCell: LinkShownOfCell['url'] | null;
   linkForm: StateOf<'linkForm'>;
   linkByHandOffered: ReturnType<typeof linkActionAtActiveCell> | null;
@@ -1492,9 +1572,12 @@ export interface PageView extends SelectedRowHeight {
   formulaOfFixOnEntryCell: ReturnType<typeof cellsOfFixes>[number]['formula'] | null;
   pointedReference: StateOf<'pointedReference'>;
   referencesInEntry: StateOf<'referencesInEntry'>;
+  referencesOfEntryCell: StateOf<'referencesOfEntryCell'>;
   sheetPointedIn: StateOf<'sheetPointedIn'>;
   sheetsToPointIn: ReturnType<typeof sheetsToPointInFor>;
   doesEntryTakeLineBreaks: boolean;
+  /** Typing in the entry only searches the options its cell holds. */
+  isInFieldOfOptions: boolean;
   hasCellsToFill: boolean;
   formulaFromWords: StateOf<'formulaFromWords'>;
   pointedCells: ReturnType<typeof pointedCellsTip>;

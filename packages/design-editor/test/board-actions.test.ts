@@ -18,23 +18,26 @@ describe('artboard title controls', () => {
     assert.equal(playsInPrototype({}, true), false);
   });
 
-  it('lists the artboard’s exports, then the page’s, the selection’s and the project', () => {
+  it('lists the artboard’s exports, then the page’s, the selection’s (two or more) and the project, the format in each description', () => {
     const png = [
       { scale: 1, width: 400, height: 300, fits: true },
       { scale: 2, width: 800, height: 600, fits: false },
     ];
     const items = boardExportItems({ png, paper: null, pageArtboards: 3, selectedArtboards: 1 });
-    assert.deepEqual(items.map((i) => i.id), ['png1', 'png2', 'pdf', 'html', 'allPdf', 'allPng', 'selectedPdf', 'project']);
+    assert.deepEqual(items.map((i) => i.id), ['png1', 'png2', 'pdf', 'html', 'allPdf', 'allPng', 'project']);
+    assert.deepEqual(items.map((i) => i.label), ['PNG 1×', 'PNG 2×', 'PDF', 'HTML', 'All artboards', 'All artboards', 'Entire project']);
     assert.equal(items[0]!.description, '400 × 300');
     assert.deepEqual([items[1]!.description, items[1]!.disabled], ['800 × 600 — too large', true]);
     assert.equal(items.find((i) => i.id === 'allPdf')!.separatorBefore, true);
-    assert.equal(items.find((i) => i.id === 'allPdf')!.description, 'All 3 artboards in order of canvas position');
-    const selected = items.find((i) => i.id === 'selectedPdf')!;
-    assert.deepEqual([selected.disabled, selected.reason], [true, 'Select two or more artboards to export only those.']);
+    assert.equal(items.find((i) => i.id === 'allPdf')!.description, 'All 3 artboards in order of canvas position (.pdf)');
+    assert.equal(items.find((i) => i.id === 'allPng')!.description, 'All 3 artboards on this page (.png in a .zip)');
+    assert.equal(items.find((i) => i.id === 'project')!.description, 'The project’s source files and uploads (.zip)');
     const two = boardExportItems({ png, paper: 'a4', pageArtboards: 0, selectedArtboards: 2 });
-    assert.equal(two.find((i) => i.id === 'selectedPdf')!.disabled, undefined);
-    assert.equal(two.find((i) => i.id === 'allPng')!.disabled, true);
-    assert.equal(items.find((i) => i.id === 'pdf')!.description, 'One page at this artboard’s size');
-    assert.equal(two.find((i) => i.id === 'pdf')!.description, 'Paginated onto A4 pages', 'a Flow artboard’s PDF is on paper pages');
+    assert.equal(two.find((i) => i.id === 'selectedPdf')!.description, '2 artboards in order of canvas position (.pdf)');
+    assert.deepEqual([two.find((i) => i.id === 'allPng')!.disabled, two.find((i) => i.id === 'allPng')!.description], [true, '.png in a .zip']);
+    assert.equal(items.find((i) => i.id === 'pdf')!.description, 'One page at this artboard’s size (.pdf)');
+    assert.equal(two.find((i) => i.id === 'pdf')!.description, 'Paginated onto A4 pages (.pdf)', 'a Flow artboard’s PDF is on paper pages');
+    const one = boardExportItems({ png, paper: null, pageArtboards: 1, selectedArtboards: 0 });
+    assert.equal(one.find((i) => i.id === 'allPdf')!.description, '1 artboard, one page (.pdf)');
   });
 });

@@ -248,3 +248,10 @@ describe('draft and edit words', () => {
     assert.equal(draftWaitingMessage('Ann'), 'Ann has a draft waiting.');
   });
 });
+
+it('keeps typing after a keyboard save while a toolbar save leaves the edit', () => {
+  const saving = reduceEditState(EDIT_ON, { type: 'save' });
+  assert.deepEqual(reduceEditState(saving, { type: 'saved', keepEditing: true }), EDIT_ON);
+  assert.deepEqual(reduceEditState(saving, { type: 'saved' }), EDIT_OFF);
+  assert.deepEqual(reduceEditState(saving, { type: 'failed' }), EDIT_ON);
+});

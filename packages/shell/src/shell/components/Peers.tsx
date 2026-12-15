@@ -16,7 +16,7 @@ import { useBoot, useShell } from '../store.ts';
 /** Avatars shown on the bar before "+N". */
 const SHOWN = 3;
 /** Where Escape belongs to the element itself rather than to stopping a follow. */
-const OWNS_ESCAPE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"], [role="dialog"]';
+const OWNS_ESCAPE = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="menu"]:not([data-closed]), [role="dialog"]';
 
 /** A peer's name in the list; `inSentence`, as the object of "Follow …", "Following …". */
 const nameOf = (peer: ChromePeer, inSentence = false): string => (peer.self ? t(inSentence ? 'yourOtherTab' : 'youOtherTab') : peer.name);
@@ -64,6 +64,7 @@ export function Peers() {
   const peers = useShell((state) => state.report.peers);
   const following = useShell((state) => state.report.following);
   const followed = useShell((state) => followedPeer(state.report));
+  const leading = useShell((state) => state.report.leading);
   const canFollow = useShell((state) => offersFollow(state.report));
   useFollowNotes(peers, following);
 
@@ -112,6 +113,11 @@ export function Peers() {
       }
     >
       <MenuLabel>{t('peopleHere')}</MenuLabel>
+      {leading !== undefined && (peers.length > 0 || leading) ? (
+        <MenuItem onSelect={() => command({ cmd: 'lead', on: !leading })}>
+          {t(leading ? 'stopLeading' : 'invitePeers')}
+        </MenuItem>
+      ) : null}
       {ordered.map((peer) => {
         const on = peer === followed;
         const row = (

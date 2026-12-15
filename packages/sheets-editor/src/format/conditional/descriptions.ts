@@ -8,15 +8,21 @@ import type {
   SheetId,
   TableWithColumns,
   Test,
+  CellsOfDropdownAnswer,
+  CellsThatADropdownWouldClearAnswer,
+  DropdownOptionsToOfferAnswer,
+  DropdownToPointAt,
 } from '@openartifactsai/sheets-core';
 import { tableBoundsOf, rowRangeOfTable } from '../../tables/finding.ts';
 import { cellValueOf } from '../../model/cell-values.ts';
 import { columnLetters } from '../../model/a1-references.ts';
-import { numberFormatOfCell, tableAtCellIfAny } from '../../model/workbook.ts';
+import { numberFormatOfCell, tableAtCellIfAny, answerUnlessRefused, areaRefBetween, cellPlaceOf } from '../../model/workbook.ts';
 import { withDecimalSign } from '../number-signs.ts';
 import { areRangesOneSameColumn, isWholeRowRule, testedColumnOf, firstColumnOfRule } from './conditions.ts';
 import { areasToA1AsStored } from '../../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet } from '../../model/line-ids.ts';
+import { stripTextPrefixQuote } from '../../model/cell-text.ts';
+import { isSameOptionLabel } from '../../chips/dropdown-options.ts';
 import type { CellId, SheetRead, WorkbookReads } from '../../model/workbook.ts';
 import type { KindedNumberFormat } from '../../model/cell-format.ts';
 import type { CellArea, CellPosition } from '../../selection/model.ts';
@@ -28,6 +34,15 @@ import type {
   RuleOperand,
   RuleTest,
 } from '../../messages/conditional-format.ts';
+/** An option as far as its label goes. */
+interface OptionLabel {
+  label: string;
+}
+/** A dropdown's options, and whether a cell can hold several of them. */
+export interface OptionsOfDropdown {
+  options: readonly OptionLabel[];
+  allowsSeveral?: boolean;
+}
 /** Where a rule's words are read from: its sheet, the top row of its cells, and those cells. */
 export interface RulePlace {
   reads: WorkbookReads;
@@ -363,6 +378,14 @@ export function describeRules(reads: WorkbookReads, sheetId: SheetId, rules: Rul
     ruleCount: rules.length,
   };
 }
+export function optionLabelMatching(text: string, options: readonly OptionLabel[]): string | undefined {
+  let textsToTry = [text, stripTextPrefixQuote(text)].flatMap((tried) => [tried, tried.trim()]);
+  return options.find(({ label }) => textsToTry.some((tried) => isSameOptionLabel(label, tried)))?.label;
+}
+export function optionLabelsOfText(text: string, { options, allowsSeveral }: OptionsOfDropdown): string | null {
+  let labels = (allowsSeveral === !0 ? text.split(OPTION_SEPARATOR) : [text]).map((part) => optionLabelMatching(part, options));
+  return labels.includes(void 0) ? null : labels.join(`${OPTION_SEPARATOR} `);
+}
 export const areasOfRuleRanges = (reads: WorkbookReads, sheetId: SheetId, ranges: readonly RangeCorners[]): CellArea[] =>
   ranges.flatMap((range) => {
     let area = areaOfRuleRange(reads, sheetId, range);
@@ -381,3 +404,29 @@ export const isRuleAreaWithin = (area: CellArea, outer: CellArea): boolean =>
   area.leftColumnIndex >= outer.leftColumnIndex &&
   area.topRowIndex + area.rowCount <= outer.topRowIndex + outer.rowCount &&
   area.leftColumnIndex + area.columnCount <= outer.leftColumnIndex + outer.columnCount;
+export const dropdownOptionsToOfferOf = (reads: WorkbookReads, oneCorner: CellId, otherCorner: CellId): DropdownOptionsToOfferAnswer['options'] | null =>
+  answerUnlessRefused(
+    reads.ask({
+      kind: 'readDropdownOptionsToOffer',
+      ...areaRefBetween(oneCorner, otherCorner),
+    }),
+  )?.options ?? null;
+export const cellsThatDropdownWouldClearOf = (reads: WorkbookReads, oneCorner: CellId, otherCorner: CellId, dropdown: DropdownToPointAt): CellsThatADropdownWouldClearAnswer | null =>
+  answerUnlessRefused(
+    reads.ask({
+      kind: 'readCellsThatADropdownWouldClear',
+      cells: areaRefBetween(oneCorner, otherCorner),
+      dropdown,
+    }),
+  );
+export const cellsOfDropdownAt = (reads: WorkbookReads, cell: CellId): CellsOfDropdownAnswer | null =>
+  answerUnlessRefused(
+    reads.ask({
+      kind: 'readCellsOfTheDropdownAt',
+      ...cellPlaceOf(cell),
+    }),
+  );
+export const doesDropdownTakeSeveral = (reads: WorkbookReads, cell: CellId, optionsInCell: readonly unknown[]): boolean =>
+  optionsInCell.length > 1 || (optionsInCell.length === 1 && reads.dropdownOf(cell)?.allowsSeveral === !0);
+export const OPTION_SEPARATOR = ',';
+export const ARE_DESCRIPTIONS_SHORT = !1;

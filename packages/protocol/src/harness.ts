@@ -79,6 +79,11 @@ export const PROTOCOL_MAX = 1;
  *   turn gets the message.
  * - `session.models`: the daemon calls `session.models` on an adapter whose caps declare `sessions.models`, and
  *   `session.start` then carries the `model` and `effort` the person picked from its answer.
+ * - `wake.comment.marks`: a wake's `source.threads[]`, and the `source.requests[]` that hand over a comment, carry the
+ *   thread's stable number `n`, its `target` and `space`, and the newest message's `annotation` (the marks the person
+ *   drew) and `picture` (a PNG on this computer with the marks on it, to show or attach) when the comment has them.
+ * - `wake.request.attachments`: a wake's `source.requests[]` carry `attachments` (`name`, `type`, `path`: images the
+ *   person attached in the Ask pane, files on this computer) when the request has them.
  */
 export type HarnessFeature =
   | 'hello.profile'
@@ -105,14 +110,16 @@ export type HarnessFeature =
   | 'mcp.proxy'
   | 'wake.held'
   | 'session.start'
-  | 'session.models';
+  | 'session.models'
+  | 'wake.comment.marks'
+  | 'wake.request.attachments';
 
 /**
  * The features this release's daemon implements, the `features` its `hello` answers. Kept here, not in the daemon, so
  * the kit's fake daemon (`@openartifactsai/harness-kit/testing`) answers the same list. A name goes in when the code
  * that answers it lands, never before, so an adapter can trust every name it reads.
  */
-export const HARNESS_FEATURES: readonly HarnessFeature[] = Object.freeze(['hello.profile', 'embed.origins', 'shell.command', 'shell.event', 'view.context', 'wake.from', 'wake.drafted', 'wake.session', 'skill.get', 'commands.list', 'session.may', 'tools.actions', 'quickstart.steps', 'types.remote', 'hello.runtime', 'runtime.update', 'types.source', 'view.open', 'inbox.return', 'wake.request.parts', 'sample.create', 'mcp.proxy', 'wake.held', 'session.start', 'session.models'] as const);
+export const HARNESS_FEATURES: readonly HarnessFeature[] = Object.freeze(['hello.profile', 'embed.origins', 'shell.command', 'shell.event', 'view.context', 'wake.from', 'wake.drafted', 'wake.session', 'skill.get', 'commands.list', 'session.may', 'tools.actions', 'quickstart.steps', 'types.remote', 'hello.runtime', 'runtime.update', 'types.source', 'view.open', 'inbox.return', 'wake.request.parts', 'sample.create', 'mcp.proxy', 'wake.held', 'session.start', 'session.models', 'wake.comment.marks', 'wake.request.attachments'] as const);
 
 /** How a harness shows pages in its own UI: in a frame of its page, or in a top-level view (a webview). */
 export interface AdapterOpenCaps {
@@ -321,6 +328,25 @@ export type HookDialectName = 'claude-code' | 'cursor' | 'copilot' | 'antigravit
  * `sessionWorkspace`), by name. `codex-rollout`: the `cwd` of the session's rollout file under `$CODEX_HOME/sessions`.
  */
 export type SessionWorkspaceName = 'codex-rollout';
+
+/**
+ * How the daemon reads what the person knows a session by in its app (a profile's `sessionInfo`), by name. It reads the
+ * app's own records on this computer: `antigravity` the conversation's title from the running app and its model from
+ * the conversation's log under `~/.gemini/antigravity/brain`; `codex` the thread's name from `session_index.jsonl` and
+ * its model and effort from its rollout file under `$CODEX_HOME`; `claude-code` the session's title, model and effort
+ * from its transcript under `~/.claude/projects`.
+ */
+export type SessionInfoName = 'antigravity' | 'codex' | 'claude-code';
+
+/** What the person knows a session by in its app ({@link SessionInfoName}); each part left out when it is not known. */
+export interface SessionInfo {
+  /** The session's title in its app. */
+  title?: string;
+  /** The model it works with now, as the app names it (`Gemini 4 Carbon`), else its id (`gpt-6.2-sol`). */
+  model?: string;
+  /** Its reasoning effort (thinking level) now, as the app names it (`High`, `XHigh`). */
+  effort?: string;
+}
 
 /**
  * How the daemon starts a turn in an idle session of a harness (a profile's `nudge`): a program run with an argument
@@ -1022,6 +1048,11 @@ export interface HarnessProfile {
    * file on disk, never from one an adapter reports.
    */
   sessionWorkspace?: SessionWorkspaceName;
+  /**
+   * How to read a session's title, model and reasoning effort (it reads files on this computer and may ask the running
+   * app): only read from a profile file on disk, never from one an adapter reports.
+   */
+  sessionInfo?: SessionInfoName;
   /** How far the harness goes in each dimension (supersedes `level`, which stays as a short name). */
   caps?: AdapterCaps;
   /** The harness's rules that are data. */

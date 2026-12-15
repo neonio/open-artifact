@@ -1,8 +1,8 @@
-import type { CellControl, SharedCellFormat, SheetId } from '@openartifactsai/sheets-core';
+import type { CellControl, Color, SharedCellFormat, SheetId } from '@openartifactsai/sheets-core';
 import type { WholeCellFormat } from '../model/cell-format.ts';
 import { DEFAULT_WHOLE_CELL_FORMAT } from '../model/cell-format.ts';
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
-import type { CellArea, CellPosition, SelectionKind } from '../selection/model.ts';
+import type { CellArea, CellPosition, CellSelection, SelectionKind } from '../selection/model.ts';
 import type { CheckboxesToSet, PageState } from './initial-state.ts';
 import type { PageEvent } from './event-reducer.ts';
 import { areasOfAllRanges, hasOtherRanges, coveredCellCount } from '../selection/several-ranges.ts';
@@ -12,14 +12,15 @@ import { cellsSeenIn } from '../selection/cells-seen.ts';
 import { isAreaToChartUnchanged, areaToChart } from '../selection/table-select.ts';
 import { choicesForCells, hasCellsNotSpilledIn, formatChoiceOf } from '../format/number-format-choices.ts';
 import { selectionOfShownPieces } from '../tables/filtered-rows.ts';
-import { sharedFormatOfAllRanges, formatOfSelectionWithEntries } from '../selection/shared-format.ts';
+import { sharedFormatOfAllRanges, formatOfSelectionWithEntries, sharedFillOfRanges } from '../selection/shared-format.ts';
 import { shownHorizontalAlignment } from '../format/toolbar-choices.ts';
 import { cellValueOf } from '../model/cell-values.ts';
-import { NO_AREA_BORDERS, readAreaBorders } from '../grid/borders.ts';
+import { NO_AREA_BORDERS, readAreaBorders, mergedBorderLines } from '../grid/borders.ts';
 import { NO_NUMBERS_DECIMAL_CHANGES, decimalPlaceChanges } from '../format/decimal-places.ts';
 import { hasConvertibleTexts } from '../format/texts-to-numbers.ts';
 import { checkboxesOfSelection, NO_CHECKBOXES_TO_TOGGLE } from '../chips/checkbox-presses.ts';
 import { chartKindsOfferedForCells } from '../charts/chart-offers.ts';
+import { isChartInputInArea } from '../selection/fill-handle.ts';
 import { fontMarksOfFormat } from '../editor/text-looks.ts';
 import type { ReadsWithTextMeasurer } from './controller.ts';
 export function selectionSeenOf(state: PageState, workbook: ReadsWithTextMeasurer, area: CellArea | null): SelectionSeen {
@@ -38,7 +39,8 @@ export function selectionSeenOf(state: PageState, workbook: ReadsWithTextMeasure
     shape: kind === 'cells' ? shapeOfCells : kind,
   };
 }
-export function settleSelectionSeen(before: PageState | null, state: PageState, workbook: ReadsWithTextMeasurer): PageState {
+/** Works out again what the selection is seen as (its kind of cells, its format, the charts offered for it) when it or the workbook changed; with `isPolishOn`, the borders and decimals of every range count. */
+export function settleSelectionSeen(before: PageState | null, state: PageState, workbook: ReadsWithTextMeasurer, isPolishOn: boolean = false): PageState {
   if (
     before !== null &&
     state.workbookChangeCount === before.workbookChangeCount &&
@@ -58,7 +60,9 @@ export function settleSelectionSeen(before: PageState | null, state: PageState, 
   let activeCell = activeAnchorCell(state, workbook);
   let area = selectedArea(state, workbook);
   let formatsThatFit = area === null ? [] : choicesForCells(workbook, state.sheetId, area);
-  let formatsThatFitHere = hasOtherRanges(state) ? formatsThatFit.filter((kind: FormatOfSelection['formatsThatFit'][number]) => kind !== 'dropdown') : formatsThatFit;
+  let formatsThatFitHere = hasOtherRanges(state)
+    ? formatsThatFit.filter((kind) => kind !== 'dropdown')
+    : formatsThatFit;
   let shownSelection = selectionOfShownPieces(state, workbook, 'theFirstParts');
   let sharedFormat = sharedFormatOfAllRanges(shownSelection, workbook) ?? {
     ...DEFAULT_WHOLE_CELL_FORMAT,
@@ -66,7 +70,8 @@ export function settleSelectionSeen(before: PageState | null, state: PageState, 
   };
   let sharedWithEntries = formatOfSelectionWithEntries(shownSelection, workbook, sharedFormat);
   let selectionSeen = selectionSeenOf(state, workbook, area);
-  let formatOfSelection = makeFormatOfSelection(
+  let twoFills = sharedWithEntries.fillColor === null ? sharedFillOfRanges(shownSelection, workbook) : null;
+  let madeFormat = makeFormatOfSelection(
     sharedWithEntries,
     workbook,
     formatsThatFitHere,
@@ -77,7 +82,10 @@ export function settleSelectionSeen(before: PageState | null, state: PageState, 
           lines: NO_AREA_BORDERS,
           isFromSample: false,
         }
-      : bordersOfSelectedBlock(workbook, state.sheetId, area),
+      : (isPolishOn ? bordersOfOtherRanges(state, workbook) : []).reduce(
+          mergedBorderLines,
+          bordersOfSelectedBlock(workbook, state.sheetId, area),
+        ),
     area === null
       ? NO_NUMBERS_DECIMAL_CHANGES
       : decimalPlaceChanges(workbook, {
@@ -85,10 +93,20 @@ export function settleSelectionSeen(before: PageState | null, state: PageState, 
           ranges: areasOfAllRanges(shownSelection, workbook),
           activeCell,
           shared: sharedFormat,
+          isPolishOn,
         }),
     hasConvertibleTexts(state, workbook),
-    selectionSeen.cellsAre === 'checkbox' && selectionSeen.areAllRead ? checkboxesOfSelection(state, workbook) : NO_CHECKBOXES_TO_TOGGLE,
+    selectionSeen.cellsAre === 'checkbox' && selectionSeen.areAllRead
+      ? checkboxesOfSelection(state, workbook)
+      : NO_CHECKBOXES_TO_TOGGLE,
   );
+  let formatOfSelection =
+    twoFills === null
+      ? madeFormat
+      : {
+          ...madeFormat,
+          twoFills,
+        };
   let isFormatSame = JSON.stringify(formatOfSelection) === JSON.stringify(state.formatOfSelection);
   let isSelectionSeenSame =
     selectionSeen.cellsAre === state.selectionSeen.cellsAre &&
@@ -99,9 +117,16 @@ export function settleSelectionSeen(before: PageState | null, state: PageState, 
   let chartArea = hasOtherRanges(state) ? null : areaToChart(state, workbook, selectionSeen.shape === 'cell');
   let chartsOnOffer = chartArea === null ? [] : chartKindsOfferedForCells(workbook, state.sheetId, chartArea);
   let areChartsSame = JSON.stringify(chartsOnOffer) === JSON.stringify(state.chartsOnOffer);
-  if (isFormatSame && isSelectionSeenSame && areChartsSame) return state;
+  let isChartOfSelectionThere =
+    chartArea !== null &&
+    chartsOnOffer.length > 0 &&
+    selectionSeen.shape !== 'cell' &&
+    isChartInputInArea(state, workbook, chartArea);
+  let isChartSame = areChartsSame && isChartOfSelectionThere === state.isChartOfSelectionThere;
+  if (isFormatSame && isSelectionSeenSame && isChartSame) return state;
   return {
     ...state,
+    isChartOfSelectionThere,
     formatOfSelection: isFormatSame ? state.formatOfSelection : formatOfSelection,
     selectionSeen: isSelectionSeenSame ? state.selectionSeen : selectionSeen,
     chartsOnOffer: areChartsSame ? state.chartsOnOffer : chartsOnOffer,
@@ -123,6 +148,23 @@ export function noteSelectionLeftByPerson(before: PageState, state: PageState, e
         },
       }
     : state;
+}
+
+/** The borders of each of the other ranges selected, kept while the ranges and the workbook stay the same. */
+export function bordersOfOtherRanges({ otherRanges, sheetId }: Pick<PageState, 'otherRanges' | 'sheetId'>, reads: WorkbookReads): BordersOfBlock[] {
+  let cached = OTHER_RANGES_BORDERS_CACHE.get(otherRanges);
+  if (cached?.reads === reads) return cached.borders;
+  let borders = otherRanges.flatMap((range: CellSelection) => {
+    let area = selectedArea(range, reads);
+    return area === null ? [] : bordersOfSelectedBlock(reads, sheetId, area);
+  });
+  return (
+    OTHER_RANGES_BORDERS_CACHE.set(otherRanges, {
+      reads,
+      borders,
+    }),
+    borders
+  );
 }
 export const makeFormatOfSelection = (
   shared: SharedCellFormat,
@@ -164,6 +206,8 @@ export const bordersOfSelectedBlock = (workbook: WorkbookReads, sheetId: SheetId
     },
   });
 };
+
+export const OTHER_RANGES_BORDERS_CACHE = new WeakMap<readonly CellSelection[], { reads: WorkbookReads; borders: BordersOfBlock[] }>();
 export type SeenKindOfCells =
   | Exclude<CellControl['kind'], 'none'>
   | 'person'
@@ -197,4 +241,6 @@ export interface FormatOfSelection {
   bordersOfBlock: BordersOfBlock['lines'];
   areBordersOfBlockFromSample: boolean;
   checkboxesToSet: CheckboxesToSet;
+  /** The two fills of a selection whose cells have two, when it shares no one fill. */
+  twoFills?: [Color, Color];
 }

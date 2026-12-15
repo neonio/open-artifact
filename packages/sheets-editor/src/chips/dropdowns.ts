@@ -1,31 +1,16 @@
-import type { CellsOfDropdownAnswer, Color, DropdownContents, StretchOfADropdown } from '@openartifactsai/sheets-core';
+import type { CellsOfDropdownAnswer, Color, DropdownContents, DropdownOption, Edit, StretchOfADropdown } from '@openartifactsai/sheets-core';
 import type { AtMenuOffer } from '../i18n/menu-labels.ts';
-import {
-  activeAnchorCell,
-  selectionAtCell,
-  scrollToShowActiveCell,
-  moveActiveCellTo,
-  isSameCell,
-  anchorCellOf,
-  mergedAreaOrCellOf,
-} from '../selection/model.ts';
+import { activeAnchorCell, selectionAtCell, scrollToShowActiveCell, moveActiveCellTo, isSameCell, anchorCellOf, mergedAreaOrCellOf, isSearchingSeveralOptions } from '../selection/model.ts';
 import { cleanEnteredCellText } from '../format/shown-text.ts';
-import {
-  dropdownMenuItems,
-  itemToHighlightForTyped,
-  optionMenuKey,
-  menuItemKey,
-  optionIdOfMenuKey,
-  dropdownAtCell,
-  MAX_DROPDOWN_OPTIONS,
-  isValidOptionLabel,
-  isSameOptionLabel,
-} from './dropdown-options.ts';
+import { filteredListOptions } from '../ui/list-under-cell.tsx';
+import { itemToHighlightForTyped, optionMenuKey, menuItemKey, optionIdOfMenuKey, dropdownAtCell, MAX_DROPDOWN_OPTIONS, isValidOptionLabel, isSameOptionLabel } from './dropdown-options.ts';
+import { cellsOfDropdownAt } from '../format/conditional/descriptions.ts';
 import { withNoEffects, clearPassingNotice, NAVIGATING_MODE } from '../state/transitions.ts';
 import { openCardAtRow, listCardOfRow } from '../ui/list-cards.ts';
 import { queueEdit, enterEntryEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
+import { dropdownChipColorChoices } from '../format/conditional/rule-editor-values.ts';
 import { cellRefOf } from '../model/workbook.ts';
-import { colorForAddedOption, DROPDOWN_COLOR_CHOICES } from './dropdown-colors.ts';
+import { colorForAddedOption } from './dropdown-colors.ts';
 import { colorKey, colorsEqual } from '../model/colors.ts';
 import { commitDropdownOptions, startDropdownFromSet } from './dropdown-editor.ts';
 import { pasteOptionLabels, cleanOptionLabel, readySetKeyOf } from './dropdown-pane-edits.ts';
@@ -37,6 +22,7 @@ import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type {
   CardOfList,
   CueForCards,
+  DropdownOpen,
   DropdownOptionsAddedDone,
   OptionOfDropdownInPane,
   PageState,
@@ -45,9 +31,11 @@ import type {
 import type { LocalizedDropdownPreset, NamedDropdownPreset } from '../i18n/chip-labels.ts';
 import type { PageTransition } from '../state/transitions.ts';
 import type { CellFoundBy } from '../grid/geometry.ts';
+import type { ChipRemoval } from './people-list.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
 /** What a row of a card on a list offers: a set of options by its name, a color for an option, or removing the option. */
 export type ListCardRowLabel = string | { colorOffered: Color } | { removes: 'option' };
 /** A color a row of a card shows, keyed by the option it is of. */
@@ -90,11 +78,21 @@ export interface OptionsNamedInDropdown extends DropdownAtCell {
   optionId: string | null;
   labels: string[];
 }
-export function dropdownMenuItemsAt(state: PageState, reads: WorkbookReads, { options }: Pick<DropdownContents, 'options'>): DropdownMenuItem[] {
-  let cellText =
-    reads.cellOf(activeAnchorCell(state, reads))?.dropdownOption !== undefined ? '' : cleanEnteredCellText(state.textToEditOfEntryCell);
-  let hasReadySets = (state.readySets ?? []).length > 0;
-  return dropdownMenuItems(options, typedTextInCell(state), cellText, hasReadySets);
+export interface OptionInCellDone {
+  what: 'optionAddedToCell' | 'optionRemovedFromCell';
+  label: string;
+  cell: string;
+  isSaved?: boolean;
+}
+export function dropdownMenuItemsAt(state: PageState, reads: WorkbookReads, dropdown: Pick<DropdownContents, 'options' | 'allowsSeveral'>): DropdownMenuItem[] {
+  let optionsInCell = dropdownOptionsOfCell(reads.cellOf(activeAnchorCell(state, reads))),
+    cellText = optionsInCell.length > 0 ? '' : cleanEnteredCellText(state.textToEditOfEntryCell),
+    hasReadySets = (state.readySets ?? []).length > 0,
+    { options, allowsSeveral } = dropdown,
+    searched = textSearchedInDropdown(state, reads),
+    items: DropdownMenuItem[] = filteredListOptions(options, searched, cellText, hasReadySets, allowsSeveral);
+  if (!isSearchingSeveralOptions(state, reads)) return items;
+  return items.filter((item) => item.kind !== 'option' || !optionsInCell.some(({ optionId }) => optionId === item.optionId));
 }
 export function dropdownListRows(state: PageState, reads: WorkbookReads): DropdownMenuItem[] | null {
   let dropdown = state.dropdown === null ? null : dropdownAtActiveCell(state, reads);
@@ -103,13 +101,11 @@ export function dropdownListRows(state: PageState, reads: WorkbookReads): Dropdo
 export function openDropdownList(state: PageState, reads: WorkbookReads): PageState {
   let dropdown = dropdownAtActiveCell(state, reads);
   if (dropdown === null) return closeDropdownList(state);
-  let typed = typedTextInCell(state);
-  let firstTypedRows = typed === null ? null : itemToHighlightForTyped(dropdownMenuItemsAt(state, reads, dropdown), typed);
-  let chosenOptionId = reads.cellOf(activeAnchorCell(state, reads))?.dropdownOption?.optionId;
-  let chosenRowKey = chosenOptionId === undefined ? null : optionMenuKey(chosenOptionId);
-  let firstTypedRowKey = firstTypedRows === null ? null : menuItemKey(firstTypedRows);
-  let highlighted = typed === null ? chosenRowKey : firstTypedRowKey;
-  let { scrollLeft, scrollTop } = state;
+  let typed = textSearchedInDropdown(state, reads),
+    firstTypedRows = typed === null ? null : itemToHighlightForTyped(dropdownMenuItemsAt(state, reads, dropdown), typed),
+    firstTypedRowKey = firstTypedRows === null ? null : menuItemKey(firstTypedRows),
+    highlighted = typed === null ? optionKeyOfActiveCell(state, reads, dropdown) : firstTypedRowKey,
+    { scrollLeft, scrollTop } = state;
   return {
     ...state,
     lastDone: state.lastDone?.what === 'optionPicked' ? null : state.lastDone,
@@ -120,12 +116,14 @@ export function openDropdownList(state: PageState, reads: WorkbookReads): PageSt
         scrollTop,
       },
       card: null,
-      isCardOfPointerAlone: false,
-      isWalkedByKeys: false,
+      isCardOfPointerAlone: !1,
+      isWalkedByKeys: !1,
       cueForCards: 'toCome',
-      isNewOptionBeingNamed: false,
+      isNewOptionBeingNamed: !1,
       timesNewOptionAsked: 0,
-      isLeftOpenByPress: false,
+      isLeftOpenByPress: !1,
+      wasOpenBeforeTyping: state.mode.kind !== 'editing' || isOnlySearchingOptions(state),
+      chipGoneTo: null,
     },
   };
 }
@@ -141,16 +139,18 @@ export function highlightDropdownRow(state: PageState, highlighted: string | nul
       highlighted,
       isWalkedByKeys: true,
       cueForCards: nextCueForCards,
+      chipGoneTo: null,
     },
   };
 }
 export function openDropdownEditorAt(state: PageState, reads: ReadsWithTextMeasurer, cell: CellId): PageState {
   let dropdown = reads.dropdownOf(cell);
-  let cellsOfDropdown = dropdown === null ? null : reads.cellsOfTheDropdownAt(cell);
+  let cellsOfDropdown = dropdown === null ? null : cellsOfDropdownAt(reads, cell);
   if (dropdown === null || cellsOfDropdown === null) return state;
   return openDropdownEditor(state, reads, {
     dropdownId: dropdown.dropdownId,
     options: dropdown.options,
+    allowsSeveral: dropdown.allowsSeveral === true,
     stretches: cellsOfDropdown.stretches,
     indexOfOwnStretch: cellsOfDropdown.indexOfTheStretchWithTheCell,
     reach: 'everyCell',
@@ -164,6 +164,7 @@ export function pickDropdownRow(
   rowKey: string,
   selectAfter: CellId,
   foundBy: CellFoundBy,
+  movesOn: boolean = false,
 ): PageTransition {
   let dropdown = state.dropdown === null ? null : dropdownAtActiveCell(state, reads);
   let pickedRow = (dropdown === null ? [] : dropdownMenuItemsAt(state, reads, dropdown)).find(
@@ -211,12 +212,40 @@ export function pickDropdownRow(
   }
   let { sheetId } = entryCell;
   let { label } = pickedRow;
+  let optionAdded: Edit = {
+    kind: 'addDropdownOption',
+    sheetId,
+    cell: cellRefOf(entryCell),
+    label,
+    color: colorForAddedOption(label, dropdown.options),
+  };
+  if (isSearchingSeveralOptions(state, reads)) {
+    let addedToCell: Edit =
+      pickedRow.kind === 'option'
+        ? {
+            kind: 'addOptionToCell',
+            sheetId,
+            cell: cellRefOf(entryCell),
+            optionId: pickedRow.optionId,
+          }
+        : {
+            ...optionAdded,
+            keepsWhatCellHolds: true,
+          };
+    return addOptionToActiveCell(state, reads, label, addedToCell, movesOn ? selectAfter : null, foundBy);
+  }
   let cellsPicked =
-    foundBy === 'pointer' || isSameCell(anchorCellOf(reads, selectAfter), entryCell) ? null : mergedAreaOrCellOf(reads, entryCell);
+    foundBy === 'pointer' || isSameCell(anchorCellOf(reads, selectAfter), entryCell)
+      ? null
+      : mergedAreaOrCellOf(reads, entryCell);
   let done: OptionPickedDone | null =
     cellsPicked === null
       ? null
-      : { what: 'optionPicked', label, cells: areaToA1AsStored(cellsPicked, ownRowOrderOfSheet(reads, sheetId)) };
+      : {
+          what: 'optionPicked',
+          label,
+          cells: areaToA1AsStored(cellsPicked, ownRowOrderOfSheet(reads, sheetId)),
+        };
   return queueEdit(
     closedState,
     pickedRow.kind === 'option'
@@ -224,13 +253,7 @@ export function pickDropdownRow(
           kind: 'dropdownOption',
           optionId: pickedRow.optionId,
         })
-      : {
-          kind: 'addDropdownOption',
-          sheetId,
-          cell: cellRefOf(entryCell),
-          label,
-          color: colorForAddedOption(label, dropdown.options),
-        },
+      : optionAdded,
     {
       ...IF_QUEUED_DEFAULTS,
       select: selectionAtCell(selectAfter),
@@ -260,7 +283,7 @@ export function optionColorCardRows(state: PageState, reads: WorkbookReads, opti
   let option = options.find((held) => held.optionId === optionId);
   if (option === undefined || !isCellTextUntouched(state)) return [];
   return [
-    ...DROPDOWN_COLOR_CHOICES.map(
+    ...dropdownChipColorChoices().map(
       (colorChoice): ListCardRow => ({
         key: `${optionId} ${colorKey(colorChoice)}`,
         label: {
@@ -322,7 +345,7 @@ export function openOptionColorCard(state: PageState, reads: WorkbookReads, opti
 }
 export function resolveDropdownAt(state: PageState, reads: WorkbookReads, { ofCell, dropdownId }: DropdownAtCell): DropdownFoundAgain | null {
   let dropdown = ofCell.sheetId === state.sheetId ? dropdownAtCell(reads, ofCell) : null;
-  let cellsOfDropdown = reads.cellsOfTheDropdownAt(ofCell);
+  let cellsOfDropdown = cellsOfDropdownAt(reads, ofCell);
   if (dropdown === null || cellsOfDropdown === null || dropdown.dropdownId !== dropdownId) return null;
   return {
     options: dropdown.options,
@@ -398,7 +421,7 @@ export function nameDropdownOptions(state: PageState, reads: WorkbookReads, { op
 }
 export function takeColorCardRow(state: PageState, reads: WorkbookReads, optionId: string, rowKey: string): PageTransition {
   let dropdown = dropdownAtActiveCell(state, reads);
-  let cellsOfDropdown = reads.cellsOfTheDropdownAt(activeAnchorCell(state, reads));
+  let cellsOfDropdown = cellsOfDropdownAt(reads, activeAnchorCell(state, reads));
   let cardRow = optionColorCardRows(state, reads, optionId).find(({ key }) => key === rowKey);
   let option = dropdown?.options.find((held) => held.optionId === optionId);
   if (dropdown === null || cellsOfDropdown === null || option === undefined) return withNoEffects(state);
@@ -426,8 +449,8 @@ export function takeColorCardRow(state: PageState, reads: WorkbookReads, optionI
   }
   let otherOptions = dropdown.options.filter((held) => held !== option);
   let stateWithoutCard = dropdownCard.withCard(state, null);
-  let optionIdInCell = reads.cellOf(activeAnchorCell(state, reads))?.dropdownOption?.optionId;
-  let rowOfOptionInCell = optionIdInCell === undefined || optionIdInCell === optionId ? null : optionMenuKey(optionIdInCell);
+  let optionIdInCell = optionKeyOfActiveCell(state, reads, dropdown);
+  let rowOfOptionInCell = optionIdInCell === optionMenuKey(optionId) ? null : optionIdInCell;
   let stateHighlighted =
     stateWithoutCard.dropdown === null
       ? stateWithoutCard
@@ -444,12 +467,108 @@ export function takeColorCardRow(state: PageState, reads: WorkbookReads, optionI
     isSaved: false,
   });
 }
+
+export function textSearchedInDropdown(state: PageState, reads: WorkbookReads): string | null {
+  if (!isSearchingSeveralOptions(state, reads)) return typedTextInCell(state);
+  return state.mode.kind === 'editing' && state.mode.text !== '' ? cleanEnteredCellText(state.mode.text) : null;
+}
+export function optionKeyOfActiveCell(state: PageState, reads: WorkbookReads, { allowsSeveral }: Pick<DropdownContents, 'allowsSeveral'>): string | null {
+  let optionId = reads.cellOf(activeAnchorCell(state, reads))?.dropdownOption?.optionId;
+  return optionId === void 0 || allowsSeveral === !0 ? null : optionMenuKey(optionId);
+}
+export function addOptionToActiveCell(
+  state: PageState,
+  reads: WorkbookReads,
+  label: string,
+  edit: Edit,
+  selectAfter: CellId | null,
+  foundBy: CellFoundBy,
+): PageTransition {
+  let cell = activeCellAddressAsStored(state, reads);
+  if (cell === null || state.dropdown === null) return withNoEffects(state);
+  let done: OptionInCellDone = {
+    what: 'optionAddedToCell',
+    label,
+    cell,
+  };
+  if (selectAfter !== null)
+    return queueEdit(closeDropdownList(state), edit, {
+      ...IF_QUEUED_DEFAULTS,
+      select: selectionAtCell(selectAfter),
+      foundBy,
+      done,
+    });
+  let dropdownLeftOpen: DropdownOpen = {
+    ...state.dropdown,
+    card: null,
+    highlighted: null,
+    chipGoneTo: null,
+  };
+  return queueEdit(
+    {
+      ...state,
+      dropdown: dropdownLeftOpen,
+    },
+    edit,
+    {
+      ...IF_QUEUED_DEFAULTS,
+      select: null,
+      foundBy,
+      done,
+      thenDropdownList: 'staysOpen',
+    },
+  );
+}
+export function chooseOfferInDropdown(state: PageState, reads: WorkbookReads, { at: index, goesOnTo: nextChip, foundBy }: ChipRemoval): PageTransition {
+  let removed = optionsOfActiveCell(state, reads)?.[index],
+    cell = activeCellAddressAsStored(state, reads);
+  if (removed === void 0 || cell === null || state.dropdown === null) return withNoEffects(state);
+  let cellId = activeAnchorCell(state, reads),
+    done: OptionInCellDone = {
+      what: 'optionRemovedFromCell',
+      label: removed.label,
+      cell,
+      isSaved: !1,
+    };
+  return queueEdit(
+    {
+      ...state,
+      dropdown: {
+        ...state.dropdown,
+        chipGoneTo: nextChip,
+      },
+    },
+    {
+      kind: 'removeOptionFromCell',
+      sheetId: cellId.sheetId,
+      cell: cellRefOf(cellId),
+      optionId: removed.optionId,
+    },
+    {
+      ...IF_QUEUED_DEFAULTS,
+      select: null,
+      foundBy,
+      done,
+      thenDropdownList: 'staysOpen',
+      leavesEntryOpen: state.mode.kind === 'editing',
+    },
+  );
+}
+export function activeCellAddressAsStored(state: PageState, reads: WorkbookReads): string | null {
+  let cellId = activeAnchorCell(state, reads),
+    area = mergedAreaOrCellOf(reads, cellId);
+  return area === null ? null : areaToA1AsStored(area, ownRowOrderOfSheet(reads, cellId.sheetId));
+}
 export const rangesOtherThanIndex = (stretches: readonly StretchOfADropdown[], ownIndex: number | null): string[] =>
   stretches.filter((_, index) => index !== ownIndex).map(({ range }) => range);
 export const dropdownAtActiveCell = (state: PageState, reads: WorkbookReads): DropdownContents | null => dropdownAtCell(reads, activeAnchorCell(state, reads));
 export const typedTextInCell = ({ mode }: Pick<PageState, 'mode'>): string | null =>
   mode.kind === 'editing' && mode.text !== mode.textAtStart ? cleanEnteredCellText(mode.text) : null;
 export const isCellTextUntouched = (state: Pick<PageState, 'mode'>): boolean => typedTextInCell(state) === null;
+
+export const isOnlySearchingOptions = ({ mode }: Pick<PageState, 'mode'>): boolean => mode.kind === 'editing' && mode.onlySearchesOptions === true;
+export const optionsOfActiveCell = (state: PageState, reads: WorkbookReads): DropdownOption[] | null =>
+  isSearchingSeveralOptions(state, reads) ? dropdownOptionsOfCell(reads.cellOf(activeAnchorCell(state, reads))) : null;
 export const closeDropdownList = (state: PageState): PageState =>
   state.dropdown === null
     ? state
@@ -489,6 +608,8 @@ export const openDropdownListOrEditor = (state: PageState, reads: ReadsWithTextM
     : openDropdownList(scrollToShowActiveCell(state, reads), reads);
 export const editDropdownOfEntryCell = (state: PageState, reads: ReadsWithTextMeasurer): PageState =>
   openDropdownEditorAt(state, reads, activeAnchorCell(state, reads));
+
+export const doesDropdownAllowSeveral = (state: PageState, reads: WorkbookReads): boolean => dropdownAtActiveCell(state, reads)?.allowsSeveral === !0;
 export const chosenReadySetKey = (state: PageState, options: readonly ColoredOption[]): string | null =>
   dropdownEditorOfPane(state)?.isCustom === true ? null : readySetKeyOf(state, options);
 export const dropdownCardRowsAt = (state: PageState, reads: WorkbookReads, rowKey: string): ListCardRow[] => {
@@ -578,16 +699,19 @@ export const withReadySetsAsked = ({ state, effects }: PageTransition): PageTran
         ],
       };
 export const readySetsInOffers = (offers: readonly AtMenuOffer[]): NamedDropdownPreset[] =>
-  offers.flatMap((offer): NamedDropdownPreset[] => {
-    if (offer.kind === 'several') return readySetsInOffers(offer.offers);
-    return offer.kind === 'dropdownOfSet'
-      ? [
-          {
-            label: offer.label,
-            set: offer.set,
-          },
-        ]
-      : [];
+  offers.flatMap((input): NamedDropdownPreset[] => {
+    if (input.kind === 'several') return readySetsInOffers(input.offers);
+    if (input.kind !== 'dropdownOfSet') return [];
+    let { label, labelInEnglish, set } = input;
+    return [
+      {
+        label,
+        set,
+        ...(labelInEnglish !== undefined && {
+          labelInEnglish,
+        }),
+      },
+    ];
   });
 export const withReadySets = (state: PageState, offers: readonly AtMenuOffer[]): PageState => ({
   ...state,

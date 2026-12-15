@@ -32,8 +32,8 @@ export function filterHidesRowsRefusal(askedEdit: ActStoppedByHiddenRows): strin
       });
     case 'moveRows':
       return translateMessage({
-        defaultMessage: 'Nothing was moved, because rows can’t be moved while your filter hides some. Clear the filter first.',
-        id: 'nb56kfxqmZ',
+        defaultMessage: 'Nothing was moved, because your filter hides rows in the way. Clear the filter first.',
+        id: 'Bu6HqtsRM1',
       });
     case 'paste':
       return translateMessage({

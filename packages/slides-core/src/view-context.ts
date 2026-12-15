@@ -50,6 +50,17 @@ export interface SlidesViewContext {
   slideSections?: string[];
   /** `grid`: the section whose description is being typed (`-` = the opening run's). */
   editingSection?: string | null;
+  /** The deck's one slide was added by this viewer, who typed its heading, and nobody else has changed it. */
+  typedFirst?: true;
+  /** `edit`: the viewer is in the speaker notes ("this" is there). */
+  inNotes?: true;
+  /** `edit`: the words highlighted inside the one selected text (or the notes). */
+  words?: string;
+  /** Characters before `words` in that text. */
+  wordsAt?: number;
+  /** `edit`: the picked rows or columns of the selected table, 0-based, row 0 the header row. */
+  rows?: string[];
+  cols?: string[];
 }
 
 /** Editor state the record is built from. */
@@ -73,6 +84,24 @@ export interface ViewContextInput {
   /** `grid`: the section key of each selected slide. */
   slideSections?: readonly string[];
   editingSection?: string | null;
+  typedFirst?: boolean;
+  inNotes?: boolean;
+  /** `edit`: highlighted words and how many characters come before them. */
+  words?: { text: string; at: number };
+  /** `edit`: picked table lines. */
+  lines?: { axis: 'row' | 'col'; indexes: readonly number[] };
+}
+
+/** Zero-width joiners and variation selectors: they change how a character looks, not what it says. */
+const shaping = (code: number): boolean =>
+  code === 0x200c || code === 0x200d || code === 0x180f || (code >= 0x180b && code <= 0x180d) || (code >= 0xfe00 && code <= 0xfe0f) || (code >= 0xe0100 && code <= 0xe01ef);
+
+/** Highlighted words as published: shaping marks dropped, spaces run together, a long run as its start and end around " … ". */
+export function highlightedWords(text: string, max = 60): string {
+  const chars = [...[...text].filter((char) => !shaping(char.codePointAt(0)!)).join('').split(/\s+/).filter(Boolean).join(' ')];
+  if (chars.length <= max) return chars.join('');
+  const half = Math.floor((max - 3) / 2);
+  return `${chars.slice(0, half).join('').trimEnd()} … ${chars.slice(-half).join('').trimStart()}`;
 }
 
 const SECTION_KEY = /^(?:[A-Za-z0-9_-]{1,64}|-)$/;
@@ -80,7 +109,8 @@ const SECTION_KEY = /^(?:[A-Za-z0-9_-]{1,64}|-)$/;
 /** Builds the record from editor state. */
 export function buildViewContext(input: ViewContextInput): SlidesViewContext {
   const present = input.mode === 'present';
-  const selected = present ? [] : input.selected.filter((entry) => CONTEXT_ID_PATTERN.test(entry.id)).slice(-LIMITS.contextSelected);
+  const valid = present ? [] : input.selected.filter((entry) => CONTEXT_ID_PATTERN.test(entry.id));
+  const selected = valid.slice(-LIMITS.contextSelected);
   const record: SlidesViewContext = {
     mode: input.mode,
     deck: null,
@@ -90,7 +120,19 @@ export function buildViewContext(input: ViewContextInput): SlidesViewContext {
     dirty: input.dirty,
     selected: selected.map((entry) => entry.id),
   };
+  // A cut list says how long it was.
+  if (input.mode === 'edit' && valid.length > selected.length) record.selectedCount = valid.length;
   if (input.slideTitle) record.slideTitle = truncate(input.slideTitle.replace(/\s+/g, ' ').trim(), 60);
+  if (input.typedFirst) record.typedFirst = true;
+  if (input.mode === 'edit') {
+    if (input.inNotes) record.inNotes = true;
+    const words = input.words ? highlightedWords(input.words.text) : '';
+    if (words && input.words) {
+      record.words = words;
+      record.wordsAt = Math.max(0, Math.floor(input.words.at));
+    }
+    if (input.lines && input.lines.indexes.length > 0) record[input.lines.axis === 'row' ? 'rows' : 'cols'] = input.lines.indexes.slice(0, LIMITS.contextSelected).map(String);
+  }
   if (typeof input.edits === 'number') record.edits = input.edits;
   if (selected.length) {
     record.selection = selected.slice(-LIMITS.contextSelection).map(({ id, kind, label }) => {
@@ -122,9 +164,12 @@ export function buildViewContext(input: ViewContextInput): SlidesViewContext {
 function shrink(record: SlidesViewContext): SlidesViewContext {
   const size = (): number => new TextEncoder().encode(JSON.stringify(record)).length;
   if (size() <= LIMITS.contextBytes) return record;
+  delete record.wordsAt;
+  if (size() <= LIMITS.contextBytes) return record;
   if (record.selection) record.selection = record.selection.map(({ id, kind }) => ({ id, kind }));
   while (size() > LIMITS.contextBytes && record.selection?.length) record.selection.shift();
   if (record.selection?.length === 0) delete record.selection;
+  if (size() > LIMITS.contextBytes) delete record.words;
   while (size() > LIMITS.contextBytes && record.selected.length) {
     record.selected.shift();
     record.slideSections?.shift();
@@ -175,6 +220,10 @@ export function validateViewContext(value: unknown): SlidesViewContext | null {
   if (r.sections !== undefined && !isList(r.sections, LIMITS.contextSelected, ID_PATTERN)) return null;
   if (r.slideSections !== undefined && !isList(r.slideSections, LIMITS.contextSelected, SECTION_KEY)) return null;
   if (r.editingSection !== undefined && r.editingSection !== null && !(typeof r.editingSection === 'string' && SECTION_KEY.test(r.editingSection))) return null;
+  for (const key of ['typedFirst', 'inNotes'] as const) if (r[key] !== undefined && r[key] !== true) return null;
+  if (r.words !== undefined && !isShortText(r.words)) return null;
+  if (r.wordsAt !== undefined && !(typeof r.wordsAt === 'number' && Number.isInteger(r.wordsAt) && r.wordsAt >= 0)) return null;
+  for (const key of ['rows', 'cols'] as const) if (r[key] !== undefined && !isList(r[key], LIMITS.contextSelected, /^\d{1,3}$/)) return null;
   return r as unknown as SlidesViewContext;
 }
 

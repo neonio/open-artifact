@@ -20,6 +20,47 @@ export interface LayerMotion {
 /** x, y, width and height in film pixels. */
 export type LayerBox = [number, number, number, number];
 
+/** A point or a step across and down, in film pixels unless said otherwise. */
+export interface LayerPoint {
+  x: number;
+  y: number;
+}
+
+/**
+ * Where a layer stands on the picture, for the frame that moves, scales, stretches and turns it: how many film pixels
+ * one of its own units makes across and down (negative where it is mirrored), the point it scales about, the move,
+ * size, turn and stretch laid on it now, its box as drawn now, and its middle.
+ */
+export interface LayerPlace {
+  per: LayerPoint;
+  pivot: LayerPoint;
+  /** The move laid on it, in its own units. */
+  by: LayerPoint;
+  size: number;
+  whole: { x: number; y: number; w: number; h: number };
+  turn: number;
+  tall: number;
+  about: LayerPoint;
+}
+
+/** A point of a shape's outline, in the shape's own units. `of`: -1 a point the outline goes through, -2 the one handle of a quadratic curve, else the point this curve handle belongs to. */
+export interface LayerOutlinePoint {
+  x: number;
+  y: number;
+  of: number;
+}
+
+/** An outline of a shape whose points can be pulled by hand. */
+export interface LayerOutline {
+  /** Which of the thing's outlines it is; '' for a shape's only one. */
+  key: string;
+  /** The outline as drawn now, for the page to draw over the picture; '' where the shape itself shows it. */
+  d: string;
+  /** From the shape's own units to film pixels, as a b c d e f. */
+  m: [number, number, number, number, number, number];
+  pts: LayerOutlinePoint[];
+}
+
 /**
  * How the film itself draws a layer at the moment on show, for the controls that change it by hand. A value is null
  * where nothing a person sets would show, or where the film changes it in the course of the stretch.
@@ -39,6 +80,22 @@ export interface LayerLook {
   /** The largest radius that would still show: half its shorter side. */
   most: number;
   size: number | null;
+  /** The film's own translate, "x y" in px; null: it cannot be moved by hand. */
+  move?: string | null;
+  /** The film's own rotate in degrees; absent or null: it cannot be turned by hand. */
+  turn?: number | null;
+  /** Its height over its width's scale; absent or null: it cannot be stretched by hand. */
+  tall?: number | null;
+  /** Where it stands, while it can be moved or scaled. */
+  place?: LayerPlace;
+  /** 0: it can be duplicated. */
+  copy?: 0;
+  /** What pulled points are held to: a hash of the outline as the film writes it. Absent: none can be pulled. */
+  points?: string | null;
+  /** The outlines whose points can be pulled, while `points` is set. */
+  outlines?: LayerOutline[];
+  /** A duplicate a person made. */
+  twin?: true;
   hidden: 0 | null;
   svgfill: string | null;
   svgstroke: string | null;
@@ -61,6 +118,8 @@ export interface LayerRow {
   /** A shape that is round (a dot, a circle). */
   round: boolean;
   name: string;
+  /** The name is the class the film's code calls it by (no label was given): words name it before it in the list. */
+  coded?: boolean;
   /** held: something that holds it was hidden by hand; own: it was. */
   hidden: 'held' | 'own' | false;
   /** The id of what was hidden, where `hidden` is 'held'. */
@@ -112,10 +171,15 @@ export interface TypeLook {
   leading: number | 'normal' | null;
   tracking: number | null;
   align: TextAlign | null;
+  /**
+   * Its typeface: the stack it wears (`sans`, `serif`, `mono`, `display`), or the first family its font stack names.
+   * Where the page offers typefaces, a stack its own code names takes the place of what that stack came to.
+   */
+  face: string | null;
 }
 
 /** A style of a line of words that its words may each set for themselves. */
-export type OwnTextStyle = 'weight' | 'italic' | 'px' | 'tracking' | 'ink';
+export type OwnTextStyle = 'weight' | 'italic' | 'px' | 'tracking' | 'ink' | 'face';
 
 /** How the film itself draws the thing an id names, read with no change by hand on the stage. */
 export interface AskedLook extends TypeLook {
@@ -132,15 +196,27 @@ export interface AskedLook extends TypeLook {
   home: boolean;
   lapsed: RetouchProperty[];
   /** The head of its font stack; '': none that is a plain name. */
+  /** A duplicate made by hand: its words are styled as its original's. */
+  twin?: true;
   family: string;
   /**
    * The styles every word of the line sets for itself, so a change laid on the line would show on none of them. Each
    * is null above. Absent: none.
    */
   own?: OwnTextStyle[];
+  /** Inline styles that a line-wide edit would replace. Animated styles are omitted. */
+  variants?: {
+    ink: string[];
+    weight: number[];
+    italic: number[];
+    px: number[];
+    relative: OwnTextStyle[];
+  };
   /**
    * The line's font size where its words set their own size but not their own letter spacing: letter spacing is laid
    * in ems of the line's size, and shown in pixels by it. Absent: `px` says it, or there is none to tell.
    */
   linePx?: number;
+  /** Asked with typefaces offered: what `face` came to, as the line shows it; null where `face` is. */
+  shows?: string | null;
 }

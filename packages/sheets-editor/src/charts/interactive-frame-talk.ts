@@ -150,6 +150,10 @@ export const newInteractiveSitting = (): { atMs: number; idIfSittingStarts: stri
   idIfSittingStarts: crypto.randomUUID(),
 });
 
+export let interactiveAnswersAwaited = new Set();
+
+export let isInteractiveAnswerAwaited = () => interactiveAnswersAwaited.size > 0;
+
 export function interactiveCellWrite([input, row, column, value]: InteractiveRawWrite): CellWrittenFromAnInteractive {
   let cell = {
     input,
@@ -194,6 +198,7 @@ export function createInteractiveWrites(inputs: ChartInputs, host: InteractiveWr
   let isEnded = false;
   let afterAllWritten: (() => void)[] = [];
   let tellInputs = (): void => {
+    if (answered === asked) interactiveAnswersAwaited.delete(waiting);
     if (!isEnded)
       host.tellFrame({
         kind: 'inputsChanged',
@@ -235,8 +240,7 @@ export function createInteractiveWrites(inputs: ChartInputs, host: InteractiveWr
     held = null;
     press = pressOfWrite;
     for (let cell of cells) waiting.set(interactiveCellKey(cell), cell);
-    asked = nth;
-    writeWaiting();
+    if (((asked = nth), writeWaiting(), answered !== asked)) interactiveAnswersAwaited.add(waiting);
   };
   return {
     inputsAre(next) {
@@ -256,6 +260,7 @@ export function createInteractiveWrites(inputs: ChartInputs, host: InteractiveWr
       void (answered === asked ? then() : afterAllWritten.push(then)),
     end() {
       isEnded = true;
+      host.later(() => interactiveAnswersAwaited.delete(waiting), INTERACTIVE_HELD_WRITE_MS);
     },
   };
 }

@@ -1,3 +1,4 @@
+import { videoFlags } from '../host/flags.ts';
 import { useEffect, useMemo, useRef } from 'react';
 import { toast } from '@openartifactsai/ui';
 import { REFACED_MODULE, applyRetyped, builtinFontsCoverText, normalizeOfferedFontFamilies, recordText, type FontModule } from '@openartifactsai/motion-core';
@@ -30,7 +31,7 @@ export function useFonts(): FontsState {
   const filmRef = useRef(film);
   filmRef.current = film;
   const refacedText = film === null ? null : recordText(film.modules, REFACED_MODULE);
-  const fetches = typeof fetch === 'function';
+  const fetches = videoFlags().fetchFonts && typeof fetch === 'function';
 
   const shown = useMemo(() => {
     const current = filmRef.current;
@@ -46,7 +47,7 @@ export function useFonts(): FontsState {
 
   const model = useMemo(() => {
     const current = filmRef.current;
-    if (current === null || shown === null || current.script === '' || !refacedEditable(refacedText)) return null;
+    if (!videoFlags().fontSlots || current === null || shown === null || current.script === '' || !refacedEditable(refacedText)) return null;
     return fontRows({
       script: current.script,
       modules: current.modules,

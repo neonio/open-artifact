@@ -9,9 +9,22 @@
  */
 
 import { Component as ReactComponent, createRef, type ReactNode } from 'react';
+import type { MountHolder } from '../import-guard.ts';
 
-/** Renders the template with the values a logic instance returned. */
-export type TemplateRenderer = (values: Record<string, unknown>) => ReactNode;
+export type { MountHolder };
+
+/** Renders the template with the values a logic instance returned; `logic` is the instance drawing. */
+export type TemplateRenderer = (values: Record<string, unknown>, logic: MountHolder) => ReactNode;
+
+/** How a logic base starts its components. */
+export interface LogicBaseOptions {
+  /** The logic replaces an earlier one: a component waits for failing imports before it mounts. */
+  remade?: boolean;
+  /** Called after each draw of a component is in the page (mounted or updated, held or not). */
+  onDraw?(): void;
+}
+
+type Lifecycle = ((...args: unknown[]) => void) | undefined;
 
 /** Instance shape of a logic class. */
 export interface DCLogicInstance extends ReactComponent<Record<string, unknown>, Record<string, unknown>> {
@@ -25,9 +38,58 @@ export type DCLogicClass = new (props: Record<string, unknown>) => DCLogicInstan
  * Creates the `DCLogic` base for one artboard. The renderer is read on every
  * render, so a template change shows without remounting (state survives).
  */
-export function createLogicBase(getRenderer: () => TemplateRenderer): DCLogicClass {
-  class DCLogic extends ReactComponent<Record<string, unknown>, Record<string, unknown>> {
+export function createLogicBase(getRenderer: () => TemplateRenderer, { remade = false, onDraw }: LogicBaseOptions = {}): DCLogicClass {
+  class DCLogic extends ReactComponent<Record<string, unknown>, Record<string, unknown>> implements MountHolder {
     override state: Record<string, unknown> = {};
+    /** Imports in the content that are failing now. */
+    readonly #failing = new Set<object>();
+    /** Whether mounting waits for them; only until the first mount. */
+    #waits = remade;
+    /** The mount was held: it runs once they draw. */
+    #owed = false;
+
+    constructor(props: Record<string, unknown>) {
+      super(props);
+      // The author's lifecycle methods are on the subclass; these stand in front of them.
+      const self = this as unknown as Record<'componentDidMount' | 'componentDidUpdate' | 'componentWillUnmount', Lifecycle>;
+      const didMount = self.componentDidMount;
+      const didUpdate = self.componentDidUpdate;
+      const willUnmount = self.componentWillUnmount;
+      const mount = (): void => {
+        if (this.#waits && this.#failing.size) {
+          this.#owed = true;
+          return;
+        }
+        this.#waits = false;
+        this.#owed = false;
+        didMount?.call(this);
+      };
+      // The page is marked first: the author's code may measure what the components drew.
+      self.componentDidMount = (): void => {
+        onDraw?.();
+        mount();
+      };
+      self.componentDidUpdate = (...args: unknown[]): void => {
+        onDraw?.();
+        if (this.#owed) mount();
+        else didUpdate?.apply(this, args);
+      };
+      self.componentWillUnmount = (): void => {
+        if (!this.#owed) willUnmount?.call(this);
+      };
+    }
+
+    importFailing(guard: object, failing: boolean): void {
+      if (failing) {
+        this.#failing.add(guard);
+        return;
+      }
+      if (!this.#failing.delete(guard) || !this.#owed) return;
+      queueMicrotask(() => {
+        if (this.#owed && !this.#failing.size) this.forceUpdate();
+      });
+    }
+
     /** Returns the template's inputs. Override in the artboard's class. */
     renderVals(): Record<string, unknown> {
       return {};
@@ -36,7 +98,9 @@ export function createLogicBase(getRenderer: () => TemplateRenderer): DCLogicCla
     createRef = createRef;
     override render(): ReactNode {
       const values = this.renderVals();
-      return getRenderer()(values && typeof values === 'object' ? values : {});
+      const inputs = values && typeof values === 'object' ? values : {};
+      const { children } = this.props;
+      return getRenderer()(children === undefined ? inputs : { children, ...inputs }, this);
     }
   }
   return DCLogic as unknown as DCLogicClass;

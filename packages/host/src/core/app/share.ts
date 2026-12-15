@@ -13,7 +13,8 @@
 import type { CloudMember, GeneralAccess, ShareCloudView, ShareGuest, ShareRequest, ShareRole, ShareView } from '@openartifactsai/protocol';
 import { shellPath } from '@openartifactsai/protocol';
 import { principalRef, refKey, type CachedAccess } from '../authz/access.ts';
-import { capRole, peopleKindOf, peopleKindOn, roleAtLeast } from '../authz/roles.ts';
+import { folderInviteOn, folderRoles } from '../authz/folders.ts';
+import { capRole, grantActive, peopleKindOf, peopleKindOn, roleAtLeast } from '../authz/roles.ts';
 import { readForm } from '../auth/owner-key.ts';
 import { escapeHtml, htmlPage, pageLanguage, type PageLanguage } from '../auth/pages.ts';
 import { redirect } from '../auth/flow.ts';
@@ -110,22 +111,27 @@ export function linkRoles(ctx: ShareCtx): ShareRole[] {
   return SHARE_ROLES.filter((role) => roleAtLeast(ctx.config.linkMaxRole, role));
 }
 
+export type LinkMode = 'read' | 'prepare' | 'configure';
+
 /**
- * The artifact's links by role; a manager's first look makes the missing ones, on (decision 23): the general access
- * is the switch, so with `link` they work at once and with `restricted` they exist but let nobody in.
+ * A manager's first look prepares the links (decision 23). A new role on an existing set of links, e.g. when the
+ * site raises its limit, starts off. A first explicit change of links starts them off too: only turn on what
+ * was requested.
  */
-async function linksOf(ctx: ShareCtx, artifactId: string, create: boolean): Promise<Map<ShareRole, LinkRecord>> {
+async function linksOf(ctx: ShareCtx, artifactId: string, mode: LinkMode): Promise<Map<ShareRole, LinkRecord>> {
   const byRole = new Map<ShareRole, LinkRecord>();
   for (const link of await ctx.catalog.listLinks(artifactId)) byRole.set(link.role, link);
-  if (create) {
+  if (mode !== 'read') {
+    const first = mode === 'prepare' && byRole.size === 0;
     for (const role of linkRoles(ctx)) {
       if (byRole.has(role)) continue;
       try {
-        byRole.set(role, (await ctx.catalog.createLink(artifactId, role)).link);
-      } catch {
+        byRole.set(role, (await ctx.catalog.createLink(artifactId, role, { enabled: first })).link);
+      } catch (error) {
         // Made by a request running at the same time: read it.
         const made = (await ctx.catalog.listLinks(artifactId)).find((l) => l.role === role);
-        if (made) byRole.set(role, made);
+        if (!made) throw error;
+        byRole.set(role, made);
       }
     }
   }
@@ -134,6 +140,8 @@ async function linksOf(ctx: ShareCtx, artifactId: string, create: boolean): Prom
 
 /** A grant (an artifact's or a folder's) as a Share panel member. */
 export function memberOf(grant: Pick<GrantRecord, 'subjectKind' | 'subject' | 'role'>, users: ReadonlyMap<string, UserRecord>, manager: boolean): CloudMember | null {
+  // A pending address and a group's or domain's identity are in the member id itself.
+  if (!manager && grant.subjectKind !== 'user') return null;
   switch (grant.subjectKind) {
     case 'user': {
       const user = users.get(grant.subject);
@@ -158,18 +166,71 @@ export function memberOf(grant: Pick<GrantRecord, 'subjectKind' | 'subject' | 'r
   }
 }
 
+type MemberGrant = Pick<GrantRecord, 'subjectKind' | 'subject' | 'role' | 'expiresAt'>;
+
+/** Only a manager sees entries that give no access, so they can still remove them. */
+export function shareMembers(grants: readonly MemberGrant[], users: ReadonlyMap<string, UserRecord>, manager: boolean, ctx: ShareCtx, at: string, inherited = false): CloudMember[] {
+  const members: CloudMember[] = [];
+  for (const grant of grants) {
+    const active = grantActive(grant, ctx.config, at) && (grant.subjectKind !== 'user' || users.get(grant.subject)?.disabledAt === null);
+    if (!active && (!manager || inherited)) continue;
+    const member = memberOf(grant, users, manager);
+    if (member) members.push(active ? member : { ...member, inactive: true });
+  }
+  return members;
+}
+
+/** A folder's manager and the owner of something filed there can be different people. */
+async function inheritedAccess(ctx: ShareCtx, artifact: ArtifactRow, principal: Principal, manager: boolean, now: Date): Promise<NonNullable<ShareCloudView['inherited']>> {
+  const folderId = await ctx.catalog.artifactFolderId(artifact.id);
+  if (!folderId) return [];
+  const facts = await ctx.catalog.folderChainsAccess([folderId]);
+  const at = now.toISOString();
+  const person = personOf(principal);
+  const roles = folderRoles(principal, facts, ctx.config, now);
+  const [shared, users] = await Promise.all([
+    ctx.catalog.sharedFolders(facts.folders.map((f) => f.id), { config: ctx.config, at }, artifact.id),
+    ctx.catalog.getUsers([...facts.folders.map((f) => f.ownerUser), ...facts.grants.filter((g) => g.subjectKind === 'user').map((g) => g.subject)]),
+  ]);
+  const inherited: NonNullable<ShareCloudView['inherited']> = [];
+  let hidden = false;
+  for (const f of facts.folders) {
+    // The owner of the whole tree can edit. Count that person just once, at the nearest folder.
+    const ownerEdits = f.id === folderId && f.ownerUser !== artifact.ownerUser && users.get(f.ownerUser)?.disabledAt === null;
+    if (!shared.has(f.id) && !ownerEdits) continue;
+    const { role } = roles(f.id);
+    if (!role) {
+      hidden = true;
+      continue;
+    }
+    // Link can manage the token user's own folders only, even when their account is a site admin.
+    const canManage = role === 'owner' && (principal.kind === 'user' || (manager && person?.id === f.ownerUser));
+    const grants = facts.grants.filter((g) => g.folderId === f.id && !(g.subjectKind === 'user' && g.subject === artifact.ownerUser));
+    const members = person ? shareMembers(grants, users, canManage, ctx, at, true) : [];
+    if (person && ownerEdits) {
+      const owner = memberOf({ subjectKind: 'user', subject: f.ownerUser, role: 'editor' }, users, canManage);
+      if (owner) members.unshift(owner);
+    }
+    const link = folderInviteOn(f, facts, ctx.config);
+    inherited.push({ id: f.id, name: f.name, members, link, canManage });
+  }
+  // Neither the number of hidden folders nor their names, ids, people or links belong in this response.
+  if (hidden) inherited.push({ members: [] });
+  return inherited;
+}
+
 /**
  * The share view as this viewer may see it. A manager sees every link (made on first look); anyone else sees the
  * address of a link only while it works and only up to their own role, so nobody can hand out more than they have.
  */
 export async function shareView(ctx: AppCtx, access: CachedAccess): Promise<ShareView> {
-  return shareViewOf(ctx, access.artifact, { role: access.role, manager: mayManage(access) });
+  return shareViewOf(ctx, access.artifact, { principal: access.principal, role: access.role, manager: mayManage(access) });
 }
 
 /** The share view of `artifact` for a viewer with `role` who manages it or not (see {@link shareView}). */
-export async function shareViewOf(ctx: ShareCtx, artifact: ArtifactRow, viewer: { role: ArtifactRole; manager: boolean }): Promise<ShareView> {
+export async function shareViewOf(ctx: ShareCtx, artifact: ArtifactRow, viewer: { principal: Principal; role: ArtifactRole; manager: boolean }): Promise<ShareView> {
   const { manager } = viewer;
-  const linkMap = await linksOf(ctx, artifact.id, manager);
+  const linkMap = await linksOf(ctx, artifact.id, manager ? 'prepare' : 'read');
   const linksOn = artifact.generalAccess !== 'restricted';
   const links: ShareView['links'] = {};
   for (const role of linkRoles(ctx)) {
@@ -181,10 +242,24 @@ export async function shareViewOf(ctx: ShareCtx, artifact: ArtifactRow, viewer: 
     links[role] = { on, ...(token ? { url: linkUrl(ctx, token) } : {}) };
   }
 
-  const online = new Set((await ctx.connected(artifact.id)).map(refKey));
+  const now = ctx.now();
+  const at = now.toISOString();
+  const [grants, shared, guestRows, connected] = await Promise.all([
+    ctx.catalog.listGrants(artifact.id),
+    ctx.catalog.artifactShared(artifact.id, { config: ctx.config, at }),
+    manager ? ctx.catalog.listGuests(artifact.id) : [],
+    manager ? ctx.connected(artifact.id) : [],
+  ]);
+  const userIds = [artifact.ownerUser, ...grants.filter((g) => g.subjectKind === 'user').map((g) => g.subject)];
+  for (const guest of guestRows) if (guest.userId) userIds.push(guest.userId);
+  const [users, inherited] = await Promise.all([
+    ctx.catalog.getUsers(userIds),
+    shared ? inheritedAccess(ctx, artifact, viewer.principal, manager, now) : [],
+  ]);
+  const online = new Set(connected.map(refKey));
   const linkById = new Map([...linkMap.values()].map((l) => [l.id, l]));
   const guests: ShareGuest[] = [];
-  for (const guest of await ctx.catalog.listGuests(artifact.id)) {
+  for (const guest of guestRows) {
     const link = linkById.get(guest.linkId);
     if (!link) continue;
     guests.push({
@@ -195,26 +270,23 @@ export async function shareViewOf(ctx: ShareCtx, artifact: ArtifactRow, viewer: 
       ...(guest.seenAt ? { seen: guest.seenAt } : {}),
       online: online.has(refKey(guest.userId ? { kind: 'user', id: guest.userId } : { kind: 'guest', id: guest.id })),
       // With `OA_GUESTS=false` a guest who joined by a name (not a signed-in person) cannot get in any more.
-      active: link.enabled && linksOn && (guest.userId !== null || guestsOn(ctx.config)),
+      active: link.enabled && linksOn && (guest.userId ? users.get(guest.userId)?.disabledAt === null : guestsOn(ctx.config)),
     });
   }
 
-  // The owner and every user granted, in one read however many members there are.
-  const grants = await ctx.catalog.listGrants(artifact.id);
-  const users = await ctx.catalog.getUsers([artifact.ownerUser, ...grants.filter((g) => g.subjectKind === 'user').map((g) => g.subject)]);
   const owner = users.get(artifact.ownerUser);
-  const members: CloudMember[] = [];
-  for (const grant of grants) {
-    const member = memberOf(grant, users, manager);
-    if (member) members.push(member);
-  }
+  // Link guests and public visitors do not get a roster of named collaborators.
+  const members = personOf(viewer.principal) ? shareMembers(grants, users, manager, ctx, at) : [];
   const cloud: ShareCloudView = {
     url: ctx.config.appOrigin + shellPath(artifact.id),
     access: artifact.generalAccess,
+    shared,
+    inherited,
+    ...(guestsOn(ctx.config) ? {} : { signIn: true }),
     owner: {
       id: artifact.ownerUser,
       name: owner?.name ?? 'Owner',
-      ...(owner?.email ? { email: owner.email } : {}),
+      ...(manager && owner?.email ? { email: owner.email } : {}),
       ...(owner?.avatar ? { avatar: owner.avatar } : {}),
     },
     members,
@@ -301,7 +373,7 @@ async function checkChange(ctx: ShareCtx, artifact: ArtifactRow, body: Record<st
     const access = body.access;
     if (access !== 'restricted' && access !== 'link' && access !== 'public') throw invalid('access is restricted, link or public.');
     if (access === 'public' && !ctx.config.publicAccess) throw httpError('not_granted', 'This host does not allow public artifacts.', { status: 403 });
-    steps.push({ kind: 'access', access });
+    if (access === 'restricted') steps.push({ kind: 'access', access });
   }
   if (body.members !== undefined) {
     if (!isRecord(body.members)) throw invalid('members is {<member id>: role or null}.');
@@ -358,6 +430,8 @@ async function checkChange(ctx: ShareCtx, artifact: ArtifactRow, body: Record<st
       steps.push({ kind: 'guest', id, role });
     }
   }
+  // Close access first, but only open it after the requested link switches and resets are in place.
+  if (body.access === 'link' || body.access === 'public') steps.push({ kind: 'access', access: body.access });
   return steps;
 }
 
@@ -379,7 +453,7 @@ async function applyChange(ctx: ShareCtx, artifact: ArtifactRow, steps: readonly
         await catalog.setArtifactSettings(artifact.id, step.settings);
         break;
       case 'link': {
-        const link = (await linksOf(ctx, artifact.id, true)).get(step.role);
+        const link = (await linksOf(ctx, artifact.id, 'configure')).get(step.role);
         if (link) await catalog.setLinkEnabled(link.id, step.on);
         break;
       }

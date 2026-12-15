@@ -9,6 +9,7 @@
  * back to the current one.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react';
 import { NoteStill } from './NotePicture.tsx';
 import type { BoardBoot } from '@openartifactsai/dc';
@@ -41,7 +42,7 @@ function PreviewBoard({ path, source, entry }: { path: string; source: string; e
     iframe.__dcBoot = boot;
     iframe.srcdoc = frameDocument(path, source, urls(), { canvas: true });
   }, [path, source]);
-  return <iframe ref={ref} title={`${path} (earlier version)`} sandbox="allow-scripts allow-same-origin" className="pointer-events-none block border-0 bg-white" style={{ width: entry.w, height: entry.h }} />;
+  return <iframe ref={ref} title={uiFormat`${path} (earlier version)`} sandbox="allow-scripts allow-same-origin" className="pointer-events-none block border-0 bg-white" style={{ width: entry.w, height: entry.h }} />;
 }
 
 /** A note of a past version: its box, text and stroke, simplified. */
@@ -107,7 +108,7 @@ export function HistoryPreview(): ReactNode {
       readOnly={readOnly}
       fitKey={shown}
       bounds={(p) => unionRect([...shown.boards.map((path) => p.canvas.boards[path]!), ...shown.notes.map((id) => noteRect(p.canvas.notes[id]!))])}
-      emptyText={(n) => `This page was empty in version ${n}.`}
+      emptyText={(n) => uiFormat`This page was empty in version ${n}.`}
       renderWorld={(p) => (
         <>
           {shown.boards.map((path) => {
@@ -119,7 +120,7 @@ export function HistoryPreview(): ReactNode {
                 className="absolute overflow-hidden bg-white shadow-[0_0_0_1px_rgba(0,0,0,0.08),0_2px_8px_rgba(0,0,0,0.06)]"
                 style={{ left: entry.x, top: entry.y, width: entry.w, height: entry.h, borderRadius: entry.radius }}
               >
-                {source != null ? <PreviewBoard path={path} source={source} entry={entry} /> : <div className="flex size-full items-center justify-center text-xs text-fg-subtle">No file in this version</div>}
+                {source != null ? <PreviewBoard path={path} source={source} entry={entry} /> : <div className="flex size-full items-center justify-center text-xs text-fg-subtle">{uiText("No file in this version")}</div>}
               </div>
             );
           })}
@@ -134,7 +135,7 @@ export function HistoryPreview(): ReactNode {
           return (
             <div key={path} className="absolute flex max-w-[60vw] items-center gap-1.5 text-[12px] text-fg-muted" style={{ left: entry.x * camera.zoom + camera.x, top: entry.y * camera.zoom + camera.y - 24 }}>
               <span className="truncate">{entry.title || path.replace(/\.dc\.html$/, '')}</span>
-              {!currentBoards[path] ? <span className="rounded bg-warning/15 px-1 text-[11px] text-warning">deleted since</span> : null}
+              {!currentBoards[path] ? <span className="rounded bg-warning/15 px-1 text-[11px] text-warning">{uiText('deleted since')}</span> : null}
               {restorable && p.boards[path] != null ? (
                 <button
                   type="button"
@@ -142,7 +143,7 @@ export function HistoryPreview(): ReactNode {
                   onPointerDown={(event) => event.stopPropagation()}
                   onClick={() => void restoreBoard(n, path)}
                 >
-                  Restore artboard
+                  {uiText("Restore artboard")}
                 </button>
               ) : null}
             </div>

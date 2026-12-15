@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Print card</title><script src="./support.js"></script></head>
+<body><x-dc>
+<helmet><style>body{margin:0}</style></helmet>
+<span style="display:flex;align-items:center;justify-content:space-between;padding:0 20px;height:112px;background:#e5eede;color:#213f36;font:26px Georgia">
+  <span>{{ item.title }}</span><span style="font:16px system-ui">${{ item.price }}</span>
+</span>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":342,"height":112},"item":{"editor":null}}'>
+class Component extends DCLogic {
+  renderVals() { return { item: this.props.item ?? { title: 'Quiet Shore', price: 40 } }; }
+}
+</script></body></html>

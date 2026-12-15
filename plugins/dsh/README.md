@@ -73,6 +73,14 @@ dsh plugin --profile web add dsh-open-artifacts
 npx -p @deepseek-ai/dsh dsh plugin --profile web add dsh-open-artifacts
 ```
 
+## Desktop updates
+
+You can leave the plugin enabled when updating DeepSeek Harness Desktop. The app waits for open HTTP requests to
+finish before restarting. When it reports `installing`, the plugin closes both event streams, including the one
+that listens for requests to open artifacts even when you are only in chat. If you cancel or installation fails,
+the plugin reconnects, keeps existing tabs linked to their sessions and refreshes the library if it is open.
+In `dsh web` and hosts without desktop update notifications, the streams stay connected as usual.
+
 ## Switching from `dsh-open-artifact`
 
 Up to 0.22 the plugin was `dsh-open-artifact`. It keeps working until you switch, and its Open Artifact page offers it
@@ -106,6 +114,15 @@ To keep them under your own Open Artifacts folder instead (`~/OpenArtifacts/<pro
 working folder was not measured; when it does not, the agent sends the files through the daemon. See
 [Settings](../../docs/settings.md).
 
+## On a computer without a screen
+
+When DSH runs on a server and you open it from your own computer, the pages DSH shows, its Open Artifacts page and the
+editors of the built-in types all come through the daemon's port. Forward it with the same number on both sides,
+besides DSH's own port: `ssh -N -L 4800:127.0.0.1:4800 you@server` (4800 unless `serverPort` says another). Whoever
+reaches that port is the owner of the library, so keep the forward on your computer's loopback address. See
+[Settings](../../docs/settings.md#from-another-computer-through-one-port). Measured with the daemon in Chrome through a
+forward; not tried with `dsh web` itself.
+
 ## How it starts the daemon
 
 DSH installs no dependencies of a plugin, so the build puts what the daemon needs into `vendor/`: the daemon as one
@@ -120,6 +137,17 @@ wins; the vendored one is never older than what runs, since `hello` declares it 
 running one. The plugin declares its runtime with `update: "bundled"`: DSH's plugin manager updates the plugin, and the
 runtime with it ([runtime](../../docs/integrating/runtime.md)). `daemonBin` or `OPEN_ARTIFACTS_DAEMON_BIN` names one
 entry instead and skips the choice.
+
+The vendored runtime never runs from the plugin folder: the kit copies the folder to `<home>/runtime/<version>/` (the
+first time this version starts) and starts the copy, so the daemon and its type servers work there. DSH's plugin manager
+updates the plugin by renaming a new folder over the old one, which Windows refuses while a process works inside the
+old one: until 0.26.3 the daemon ran from the plugin folder, an in-app update failed with `ERR_PNPM_EPERM` and left only
+`vendor/` behind. When the copy cannot be made, the daemon starts from the plugin folder as before, and
+`<home>/logs/daemon.out` says why.
+
+Updating from 0.26.3 or earlier on Windows meets the lock once more, since the old version's daemon is the one running:
+turn off the plugin's `autoStart` setting (the plugin then does not start the daemon again), stop the daemon and the
+type servers it started (restarting Windows does it), update the plugin in Plugins, and turn `autoStart` back on.
 
 ## Remote type pages
 

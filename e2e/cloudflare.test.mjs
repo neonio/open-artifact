@@ -180,6 +180,30 @@ describe('cloudflare: rooms under wrangler dev', { skip: skip() }, () => {
     assert.ok(await until(async () => (await stats(id)).connections === 0, 5000, 50), 'the WebSocket that closed is still counted');
   });
 
+  it('reads one storage row per video chunk, including when the player seeks', T, async () => {
+    const id = 'cf-clip';
+    const base = content(id);
+    const referer = base + '/slides/owner/index.html';
+    await json(id, 'seed', { method: 'POST', body: JSON.stringify(folderJson(path.join(repoRoot, SAMPLES['cf-slides'][1]))) });
+    const chunk = 256 * 1024;
+    const bytes = Buffer.alloc(4 * chunk, 37);
+    const put = await fetch(base + '/slides/owner/_api/assets?name=clip.mp4', {
+      method: 'POST', headers: { 'content-type': 'video/mp4', origin: base }, body: bytes,
+    });
+    assert.equal(put.status, 200, await put.clone().text());
+    const file = new URL((await put.json()).url, base);
+    const rows = async () => (await stats(id)).storage.chunkRowsRead;
+    const before = await rows();
+    const part = await fetch(file, { headers: { referer, range: 'bytes=2-5' } });
+    assert.equal(part.status, 206);
+    assert.equal((await part.arrayBuffer()).byteLength, 4);
+    const after = await rows();
+    const full = await fetch(file, { headers: { referer } });
+    assert.equal(full.status, 200);
+    assert.deepEqual(Buffer.from(await full.arrayBuffer()), bytes);
+    assert.deepEqual([after - before, await rows() - after], [1, 4], 'chunk rows for the seek and the full clip');
+  });
+
   it('reads without touching the chunk table', T, async () => {
     const id = 'cf-design';
     // Boot the room and fill the caches first.

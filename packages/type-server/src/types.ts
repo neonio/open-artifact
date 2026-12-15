@@ -20,7 +20,7 @@ import { DOC_MARKER, checkDoc, scaffoldDocType, validateDocContext } from './doc
 import { DATA_MARKER, checkData, dataCommenterWrites, dataHistoryIgnoresPath, dataWritesProblem, scaffoldData, validateDataContext } from './data.ts';
 import { MOTION_MARKER, checkMotion, motionHistoryIgnores, motionTypeWritesProblem, scaffoldMotion, validateMotionContext } from './motion.ts';
 import { SHEET_MARKER, checkSheet, scaffoldSheet, validateSheetContext } from './sheets/type.ts';
-import { WHITEBOARD_MARKER, checkWhiteboard, scaffoldWhiteboard, validateWhiteboardContext, whiteboardHistoryIgnores } from './whiteboard.ts';
+import { WHITEBOARD_MARKER, checkWhiteboard, scaffoldWhiteboard, validateWhiteboardContext, whiteboardDocumentProblem, whiteboardHistoryIgnores } from './whiteboard.ts';
 
 /** True when `dir` holds at least one slide file (`<id>.html`). */
 function hasSlideFiles(dir: string): boolean {
@@ -113,6 +113,8 @@ export interface TypeDefinition {
    * the data of every document a collection holds now.
    */
   writesProblem?(writes: readonly unknown[], read: (path: string) => unknown, collection?: (collection: string) => readonly unknown[]): WriteRefusal | null;
+  /** Validates each final document of an agent write, including updates, imports and text substitutions. */
+  documentProblem?(path: string, next: unknown, previous: unknown): string | undefined;
   /**
    * The store documents (path without `db/`) a commenter of a share link may write, given their id: their own
    * per-person data. A type without it lets a commenter write nothing to the store.
@@ -181,6 +183,7 @@ export const TYPES: Record<TypeName, TypeDefinition> = {
     store: 'db',
     comments: true,
     historyIgnores: whiteboardHistoryIgnores,
+    documentProblem: whiteboardDocumentProblem,
   },
   data: {
     name: 'data',

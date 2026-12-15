@@ -12,7 +12,7 @@
  * | `artifacts.write` | create an artifact (the person owns it) |
  * | commenter + `comments` | read, reply to, resolve and reopen comments; wait for wakes |
  * | viewer + `share.read` | the read-only sharing summary |
- * | owner + `artifacts.write` | delete (to the trash) |
+ * | owner + `artifacts.write` | delete (to the trash); `move` into a library folder, when no one gains or loses access |
  *
  * An artifact the person cannot open is `not_found`, whatever the scopes. Differences from the daemon: there is no
  * folder on the agent's computer, so files go through `Artifact` publish and read (and `doc/` and `sheet/` only
@@ -28,6 +28,10 @@
  */
 
 import {
+  FOLDER_ERRORS,
+  FOLDER_ID,
+  LIBRARY_TOP,
+  type FolderView,
   agentPrompt,
   capabilitiesProblem,
   artifactIdOf,
@@ -38,6 +42,7 @@ import {
   PAGE_CONTENT_NOTICE,
   PUBLISH_FILES_FIX,
   publishFilesOfList,
+  ANNOTATION_DIR,
   findCommentThread,
   requestBlock,
   RESERVED_ACTIONS,
@@ -60,6 +65,7 @@ import {
   isReservedActionName,
 } from '@openartifactsai/protocol';
 import { roleAtLeast } from '../authz/roles.ts';
+import { checkArtifactMove, folderRoles, folderViews, movePreview } from '../authz/folders.ts';
 import type { CachedAccess } from '../authz/access.ts';
 import { artifactsWithRoles } from '../app/library.ts';
 import { emitEvent, eventBase, guards } from '../plugins/hooks.ts';
@@ -145,6 +151,7 @@ export const REMOTE_NOTE = [
   '- People comment on the page. Their comments and requests reach you in the messages of your next call about that artifact, or from ArtifactComments {action: "wait"}; read them with ArtifactComments {action: "read", url}, handle them and reply.',
   `- The server takes no pictures: Artifact {action: "call", url, name: "snapshot"} returns a read-only address of the page that works for ${SNAPSHOT_TOKEN_TTL_SECONDS / 60} minutes. To see your work, open it with your browser tool if you have one; if not, run check and read the files instead.`,
   '- Artifact {action: "import"} (a copy link, or a claude.ai link) is not available here: a copy is made with Open Artifacts on the computer of the person who wants it.',
+  '- Library folders here are the site\'s. Artifact {action: "list", scope: "folders"} lists the person\'s, and Artifact {action: "move", url, library_folder} files one of their own artifacts in one (or "top"). A move into or out of a folder shared with others changes who can open the artifact: it is refused here, and the person does it with Move to on the site. You do not make, rename, delete or share folders here.',
 ].join('\n');
 
 /**
@@ -177,6 +184,18 @@ function checkedPath(rel: unknown): string {
   return clean;
 }
 const invalid = (message: string, fix?: string): Error => httpError('invalid_argument', message, fix ? { fix } : {});
+
+const LIST_FOLDERS = 'Artifact {action: "list", scope: "folders"} lists the folders with their ids and paths.';
+
+/** `library_folder` or `from` of `move` (and a create's): `top` is the top level (`null`), else a folder id. */
+function libraryPlace(value: unknown, name: 'library_folder' | 'from'): string | null {
+  if (value === LIBRARY_TOP) return null;
+  if (typeof value === 'string' && FOLDER_ID.test(value)) return value;
+  throw invalid(`${name} is a library folder id (fld_..., from Artifact {action: "list", scope: "folders"}) or "top" for the top level.`, LIST_FOLDERS);
+}
+
+/** A folder's path of names from the top, as far as the person sees (`library_folder.path`). */
+const folderPath = (view: FolderView): string => [...view.path.map((step) => step.name), view.name].join(' / ');
 
 const changedNote = (count: number): string =>
   `The person changed ${count === 1 ? 'a file' : `${count} files`} (changed_files) since you last read this artifact: read ${count === 1 ? 'it' : 'them'} before changing ${count === 1 ? 'it' : 'them'}.`;
@@ -273,7 +292,7 @@ function lastActivity(thread: AgentThread): number {
 }
 
 /** Whether a path is one the agent should hear about when someone else changes it. */
-const watched = (path: string): boolean => !path.startsWith('history/') && path !== 'comments.json';
+const watched = (path: string): boolean => !path.startsWith('history/') && path !== 'comments.json' && !path.startsWith(`${ANNOTATION_DIR}/`);
 
 /** The text of one artifact's wakes, as the agent reads it (`wakeMessage`'s blocks with a footer for the host). */
 export function wakeText(artifact: Pick<ArtifactRow, 'id' | 'title'>, viewUrl: string, wakes: readonly OutboxRecord[]): string | null {
@@ -487,7 +506,12 @@ export class HostTools {
       case 'list':
         return this.#list(args);
       case 'publish':
+        if (args.url && args.library_folder !== undefined) {
+          throw invalid('publish with url writes files and does not file the artifact: it takes no library_folder. Nothing was written.', 'Write without library_folder, and file the artifact with Artifact {action: "move", url, library_folder}.');
+        }
         return args.url ? this.#write(args) : this.#create(args);
+      case 'move':
+        return this.#move(args);
       case 'read':
         return this.#read(args);
       case 'open': {
@@ -638,11 +662,70 @@ export class HostTools {
   }
 
   /** The artifacts the person can open, with their role, newest first. */
-  async #visible(): Promise<Array<{ row: ArtifactRow; role: ArtifactRole }>> {
+  async #visible(): Promise<Array<{ row: ArtifactRow; role: ArtifactRole; folderId: string | null }>> {
     const person = this.#agent.user;
     const query = { id: person.id, email: person.email ?? null, emailVerified: person.emailVerified === true, ...(person.groups ? { groups: person.groups } : {}) };
     // One read for the whole list (`artifactsWithRoles`), not a role lookup per artifact.
-    return (await artifactsWithRoles({ ...this.#ctx, access: this.#s.access }, { kind: 'agent', id: this.#agent.id }, query)).map(({ row, role }) => ({ row, role }));
+    return (await artifactsWithRoles({ ...this.#ctx, access: this.#s.access }, { kind: 'agent', id: this.#agent.id }, query)).map(({ row, role, folderId }) => ({ row, role, folderId }));
+  }
+
+  /** The library folders the person sees, as the site's `GET folders` lists them for them, by id. */
+  async #folderViews(): Promise<Map<string, FolderView>> {
+    const person = this.#agent.user;
+    const query = { id: person.id, email: person.email ?? null, emailVerified: person.emailVerified === true, ...(person.groups ? { groups: person.groups } : {}) };
+    const now = this.#ctx.now();
+    const listed = await this.#ctx.catalog.listFoldersWithAccess(query, { config: this.#ctx.config, at: now.toISOString() });
+    const others = [...new Set(listed.folders.map((row) => row.ownerUser))].filter((id) => id !== person.id);
+    const owners = others.length > 0 ? await this.#ctx.catalog.getUsers(others) : new Map<string, { name: string }>();
+    return new Map(folderViews(this.#agent, listed, owners, this.#ctx.config, now).map((view) => [view.id, view]));
+  }
+
+  /** `library_folder` of a listed or moved artifact: its folder as the person sees it, or null. */
+  #libraryFolder(views: ReadonlyMap<string, FolderView>, folderId: string | null | undefined): { id: string; path: string } | null {
+    const view = folderId ? views.get(folderId) : undefined;
+    return view ? { id: view.id, path: folderPath(view) } : null;
+  }
+
+  /**
+   * Whether the person's artifact (theirs, `owner`) may go from `current` to `to` through this connection: the folder
+   * is one they see and may put artifacts in, and no one gains or loses access by it (that is the person's to
+   * confirm, on the site). Throws the refusal.
+   */
+  async #folderMayTake(input: { id: string; owner: string; current: string | null; to: string | null }, viewUrl: string): Promise<void> {
+    const facts = await this.#ctx.catalog.folderChainsAccess([input.current, input.to].filter((id): id is string => typeof id === 'string'));
+    const noFolder = (): Error => httpError(FOLDER_ERRORS.notFound, `No library folder ${input.to} that you can see.`, { fix: LIST_FOLDERS });
+    if (input.to !== null && !facts.folders.some((row) => row.id === input.to)) throw noFolder();
+    const toRole = input.to === null ? null : folderRoles(this.#agent, facts, this.#ctx.config, this.#ctx.now())(input.to).role;
+    if (input.to !== null && !toRole) throw noFolder();
+    checkArtifactMove({ role: 'owner', to: input.to, toRole });
+    if (input.to === input.current) return;
+    const { preview, changes } = await movePreview(facts, { kind: 'artifact', id: input.id, owner: input.owner, from: input.current, to: input.to }, this.#ctx.now(), this.#ctx.config);
+    if (!changes) return;
+    const who = (side: { people: number; link: boolean }): string => [side.people ? `${side.people} ${side.people === 1 ? 'person' : 'people'}` : '', side.link ? 'anyone with the folder\'s link' : ''].filter(Boolean).join(' and ');
+    const said = [preview.gains.people || preview.gains.link ? `${who(preview.gains)} would get access` : '', preview.loses.people || preview.loses.link ? `${who(preview.loses)} would lose it` : ''].filter(Boolean).join('; ');
+    throw httpError('not_granted', `This changes who can open it (${said}): that is the person's to confirm, on the site. Nothing was moved.`, {
+      fix: `Give the person ${viewUrl} and ask them to file it with Move to there, where they see who gains or loses access and confirm.`,
+    });
+  }
+
+  /** `move`: files one of the person's own artifacts in a library folder, or at the top level (`top`). */
+  async #move(args: ArtifactArgs): Promise<ToolCallResult> {
+    const { artifact } = await this.#reach(args.url, 'owner', 'artifacts.write', 'file it in a library folder');
+    const to = libraryPlace(args.library_folder, 'library_folder');
+    const from = args.from === undefined ? undefined : libraryPlace(args.from, 'from');
+    const current = (await this.#ctx.catalog.artifactFolderId(artifact.id)) ?? null;
+    if (from !== undefined && from !== current) {
+      const views = await this.#folderViews();
+      const now = this.#libraryFolder(views, current);
+      throw httpError(FOLDER_ERRORS.movedElsewhere, `It is not where from says: it is ${now ? `in ${now.path} (${now.id})` : current ? 'in a folder you cannot see' : 'at the top level'} now. Nothing moved.`, {
+        current: { library_folder: now },
+        fix: 'Tell the person where it is, and move it only if they still want it moved.',
+      });
+    }
+    await this.#folderMayTake({ id: artifact.id, owner: artifact.ownerUser, current, to }, this.#viewUrl(artifact.id));
+    const result = to === current ? { moved: false } : await this.#ctx.catalog.moveArtifactToFolder(artifact.id, to, { from: current });
+    if (result.moved) this.#s.events.emit('artifact-changed', { id: artifact.id, author: MCP_AUTHOR });
+    return { url: artifactUrl(artifact.id), library_folder: this.#libraryFolder(await this.#folderViews(), to), moved: result.moved };
   }
 
   async #related(type: McpTypeInfo): Promise<Array<Record<string, unknown>>> {
@@ -658,7 +741,19 @@ export class HostTools {
       const types = [...this.#s.types.list(), ...(await this.#publishedTypes())];
       return { types: types.map((t) => ({ ...this.#typeSummary(t), enabled: true })), note: TYPE_TEXT_NOTE };
     }
-    if (scope !== 'mine' && scope !== 'all') throw invalid('scope: all (yours and those shared with you, the default here), mine or types.');
+    if (scope === 'folders') {
+      this.#scope('artifacts.read', 'list library folders');
+      const folders = [...(await this.#folderViews()).values()].map((view) => ({
+        id: view.id,
+        name: view.name,
+        path: folderPath(view),
+        parent: view.parentId,
+        shared: view.shared,
+        ...(view.owner ? { owner: view.owner.name } : {}),
+      }));
+      return { folders, ...(!folders.length ? { next: 'The person has no library folders here; they make them on the site.' } : {}) };
+    }
+    if (scope !== 'mine' && scope !== 'all') throw invalid('scope: all (yours and those shared with you, the default here), mine, types or folders.');
     this.#scope('artifacts.read', 'list artifacts');
     const typeId = args.type === undefined || args.type === '' ? null : typeIdOf(args.type);
     if (args.type && !typeId) throw invalid('type: a type id or open-artifacts://type/<id>.');
@@ -671,8 +766,9 @@ export class HostTools {
       ({ row }) => (scope === 'all' || row.ownerUser === me) && (!typeId || row.type === typeId) && (!query || row.title.toLowerCase().includes(query)),
     );
     const page = shown.slice(offset, offset + limit);
+    const views = page.some(({ folderId }) => folderId) ? await this.#folderViews() : new Map<string, FolderView>();
     return {
-      artifacts: page.map(({ row, role }) => ({
+      artifacts: page.map(({ row, role, folderId }) => ({
         url: artifactUrl(row.id),
         title: row.title,
         type: row.type,
@@ -680,6 +776,7 @@ export class HostTools {
         updatedAt: row.updatedAt,
         role,
         mine: row.ownerUser === me,
+        ...(this.#libraryFolder(views, folderId) ? { library_folder: this.#libraryFolder(views, folderId)! } : {}),
       })),
       total: shown.length,
       ...(offset + limit < shown.length ? { next_cursor: String(offset + limit) } : {}),
@@ -725,6 +822,9 @@ export class HostTools {
 
   async #create(args: ArtifactArgs): Promise<ToolCallResult> {
     this.#scope('artifacts.write', 'make artifacts');
+    // The library folder is checked before anything is made: one that is not there, or that would share the new
+    // artifact with others, makes nothing.
+    const into = args.library_folder === undefined || args.library_folder === null ? null : libraryPlace(args.library_folder, 'library_folder');
     const typeId = typeIdOf(args.type_url);
     if (!typeId) {
       throw invalid('publish needs type_url (open-artifacts://type/<id>) to create, or url to write to an artifact.', 'Call Artifact {action: "quickstart", intent} first; it returns the type_url.');
@@ -738,11 +838,13 @@ export class HostTools {
     }
     const title = (String(args.title ?? '').trim() || type.artifactTitle || type.title).slice(0, 200);
     const capabilities = this.#capabilitiesArg(args.capabilities, typeId);
-    await guards.create(this.#ctx, this.#agent, { type: typeId, title, via: 'mcp' });
     const id = newArtifactId(this.#ctx.now());
+    if (into !== null) await this.#folderMayTake({ id, owner: this.#agent.user.id, current: null, to: into }, this.#viewUrl(id));
+    await guards.create(this.#ctx, this.#agent, { type: typeId, title, via: 'mcp' });
     if (published) await this.#s.siteTypes!.scaffold!({ id, type: typeId, typeUid: published.row.uid, title });
     else await this.#s.create({ id, type: typeId, title });
     const row = await this.#ctx.catalog.createArtifact({ id, type: typeId, title, ownerUser: this.#agent.user.id });
+    if (into !== null) await this.#ctx.catalog.moveArtifactToFolder(id, into, { from: null });
     emitEvent(this.#ctx, 'artifact.created', { ...eventBase(row, this.#agent), via: 'mcp' });
     await this.#ctx.catalog.appendAudit({ actorKind: 'agent', actorId: this.#agent.id, artifactId: id, action: 'artifact.create', detail: { type: typeId, via: 'mcp', ...(published ? { typeUid: published.row.uid, version: published.row.version } : {}) } });
     this.#s.events.emit('artifact-changed', { id, author: MCP_AUTHOR });
@@ -864,11 +966,9 @@ export class HostTools {
     }
     const paths = written.map((w) => w.path);
     if (paths.length) {
-      const title = await this.#s.contentTitle(id, artifact.type).catch(() => undefined);
-      const touched = await this.#ctx.catalog.touchArtifact(id, title && title !== artifact.title ? { title } : {});
-      if (touched) this.#s.events.emit('artifact-touched', { id, author: MCP_AUTHOR, paths, ...(title ? { title } : {}) });
-      const renamed = title && title !== artifact.title ? title : undefined;
-      emitEvent(this.#ctx, 'artifact.changed', { ...eventBase(renamed ? { ...artifact, title: renamed } : artifact, this.#agent), changes: { files: paths, ...(renamed ? { title: renamed } : {}) } });
+      const title = await this.#ctx.catalog.touchContent(artifact, () => this.#s.contentTitle(id, artifact.type, artifact.titlePending ? undefined : paths).catch(() => undefined));
+      this.#s.events.emit('artifact-touched', { id, author: MCP_AUTHOR, paths, ...(title ? { title } : {}) });
+      emitEvent(this.#ctx, 'artifact.changed', { ...eventBase(title ? { ...artifact, title } : artifact, this.#agent), changes: { files: paths, ...(title ? { title } : {}) } });
     }
     const { etags, changed } = await this.#changes(id, new Set(paths));
     await this.#store.saw(this.#agent.id, id, etags);

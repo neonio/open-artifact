@@ -5,7 +5,11 @@ import type { StageRect } from '../kit/geometry.ts';
 import type { ReadMemo } from '../retouch/entry.ts';
 import { DRAWN, FULL, MOST, tidy, union } from './item.ts';
 import type { Item, Layer } from './item.ts';
-import { PAINT_KEYS, laidOn } from './parts.ts';
+import { PAINT_KEYS, laidOn, pictured } from './parts.ts';
+import { placeOf, type LaidPlace } from '../retouch/place.ts';
+import { isPaintedThing } from '../fx/painted.ts';
+import { outlineKeyOf } from '../retouch/bend.ts';
+import { outlinesOf } from './outlines.ts';
 
 const LONGEST_MOVE_S = 1.5;
 const NAME = /^[a-z][a-z0-9]{2,}([-_][a-z0-9]+)*$/i;
@@ -25,7 +29,8 @@ export interface Stretch {
 }
 
 export interface LookSys {
-  look(el: Element): LayerLook | null;
+  /** How the film draws it, and what of its place is laid on it by hand now. */
+  look(el: Element): (LayerLook & { laid?: LaidPlace }) | null;
   kin(el: Element, cls: string, memo: ReadMemo): string | null;
   /** What a hide on a g inside an svg would also be found by; null: none would hold (and in a film with no scenes). */
   parts?(el: Element, memo: ReadMemo): string | null;
@@ -56,9 +61,63 @@ function spoken(s: string): string {
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
 }
 
+const MARKUP_NAMES = ['data-label', 'aria-label', 'alt'];
+
+/** Whether the film named it in its markup (a label, an alt text or an svg title) rather than only by a class. */
+function namedInMarkup(el: Element): boolean {
+  const written = MARKUP_NAMES.map((attribute) => el.getAttribute(attribute)).find((value) => value) ?? titled(el);
+  return tidy(written) !== '';
+}
+
 function titled(el: Element): string {
   for (let c = el.firstElementChild; c; c = c.nextElementSibling) if (c.tagName === 'title') return c.textContent ?? '';
   return '';
+}
+
+type PlaceKey = 'move' | 'size' | 'points';
+
+/** Drops the given parts of its place from what is offered, but for what was laid on it by hand (all go when the move was not). */
+function keepOnlyLaid(look: LayerLook, el: Element, keys: PlaceKey[]): void {
+  const laidHere = laidOn(el, keys[0]!);
+  if (laidHere) return;
+  for (const key of keys) look[key] = null;
+}
+
+/**
+ * What of its place can be offered before the svg rules: not what the film itself moves or turns, no stretch on words,
+ * on what leans or on a photo or video (whose faces it would change), no move of a backdrop (its painted things stay
+ * where they are drawn), and an outline's points on drawn and painted things.
+ */
+function offerPlace(look: LayerLook, layer: Layer, memo: ReadMemo): void {
+  const it = layer.it;
+  if (it.vary.move || it.el.hasAttribute('data-film-backdrop')) look.move = null;
+  if (it.vary.turn) look.turn = null;
+  const stretches = look.size !== null && !it.words && layer.kind !== 'text' && !it.leans && !pictured(it.el, (memo.pictured ??= new Map()));
+  if (!stretches) look.tall = null;
+  look.points = it.art || isPaintedThing(it.el) ? outlineKeyOf(it.el) : null;
+}
+
+/**
+ * Its outlines and its place, read where they can be changed: no points on what paints a photo or video (that could
+ * cut a person out of it), and a scale, a stretch or a turn only on what can move, a turn only where what holds it
+ * scales both ways alike.
+ */
+function placeLook(look: LayerLook, it: Item, memo: ReadMemo, laid: LaidPlace | null): void {
+  const el = it.el;
+  const outlines = look.points && !pictured(el, (memo.pictured ??= new Map())) ? outlinesOf(el) : null;
+  if (outlines) look.outlines = outlines;
+  else delete look.points;
+  const place = look.move != null || look.size !== null ? placeOf(el, laid) : null;
+  if (place) look.place = place;
+  else {
+    if (look.move) look.move = null;
+    if (it.art && !laidOn(el, 'size')) look.size = null;
+  }
+  const moves = Boolean(look.move);
+  if (!moves) delete look.copy;
+  if (!moves || look.size === null || look.tall == null) delete look.tall;
+  const evenly = place !== null && !(Math.abs(Math.abs(place.per.x / place.per.y) - 1) > 0.01);
+  if (!moves || look.turn == null || !evenly) delete look.turn;
 }
 
 const still = (p: StageRect | null | undefined, q: StageRect | null | undefined): boolean =>
@@ -235,6 +294,7 @@ export function measures(s: Stretch, inked: (it: Item) => Item[]) {
       drawn: ground ? '' : drawn,
       full,
       name: name.slice(0, 80),
+      coded: name !== '' && !namedInMarkup(el),
       texts,
       spans,
       long,
@@ -267,9 +327,10 @@ export function lookOf(l: Layer, sys: LookSys, memo: ReadMemo, used: ReadonlySet
   const it = l.it;
   const el = it.el;
   if (l.kind === 'ground' || /[+*]/.test(l.id) || !el.isConnected) return null;
-  const k = sys.look(el);
+  const seen = sys.look(el);
   const boxed = it.paint && !it.unit;
-  if (!k) return null;
+  if (!seen) return null;
+  const { laid = null, ...k } = seen;
   // As many as the record can hold: it is held to those it names, so fewer is no fault.
   k.cls = (it.always ?? []).reduce((all, c) => (all.length + c.length < 200 ? (all ? all + ' ' : '') + c : all), '');
   k.kin = sys.kin(el, k.cls, memo);
@@ -277,12 +338,13 @@ export function lookOf(l: Layer, sys: LookSys, memo: ReadMemo, used: ReadonlySet
   if (!boxed || it.vary.radius) k.radius = null;
   if (!it.words || it.vary.ink) k.ink = null;
   if (it.vary.size) k.size = null;
+  offerPlace(k, l, memo);
   if (it.vary.hidden && !it.own) k.hidden = null;
   const printed = (k.kin ?? '').split('/').length === 3;
   if (it.art) {
-    // None of these four is offered on a part inside an svg; an svg text's colour is offered with its text styles instead.
+    // None of these three is offered on a part inside an svg; an svg text's colour is offered with its text styles instead.
     k.fill = k.ink = null;
-    k.radius = k.size = null;
+    k.radius = null;
     /*
      * A hide must hold at every frame and on this part alone: none is offered where the print is not the part's own,
      * the film makes its node anew, or what the print is of changes in the stretch.
@@ -293,7 +355,11 @@ export function lookOf(l: Layer, sys: LookSys, memo: ReadMemo, used: ReadonlySet
     // So must a colour, which would also show on every copy a use draws of the part or of what holds it.
     for (let u: Item | null = it; firm && u && (u.art || u.easel); u = u.up) firm = !(u.el.id && used.has(u.el.id));
     for (const p of PAINT_KEYS) if ((!firm || it.vary[p]) && !laidOn(el, p)) k[p] = null;
+    // A move, a scale, a turn and an outline's points too, unless they were laid on by hand.
+    if (!firm) keepOnlyLaid(k, el, ['move', 'size']);
+    if (!firm || it.vary.points) keepOnlyLaid(k, el, ['points']);
   }
+  placeLook(k, it, memo, laid);
   // A loose entry's hide would be saved with this kin; with no print in it, it would count by its turn from then on.
   if (k.loose && !printed) k.hidden = null;
   // A hide on a g is also saved with its parts, where the g has a class and no other g has its classes (kin 0/1/…).

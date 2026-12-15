@@ -53,7 +53,7 @@ read <root> '{"kind":"readInteractive","sheet":"Planner"}'
     "widget":"<the widget's id>","inputs":[{"name":"quantity","cells":{"sheet":"Data","range":"B2"}},{"name":"price","cells":{"sheet":"Data","range":"B3"}},{"name":"total","cells":{"sheet":"Data","range":"B5"}}],
     "writable":["quantity","price"]}}
 ```
-- `readSheets` gives a panel's tab its `interactiveId`. On any other tab `readInteractive` gives `"interactive":null`.
+- `readSheets` marks a panel's tab `"isInteractive":true` and gives its `interactiveId`. On any other tab `readInteractive` gives `"interactive":null`.
 - An input's `cells` is where it lies now, as a chart's input, and `null` once all its cells are deleted.
 - To see or change how the panel draws: `widget <root> read <the widget's id>` gives its `code` and `pub`, and `widget <root> draft <the widget's id> <pub> panel.jsx` replaces the whole code. The panel follows, and the workbook does not change.
 - What a writable cell holds now is in its data tab: read it with `readCells`. A person's presses are edits of the Sheet like any other, so a later write of yours needs a fresh `base`.

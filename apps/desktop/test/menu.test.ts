@@ -20,6 +20,7 @@ import type { AddressInfo } from 'node:net';
 import { basename, join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
 import { launchApp, library } from './lib/app.ts';
+import { focusFormulaBar } from './lib/editing.ts';
 import { daemonState, freePort, leftovers, makeProfile, sleep, stopDaemon, treeText, until } from './lib/env.ts';
 
 const T = { timeout: 120_000 };
@@ -160,8 +161,7 @@ describe('the menu bar', () => {
     const sheet = await run('new:sheets');
     await ready(sheet.id);
     const sv = await app.view(sheet.id);
-    assert.ok(await sv.waitInFrame(inSheets, `!!document.querySelector('textarea[aria-label="Formula bar"]')`), 'the sheet did not draw');
-    await sv.inFrame<boolean>(inSheets, `(() => { const f = document.querySelector('textarea[aria-label="Formula bar"]'); f.focus(); return true; })()`);
+    await focusFormulaBar(sv, inSheets);
     await sv.type('Ticket');
     await sv.inFrame<boolean>(inSheets, `(() => { const f = document.activeElement; f.setSelectionRange(f.value.length, f.value.length); return true; })()`);
     await run('edit:select-all');

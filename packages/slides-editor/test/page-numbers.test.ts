@@ -159,9 +159,9 @@ describe('page numbers after a change made in this tab', () => {
     reorder(['c', 'a', 'b']);
     assert.deepEqual(pageNumbers(), { a: '2', b: '3', c: '1' });
     assert.deepEqual(unsaved(), [], 'a new page number is nothing to save');
-    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: undefined });
+    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: undefined, spared: [] });
     assert.deepEqual(pageNumbers(), { a: '1', b: '2', c: '3' });
-    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: undefined });
+    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: undefined, spared: [] });
     assert.deepEqual(pageNumbers(), { a: '2', b: '3', c: '1' });
   });
 
@@ -191,11 +191,11 @@ describe('page numbers after a change made in this tab', () => {
     assert.deepEqual(pageNumbers(), { a: '2', b: '3', c: '1' });
     assert.equal(useDeck.getState().undoStep().done, true);
     // The edit's own undo: no "someone else changed this slide".
-    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'c' });
+    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'c', spared: [] });
     assert.deepEqual(pageNumbers(), { a: '1', b: '2', c: '3' });
     assert.deepEqual(save(), { c: slideHtml('c') }, 'the undone edit is written into the slide’s own markup');
-    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: 'c' });
-    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: undefined });
+    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: 'c', spared: [] });
+    assert.deepEqual(useDeck.getState().redoStep(), { done: true, focus: undefined, spared: [] });
     assert.deepEqual(pageNumbers(), { a: '2', b: '3', c: '1' });
     assert.deepEqual(save(), { c: slideHtml('c', 'Third') });
   });
@@ -208,7 +208,7 @@ describe('page numbers after a change made in this tab', () => {
     assert.deepEqual(unsaved(), ['c']);
     assert.equal(slideText(useDeck.getState().slides.c!.slide, useDeck.getState().slides.c!), slideHtml('c', 'Third'));
     assert.equal(useDeck.getState().undoStep().done, true);
-    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'c' });
+    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'c', spared: [] });
     assert.deepEqual(pageNumbers(), { a: '1', b: '2', c: '3' });
     assert.deepEqual(unsaved(), [], 'the slide is the saved one again');
   });
@@ -234,7 +234,7 @@ describe('page numbers after a change made in this tab', () => {
     save();
     useDeck.getState().remoteSlide('n', slideHtml('n'), 'h-n');
     assert.deepEqual(pageNumbers(), { n: '1', a: '2', b: '3' });
-    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'b' });
+    assert.deepEqual(useDeck.getState().undoStep(), { done: true, focus: 'b', spared: [] });
     assert.deepEqual(pageNumbers(), { n: '1', a: '2', b: '3' });
     assert.deepEqual(save(), { b: slideHtml('b') });
   });

@@ -15,6 +15,7 @@ import { unionOfAreas, isSameSelection } from '../selection/model.ts';
 import type { CellArea, CellPosition } from '../selection/model.ts';
 import { shownLineAtOrAfter } from '../model/line-sizes.ts';
 import { pointDoneCardAtSheet, isAgentWorkingOnBlank, isChangeNotYetCounted } from './turn-of-agent.ts';
+import { interactivesChangedInTurn } from '../grid/grid-drawing.tsx';
 import { isNothingOpen, isEffectAnEdit } from '../state/edit-refusals.ts';
 import type {
   CellsChanged,
@@ -26,7 +27,13 @@ import type {
 } from '../state/initial-state.ts';
 import type { PlacementOnGrid, WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
-import type { AgentActivityChanged, ChangeArrivedFromAgent, PageContext, PageEvent } from '../state/event-reducer.ts';
+import type {
+  AgentActivityChanged,
+  ChangeArrivedFromAgent,
+  ConnectedTableAddedByAgent,
+  PageContext,
+  PageEvent,
+} from '../state/event-reducer.ts';
 import type { PageTransition } from '../state/transitions.ts';
 /** A change to bring into view: its cells, the groups of them that lie apart, and the chart it placed. */
 export interface ChangeToShow extends CellsChangedInSheet {
@@ -187,29 +194,25 @@ export function isChangeInView(state: LayoutView, reads: ReadsWithTextMeasurer, 
 export function changesInView(
   state: PageState,
   reads: ReadsWithTextMeasurer,
-  changes: ChangeToShow & Pick<ChangeArrivedFromAgent, 'inOtherSheets'>,
+  { cells, groupsApart = [], chart }: ChangeToShow,
 ): ChangeToShow[] {
-  let isShownHere = (cells: CellsChanged) => isOnSheet(state.sheetId)(cells) && isChangeInView(state, reads, cells);
-  return [changes, ...(changes.inOtherSheets ?? [])].flatMap(({ cells, groupsApart = [] }) => {
-    let groups = groupsApart.length === 0 ? [cells] : groupsApart;
-    let groupsShown = groups.filter(isShownHere);
-    let { chart }: Pick<ChangeToShow, 'chart'> = cells === changes.cells ? changes : {};
-    return groupsShown.length === groups.length
-      ? [
-          {
-            cells,
-            groupsApart,
-            ...(chart !== undefined && {
-              chart,
-            }),
-          },
-        ]
-      : groupsShown.map(
-          (group) => ({
-            cells: group,
+  let groups = groupsApart.length === 0 ? [cells] : groupsApart;
+  let groupsShown = groups.filter((group) => isChangeInView(state, reads, group));
+  return groupsShown.length === groups.length
+    ? [
+        {
+          cells,
+          groupsApart,
+          ...(chart !== undefined && {
+            chart,
           }),
-        );
-  });
+        },
+      ]
+    : groupsShown.map(
+        (group): ChangeToShow => ({
+          cells: group,
+        }),
+      );
 }
 export function nextRunOfAgentGoneTo(
   run: RunOfAgentGoneTo | null,
@@ -247,26 +250,11 @@ export function nextRunOfAgentGoneTo(
     cells: merged,
   };
 }
-export function changeToShowFirst(state: PageState, reads: ReadsWithTextMeasurer): CellsChanged | undefined {
-  let {
-    changedSinceRest,
-    changedOffShowSinceRest,
-    followsOnOneSheet,
-    sheetId,
-  } = state;
-  if (followsOnOneSheet === 'no')
-    return reads.listSheets().flatMap(({ sheetId: sheetIdInOrder }) => changedSinceRest.filter(isOnSheet(sheetIdInOrder)))[0];
-  if (changedOffShowSinceRest === null) return changedSinceRest.find(isOnSheet(sheetId));
-  let sizeOf = (cells: CellsChanged) => {
-    let area = cachedSelectedArea(cells, reads);
-    return area === null ? 0 : area.rowCount * area.columnCount;
-  };
-  return changedOffShowSinceRest
-    .filter((cells) => isChangeInView(state, reads, cells))
-    .reduce<CellsChanged | undefined>(
-      (largest, cells) => (largest === undefined || sizeOf(cells) >= sizeOf(largest) ? cells : largest),
-      undefined,
-    );
+export function changeToShowFirst(
+  { changedSinceRest }: Pick<PageState, 'changedSinceRest'>,
+  reads: Pick<WorkbookReads, 'listSheets'>,
+): CellsChanged | undefined {
+  return reads.listSheets().flatMap(({ sheetId }) => changedSinceRest.filter(isOnSheet(sheetId)))[0];
 }
 export function chartGoneToAtSelection(
   { chartGoneToSinceRest }: Pick<PageState, 'chartGoneToSinceRest'>,
@@ -310,13 +298,10 @@ export function showChangesAtAgentRest(
   target: ChangeToShow | undefined,
   isFirstShow: boolean,
 ): PageState {
-  let restState: PageState = {
-    ...followStateAtRest(state),
-    changedOffShowSinceRest: [],
-  };
+  let restState: PageState = followStateAtRest(state);
   if (target === undefined) return restState;
   let shownBefore = (
-    isFirstShow && state.followsOnOneSheet === 'no' && cachedSelectedArea(target.cells, workbook) !== null ? state.changedSinceRest : []
+    isFirstShow && cachedSelectedArea(target.cells, workbook) !== null ? state.changedSinceRest : []
   )
     .filter((cells) => isChangeInView(state, workbook, cells))
     .reduce<PageState>(
@@ -349,14 +334,14 @@ export function stepFollowAgent(before: PageState, step: PageTransition, event: 
     const isAsSpreadsheetOpens = event.kind === 'agentActivityChanged' && event.isAsSpreadsheetOpens === true;
     let mayEdit = context.refusalOfEveryEdit === null;
     let startsFollowing =
-      (((before.isFollowingAgent && before.followsOnOneSheet === 'no') || isAsSpreadsheetOpens) && mayEdit) || isAgentWorkingOnBlank(state, context);
+      (((before.isFollowingAgent && before.followsInSheetInUse === 'no') || isAsSpreadsheetOpens) && mayEdit) || isAgentWorkingOnBlank(state, context);
     let isToFollowOnOneSheet = !startsFollowing && mayEdit && event.kind === 'agentActivityChanged' && event.isPersonAtWorkInPage !== true;
     let isFree = isViewFreeToFollow(state);
-    let followsOnOneSheetBefore = before.isFollowingAgent ? before.followsOnOneSheet : 'yetToMove';
+    let followsOnOneSheetBefore = before.isFollowingAgent ? before.followsInSheetInUse : 'yetToMove';
     let followingState: PageState = {
       ...state,
       isFollowingAgent: (startsFollowing || isToFollowOnOneSheet) && isFree,
-      followsOnOneSheet: isToFollowOnOneSheet && isFree ? followsOnOneSheetBefore : 'no',
+      followsInSheetInUse: isToFollowOnOneSheet && isFree ? followsOnOneSheetBefore : 'no',
     };
     if (before.isFollowingAgent) return followingState;
     let changesSoFar = isAsSpreadsheetOpens
@@ -370,7 +355,6 @@ export function stepFollowAgent(before: PageState, step: PageTransition, event: 
     return {
       ...followingState,
       ...changesSinceRestState(changed.length > 0, changed, heldAsSheetOpened, workbook),
-      changedOffShowSinceRest: [],
       chartGoneToSinceRest: null,
       lastGoneTo: null,
     };
@@ -380,52 +364,38 @@ export function stepFollowAgent(before: PageState, step: PageTransition, event: 
     return {
       ...state,
       isFollowingAgent: false,
-      followsOnOneSheet: 'no',
+      followsInSheetInUse: 'no',
       hasPersonTakenViewBack: true,
     };
   if (event.kind === 'agentActivityChanged' && before.isAgentWorking && !state.isAgentWorking) {
     let isPersonAtWork = event.isPersonAtWorkInPage === true;
-    let lastGoneTo = before.isFirstBuild ? null : state.lastGoneTo;
+    let lastGoneTo = before.isFirstBuild && state.followsInSheetInUse === 'no' ? null : state.lastGoneTo;
     let target = isPersonAtWork ? undefined : changeToShowAtRest(state, workbook, lastGoneTo);
     let shown = showChangesAtAgentRest(state, workbook, target, lastGoneTo === null);
-    return state.saidOfAgent === before.saidOfAgent && shown.saidOfAgent !== before.saidOfAgent
+    let shownAfterTurn = isPersonAtWork ? shown : lastSheetShownByAgent(shown, before, workbook);
+    return state.saidOfAgent === before.saidOfAgent && shownAfterTurn.saidOfAgent !== before.saidOfAgent
       ? {
-          ...shown,
+          ...shownAfterTurn,
           saidOfAgent: before.saidOfAgent,
         }
-      : shown;
+      : shownAfterTurn;
   }
   if (event.kind !== 'changesByAgentChanged') return state;
-  let isOnOneSheet = state.isFollowingAgent && state.followsOnOneSheet !== 'no';
+  let isOnOneSheet = state.isFollowingAgent && state.followsInSheetInUse !== 'no';
   let isFollowed = ({ cells, isOfViewer, isOfLayoutAlone }: ChangeArrivedFromAgent) =>
     ((state.isAgentWorking && !isOnOneSheet) || isOfViewer === true) &&
     isOfLayoutAlone !== true &&
-    (isOnOneSheet || event.isPersonAtWorkInPage !== true || cells.activeCell.sheetId === state.sheetId);
+    (event.isPersonAtWorkInPage !== true || cells.activeCell.sheetId === state.sheetId);
   let changes = event.changes.filter((change) => isChangeNotYetCounted(before)(change) && isFollowed(change));
   let followedChanges: ChangeToShow[] = isOnOneSheet ? changes.flatMap((change) => changesInView(state, workbook, change)) : changes;
   let lastChange = followedChanges.at(-1);
-  if (lastChange === undefined) {
-    let { changedOffShowSinceRest } = state;
-    if (changedOffShowSinceRest === null || !state.isAgentWorking || changes.length === 0) return state;
-    let offShow = mergeChangedAreas(changedOffShowSinceRest, changes, workbook).filter(
-      (cells) => !isOnSheet(state.sheetId)(cells),
-    );
-    let chartGoneTo =
-      changes.findLast(({ cells, chart }) => chart !== undefined && !isOnSheet(state.sheetId)(cells))?.chart
-        ?.placementId ?? state.chartGoneToSinceRest;
-    return {
-      ...state,
-      changedOffShowSinceRest: offShow,
-      chartGoneToSinceRest: chartGoneTo,
-    };
-  }
-  let changedSinceRest = mergeChangedAreas(state.changedSinceRest, followedChanges, workbook);
+  if (lastChange === undefined) return state;
+  let offShow = mergeChangedAreas(state.changedSinceRest, followedChanges, workbook);
   let chartGoneTo =
     followedChanges.findLast(({ chart }) => chart !== undefined)?.chart?.placementId ?? state.chartGoneToSinceRest;
   let nextState: PageState = {
     ...state,
-    ...changesSinceRestState(true, changedSinceRest, state.heldAsSheetOpened, workbook),
-    changedOffShowSinceRest: null,
+    ...changesSinceRestState(true, offShow, state.heldAsSheetOpened, workbook),
     chartGoneToSinceRest: chartGoneTo,
   };
   let runOfAgentGoneTo = changes.reduce<RunOfAgentGoneTo | null>((run, change) => {
@@ -449,6 +419,69 @@ export function stepFollowAgent(before: PageState, step: PageTransition, event: 
     isFollowingAgent: true,
   };
   return showChangeByAgent(followingState, workbook, shownChange);
+}
+
+/** Shows the last sheet whose interactive view the agent changed in its turn, when it is not hidden. */
+export function lastSheetShownByAgent(shown: PageState, before: PageState, reads: ReadsWithTextMeasurer): PageState {
+  let sheet = interactivesChangedInTurn(before, reads)
+    .map((sheetId) => findSheetById(reads, sheetId))
+    .findLast((found) => found?.isHidden === false);
+  if (sheet === undefined) return shown;
+  let onSheet = showSheet(shown, reads, sheet.sheetId);
+  if (onSheet === shown) return shown;
+  let lastDone: PageState['lastDone'] =
+    sheet.sheetId === before.sheetId
+      ? before.lastDone
+      : {
+          what: 'sheetShownToFollow',
+          name: sheet.name,
+        };
+  return pointDoneCardAtSheet(
+    {
+      ...onSheet,
+      notice: shown.notice,
+      lastDone,
+    },
+    reads,
+  );
+}
+
+/** Follows the agent to the sheet of a connected table it added, opening the table's source beside it when there is room. */
+export function followAgentToSheet(
+  state: PageState,
+  event: Pick<ConnectedTableAddedByAgent, 'sheetId' | 'isOnPhone' | 'isPersonAtWorkInPage'>,
+  { reads, isActHeld }: Pick<PageContext, 'reads' | 'isActHeld'>,
+): PageState {
+  let name = findSheetById(reads, event.sheetId)?.name;
+  if (
+    !state.isFollowingAgent ||
+    event.isPersonAtWorkInPage === true ||
+    isActHeld ||
+    state.find !== null ||
+    !isViewFreeToFollow(state) ||
+    name === undefined
+  )
+    return state;
+  let onSheet = showSheet(state, reads, event.sheetId);
+  if (onSheet.sheetId !== event.sheetId) return state;
+  let hasRoomForSource = !event.isOnPhone && state.pageWidth >= FOLLOW_MIN_PAGE_WIDTH;
+  return {
+    ...pointDoneCardAtSheet(onSheet, reads),
+    notice: state.notice,
+    lastDone: {
+      what: 'sheetShownToFollow',
+      name,
+    },
+    sidePane: hasRoomForSource
+      ? {
+          kind: 'sourceOfTable',
+          isUnasked: true,
+        }
+      : null,
+    isFollowingAgent: false,
+    followsInSheetInUse: 'no',
+    movesOfViewByItself: state.movesOfViewByItself + 1,
+  };
 }
 export const FLOATING_FOOT_HEIGHT = 146;
 export const SCROLLBAR_ROOM = 24;
@@ -534,6 +567,9 @@ export const isViewFreeToFollow = (state: PageState) =>
   state.caretAtEnd === null &&
   state.ownFilterList === null &&
   isNothingOpen(state);
+
+/** The narrowest page with room for a table's source beside the cells. */
+export const FOLLOW_MIN_PAGE_WIDTH = 600;
 export const doesPersonTakeViewBack = (before: PageState, { state, effects }: PageTransition, event: PageEvent): boolean =>
   event.kind === 'viewTakenBack' ||
   event.kind === 'wheelTurned' ||
@@ -543,6 +579,7 @@ export const doesPersonTakeViewBack = (before: PageState, { state, effects }: Pa
   event.kind === 'ownFilterLineRemoved' ||
   event.kind === 'ownFilterListSortChosen' ||
   event.kind === 'ownSortRemoved' ||
+  event.kind === 'ownSortSet' ||
   event.kind === 'namedViewPicked' ||
   event.kind === 'ownFiltersCleared' ||
   event.kind === 'ownFiltersRefreshed' ||

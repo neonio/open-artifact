@@ -1,41 +1,45 @@
-export const NO_ANIMATION = 'No animation yet';
-export const PLAYS_HERE_YOURS = 'Your animation plays here when it’s ready.';
-export const PLAYS_HERE = 'It plays here when it’s ready.';
-export const NOTHING_TO_PLAY = 'Nothing to play yet. Your animation will show up here.';
-export const LOADING = 'Loading the animation…';
-export const STOPPED_WITH_ERROR = 'The animation stopped with an error';
-export const IN_LOADING = 'It happened while loading the code.';
-export const IN_RENDERING = 'It happened while rendering a frame.';
-export const failedAt = (time: string): string => `The animation’s code failed at ${time}:`;
-export const askToFix = (agent: string): string => `Ask ${agent} to fix it`;
-export const STOPPED_ASK = (agent: string): string => `The animation has stopped with an error. Ask ${agent} to fix it.`;
-export const COMING_UP = 'Coming up';
-export const NOT_MADE_YET = 'Not made yet';
-export const gettingStarted = (agent: string): string => `${agent} is getting started`;
-export const makingIt = (agent: string): string => `${agent} is making your animation`;
-export const seemsStopped = (agent: string): string => `${agent} seems to have stopped`;
-export const LIVE_SYNC_UNAVAILABLE = 'Live sync is unavailable here. Reload to retry.';
-export const RELOAD = 'Reload';
-export const WAITING_FOR_YOU = 'Waiting for you';
-export const waitsForYou = (agent: string): string => `${agent} is waiting for you.`;
-export const ROUGH_CUT = 'Rough cut';
-export const SCENES = 'Scenes';
-export const NOT_FINISHED = 'Not finished yet';
-export const FINISHING_UP = 'Finishing up';
+import { uiText } from '../i18n/labels.ts';
+export const NO_ANIMATION = uiText('No animation yet');
+export const PLAYS_HERE_YOURS = uiText('Your animation plays here when it\u2019s ready.');
+export const PLAYS_HERE = uiText('It plays here when it\u2019s ready.');
+export const NOTHING_TO_PLAY = uiText('Nothing to play yet. Your animation will show up here.');
+export const LOADING = uiText('Loading the animation\u2026');
+export const STOPPED_WITH_ERROR = uiText('The animation stopped with an error');
+export const IN_LOADING = uiText('It happened while loading the code.');
+export const IN_RENDERING = uiText('It happened while rendering a frame.');
+export const failedAt = (time: string): string => uiText('The animation\u2019s code failed at {0}:', time);
+export const askToFix = (agent: string): string => uiText('Ask {0} to fix it', agent);
+export const STOPPED_ASK = (agent: string): string => uiText('The animation has stopped with an error. Ask {0} to fix it.', agent);
+export const COMING_UP = uiText('Coming up');
+export const NOT_MADE_YET = uiText('Not made yet');
+export const gettingStarted = (agent: string): string => uiText('{0} is getting started', agent);
+export const makingYourAnimation = (agent: string): string => uiText('{0} is making your animation', agent);
+export const makingIt = (agent: string): string => uiText('{0} is making your animation', agent);
+export const seemsStopped = (agent: string): string => uiText('{0} seems to have stopped', agent);
+export const LIVE_SYNC_UNAVAILABLE = uiText('Live sync is unavailable here. Reload to retry.');
+export const RELOAD = uiText('Reload');
+export const WAITING_FOR_YOU = uiText('Waiting for you');
+export const waitsForYou = (agent: string): string => uiText('{0} is waiting for you.', agent);
+export const ROUGH_CUT = uiText('Rough cut');
+export const SCENES = uiText('Scenes');
+export const NOT_FINISHED = uiText('Not finished yet');
+export const FINISHING_UP = uiText('Finishing up');
 export const CONTINUE = 'Continue';
 export const FINALIZE = 'Finalize';
-export const scenesMade = (done: number, total: number): string => `${done} of ${total} scenes`;
-export const scenesFinalized = (done: number, total: number): string => `${done} of ${total} finalized`;
-export const scenesMissing = (count: number): string => (count === 1 ? '1 scene missing' : `${count} scenes missing`);
-export const PLAY_AGAIN = 'Play again';
-export const ANOTHER_SHAPE = 'Make it in another shape';
+export const scenesMade = (done: number, total: number): string => uiText('{0} of {1} scenes', done, total);
+export const scenesFinalized = (done: number, total: number): string => uiText('{0} of {1} finalized', done, total);
+export const scenesMissing = (count: number): string => (count === 1 ? uiText('1 scene missing') : uiText('{0} scenes missing', count));
+export const PLAY_AGAIN = uiText('Play again');
+export const ANOTHER_SHAPE = uiText('Make it in another shape');
 export const shapeLabel = (ratio: string, name: string): string => `${name} (${ratio})`;
+/** A film's shape while it is made: its name, when it has one, and its ratio (`Wide 16:9`). */
+export const filmShape = (name: string | null, ratio: string): string => (name === null ? ratio : `${name} ${ratio}`);
 export const SHAPE_NAMES: Readonly<Record<'wide' | 'vertical' | 'square' | 'portrait', string>> = {
-  wide: 'Wide',
-  vertical: 'Vertical',
-  square: 'Square',
-  portrait: 'Portrait',
+  wide: uiText('Wide'),
+  vertical: uiText('Vertical'),
+  square: uiText('Square'),
+  portrait: uiText('Portrait'),
 };
-export const ANIMATION_READY = 'The animation is ready';
-export const ANIMATION_UPDATED = 'Animation updated';
-export const DISMISS = 'Dismiss';
+export const ANIMATION_READY = uiText('The animation is ready');
+export const ANIMATION_UPDATED = uiText('Animation updated');
+export const DISMISS = uiText('Dismiss');

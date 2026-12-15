@@ -19,6 +19,8 @@ export type SlotName =
   | 'pageBar'
   /** The toolbar at the foot of the page: fonts, inserts, More, and asking the agent. */
   | 'foot'
+  /** Document actions under More, or under Zoom when the foot toolbar is unavailable. */
+  | 'more'
   /** Dialogs and sheets, outside the layout. */
   | 'overlay';
 

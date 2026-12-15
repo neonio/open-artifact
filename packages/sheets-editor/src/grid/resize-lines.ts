@@ -2,7 +2,7 @@ import type { ColumnId, Edit, RowId, SheetId } from '@openartifactsai/sheets-cor
 import { shownRowRunsBetween } from '../model/cell-blocks.ts';
 import { selectedArea, selectionOfArea, selectionAreaAndKind } from '../selection/model.ts';
 import { withNoEffects } from '../state/transitions.ts';
-import { queueEdit, IF_QUEUED_DEFAULTS, holdUntilAnswered } from '../model/edit-effects.ts';
+import { queueEdit, IF_QUEUED_DEFAULTS, holdUntilAnswered, queueEdits } from '../model/edit-effects.ts';
 import { layoutOfView, lineBeingResized, clampScrollOfView, type LineResize } from './layout.ts';
 import {
   rangeSpansOnScreen,
@@ -16,6 +16,7 @@ import {
 import { ROW_HEADER_WIDTH } from './cell-metrics-values.ts';
 import { COLUMN_HEADER_HEIGHT, heightAfterShrinkingFont } from './cell-metrics.ts';
 import { isRowUnderStuckHeader } from './sticky-headers.ts';
+import { hasOtherRanges, allRangesOf } from '../selection/several-ranges.ts';
 import type { PageState } from '../state/initial-state.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
@@ -162,26 +163,12 @@ export function selectionCoveringLine(state: PageState, reads: ReadsWithTextMeas
       : [reads.columnIndexOf(state.sheetId, line.columnId), area.leftColumnIndex, area.columnCount];
   return lineIndex !== null && lineIndex >= firstIndex && lineIndex < firstIndex + count ? selectionOfArea(state, reads, area) : null;
 }
-export function rowHeightsEditForLine(
-  state: PageState,
-  reads: ReadsWithTextMeasurer,
-  line: RowToResize,
-  heightInPixels: number | null,
-): SetRowHeightsEdit | null {
-  let selection = selectionCoveringLine(state, reads, line);
-  return selection === null
-    ? setRowHeightsEdit(state, reads, line.rowId, line.rowId, heightInPixels)
-    : setRowHeightsEdit(state, reads, selection.activeCell.rowId, selection.selectionCorner.rowId, heightInPixels);
-}
-export function columnsToResizeForLine(state: PageState, reads: ReadsWithTextMeasurer, line: ColumnToResize): [ColumnId, ColumnId] {
-  let selection = selectionCoveringLine(state, reads, line);
-  return selection === null ? [line.columnId, line.columnId] : [selection.activeCell.columnId, selection.selectionCorner.columnId];
-}
 export function finishResizeDrag(
   state: PageState,
   drag: ResizingDrag,
-  { reads, refusalOfEveryEdit }: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>,
+  context: Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'isPolishOn'>,
 ): PageTransition {
+  let { reads, refusalOfEveryEdit } = context;
   let { line, sizeAtPress } = drag;
   let view = endDragKeepingScroll(state, reads);
   let sizeInPixels = lineBeingResized(state, reads);
@@ -196,21 +183,77 @@ export function finishResizeDrag(
         asked: 'otherEdit',
       },
     });
-  let edit =
+  let edits: LineSizeEdit[] =
     line.isA === 'row'
-      ? rowHeightsEditForLine(state, reads, line, nextResizedRowFontSize(state, reads, sizeInPixels))
-      : setColumnWidthsEdit(state.sheetId, ...columnsToResizeForLine(state, reads, line), sizeInPixels.sizeInPixels);
-  return edit === null ? withNoEffects(view) : holdUntilAnswered(queueResizeEdit(view, edit), drag);
+      ? rowHeightEditsOfResize(state, context, line, nextResizedRowFontSize(state, reads, sizeInPixels))
+      : columnRunsOfResize(state, context, line).map((columns: [ColumnId, ColumnId]) =>
+          setColumnWidthsEdit(state.sheetId, ...columns, sizeInPixels.sizeInPixels),
+        );
+  return holdUntilAnswered(queueResizeEdit(view, edits), drag);
 }
 export function resetRowHeightOnDoublePress(
   state: PageState,
   pointer: PointerOverLines,
-  context: Pick<PageContext, 'reads' | 'refusalOfEveryEdit'>,
+  context: Pick<PageContext, 'reads' | 'refusalOfEveryEdit' | 'isPolishOn'>,
 ): PageTransition | null {
   let line = resizeLineUnderPointer(state, pointer, context)?.line;
   if (line?.isA !== 'row') return null;
-  let edit = rowHeightsEditForLine(state, context.reads, line, null);
-  return edit === null ? withNoEffects(state) : queueResizeEdit(state, edit);
+  return queueResizeEdit(state, rowHeightEditsOfResize(state, context, line, null));
+}
+export function selectionsCoveringLine(
+  state: PageState,
+  { reads, isPolishOn }: Pick<PageContext, 'reads' | 'isPolishOn'>,
+  line: LineToResize,
+): CellSelection[] {
+  if (!isPolishOn || !hasOtherRanges(state)) {
+    let selection = selectionCoveringLine(state, reads, line);
+    return selection === null ? [] : [selection];
+  }
+  let ranges = allRangesOf(state);
+  if (
+    !ranges.some(
+      (range: Omit<CellSelection, 'rangeWalked'>) =>
+        selectionCoveringLine(
+          {
+            ...state,
+            rangeWalked: null,
+            ...range,
+          },
+          reads,
+          line,
+        ) !== null,
+    )
+  )
+    return [];
+  let { rowCount, columnCount } = layoutOfView(state, reads);
+  return ranges.flatMap((range: CellSelection) => {
+    let area = selectionAreaAndKind(range, reads)?.area,
+      isWholeLines = line.isA === 'row' ? area?.columnCount === columnCount : area?.rowCount === rowCount;
+    return area === void 0 || !isWholeLines ? [] : (selectionOfArea(state, reads, area) ?? []);
+  });
+}
+export function rowHeightEditsOfResize(
+  state: PageState,
+  context: Pick<PageContext, 'reads' | 'isPolishOn'>,
+  line: RowToResize,
+  heightInPixels: number | null,
+): SetRowHeightsEdit[] {
+  let selections = selectionsCoveringLine(state, context, line);
+  return (
+    selections.length === 0
+      ? [[line.rowId, line.rowId] as [RowId, RowId]]
+      : selections.map(({ activeCell, selectionCorner }: CellSelection): [RowId, RowId] => [activeCell.rowId, selectionCorner.rowId])
+  ).flatMap(([oneRowId, otherRowId]) => setRowHeightsEdit(state, context.reads, oneRowId, otherRowId, heightInPixels) ?? []);
+}
+export function columnRunsOfResize(
+  state: PageState,
+  context: Pick<PageContext, 'reads' | 'isPolishOn'>,
+  line: ColumnToResize,
+): [ColumnId, ColumnId][] {
+  let selections = selectionsCoveringLine(state, context, line);
+  return selections.length === 0
+    ? [[line.columnId, line.columnId]]
+    : selections.map(({ activeCell, selectionCorner }: CellSelection): [ColumnId, ColumnId] => [activeCell.columnId, selectionCorner.columnId]);
 }
 export const setColumnWidthsEdit = (sheetId: SheetId, oneColumn: ColumnId, otherColumn: ColumnId, widthInPixels: number): SetColumnWidthsEdit => ({
   kind: 'setColumnWidths',
@@ -234,19 +277,24 @@ export const chooseRowHeight = (state: PageState, reads: WorkbookReads, heightIn
       setRowHeightsEdit(state, reads, activeCell.rowId, selectionCorner.rowId, heightInPixels === null ? null : clampRowHeight(heightInPixels)),
   );
 export const FINGER_RESIZE_GRAB = 20;
-export const queueResizeEdit = (state: PageState, edit: LineSizeEdit): PageTransition =>
-  queueEdit(
-    {
-      ...state,
-      lastDone: null,
-    },
-    edit,
-    {
-      ...IF_QUEUED_DEFAULTS,
-      select: null,
-      done: null,
-    },
-  );
+export const queueResizeEdit = (state: PageState, edits: readonly LineSizeEdit[]): PageTransition =>
+  edits.length === 0
+    ? withNoEffects(state)
+    : queueEdits(
+        {
+          ...state,
+          lastDone: null,
+        },
+        edits,
+        {
+          ...IF_QUEUED_DEFAULTS,
+          select: null,
+          done: null,
+        },
+        {
+          isEachPointedAt: true,
+        },
+      );
 export const endDragKeepingScroll = (state: PageState, reads: ReadsWithTextMeasurer): PageState =>
   clampScrollOfView(
     {

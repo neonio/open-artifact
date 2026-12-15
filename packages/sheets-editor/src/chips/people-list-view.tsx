@@ -37,7 +37,6 @@ import {
   groupOfPeopleListRow,
   PEOPLE_LIST_GROUP_ORDER,
 } from './people-list.ts';
-import { ASK_AGENT_ICON_SIZE } from '../agent/ask-agent-menu.tsx';
 import type { PeopleListView } from '../view/page-view.ts';
 import type { PeopleListRow, ProfileOfPerson } from './people-list.ts';
 import { USE_MOBILE_KEYBOARD_HIDE } from '../agent/added-to-message-notices.tsx';
@@ -67,7 +66,7 @@ export interface PeopleListRowActs {
 export interface PeopleListSectionsOf
   extends Pick<
       PeopleListView,
-      'rows' | 'highlightedRow' | 'card' | 'search' | 'isNothingFound' | 'foundInField' | 'isOfPeopleAlone' | 'searchedFor'
+      'rows' | 'peopleToCome' | 'highlightedRow' | 'card' | 'search' | 'isNothingFound' | 'foundInField' | 'isOfPeopleAlone' | 'searchedFor'
     >,
     PeopleListRowActs {
   anchor: AnchorOnPage;
@@ -79,7 +78,6 @@ export interface PeopleListProps {
   list: PeopleListView | null;
   cellAnchor: AnchorOnPage;
   formulaBarAnchor: AnchorOnPage;
-  cellElementId: string | null;
   isCardBeside: boolean;
   onRoomBesideMeasured: (hasRoomBeside: boolean) => void;
   onRowChosen: (rowKey: string) => void;
@@ -135,7 +133,7 @@ export function PeopleListRowContent({ row, isCardBeside = true }: PeopleListRow
   if (row.kind === 'offer' && row.offer.kind === 'several')
     return <><span aria-hidden className="flex min-w-0 flex-1 text-secondary"><ListRowLabel>{row.offer.label}</ListRowLabel></span><span className="sr-only">{opensMoreRowsLabel(row.offer.spokenLabel)}</span><ListRowCaret isCardBeside={isCardBeside} /></>;
   if (row.kind === 'offer' && row.offer.kind === 'askAgent')
-    return <><ListRowLead icon={<AgentMark size={ASK_AGENT_ICON_SIZE} />} /><ListRowLabel>{row.offer.label}</ListRowLabel></>;
+    return <><ListRowLead icon="Chats" isQuiet /><ListRowLabel>{row.offer.label}</ListRowLabel></>;
   if (row.kind === 'offer') {
     let { kind: offerKind } = row.offer;
     return <><ListRowLead icon={offerKind === 'calendar' || offerKind === 'day' ? 'Calendar' : offerKind === 'checkbox' ? 'CheckSquare' : 'Dropdown'} isQuiet /><ListRowLabel>{row.offer.label}</ListRowLabel>{row.offer.kind === 'dropdownOfSet' &&
@@ -149,6 +147,7 @@ export function PeopleListRowContent({ row, isCardBeside = true }: PeopleListRow
 }
 export function peopleListSections({
   rows,
+  peopleToCome,
   highlightedRow,
   card,
   search,
@@ -170,10 +169,13 @@ export function peopleListSections({
     card.ofRow === peopleListRowKey(row) &&
     row.kind === 'offer' &&
     (<OptionsListCard key={card.ofRow} listId={PEOPLE_LIST_ID} card={card} label={atMenuSectionTitle(groupOfInsertOffer(row.offer)) ?? row.offer.label} rowId={peopleListRowElementId(row)} cell={anchor} isBeside={isCardBeside} lead={DROPDOWN_ROW_LEAD} onRowChosen={onCardRowChosen} onRowPointedAt={onCardRowPointedAt} onPointerInOrOut={onPointerInOrOut} />);
-  let rowElements = rows.map(
+  let rowsInOrder = [...PEOPLE_LIST_GROUP_ORDER, null].flatMap((section) =>
+    [...rows, ...peopleToCome].filter((row) => groupOfPeopleListRow(row) === section),
+  );
+  let rowElements = rowsInOrder.map(
     (row, rowIndex) => ({
       section: groupOfPeopleListRow(row),
-      element: <ListRow key={peopleListRowKey(row)} id={peopleListRowElementId(row)} placeInList={rowIndex + 1} rowsInList={rows.length} isHighlighted={rowIndex === highlightedRow && (card === null || card.highlightedRow === null)} hasCardOpen={card?.ofRow === peopleListRowKey(row)} onChosen={() => onRowChosen(peopleListRowKey(row))} isOnlyTintedByPointer tellsOfEveryMove onPointedAt={() => onRowPointedAt(peopleListRowKey(row))} {...(row.kind === 'offer' &&
+      element: <ListRow key={peopleListRowKey(row)} id={peopleListRowElementId(row)} placeInList={rowIndex + 1} rowsInList={rowsInOrder.length} isHighlighted={row === rows[highlightedRow] && (card === null || card.highlightedRow === null)} hasCardOpen={card?.ofRow === peopleListRowKey(row)} isFromEarlierAnswer={(peopleToCome as readonly PeopleListRow[]).includes(row)} onChosen={() => onRowChosen(peopleListRowKey(row))} isOnlyTintedByPointer tellsOfEveryMove onPointedAt={() => onRowPointedAt(peopleListRowKey(row))} {...(row.kind === 'offer' &&
             row.offer.kind === 'several' && {
               onPointerLeave: onOpenerLeft,
             })}><PeopleListRowContent row={row} isCardBeside={isCardBeside} /></ListRow>,
@@ -199,16 +201,6 @@ export function peopleListSections({
           (isNothingFound || search === 'underWay' || rowElements.some(({ section }) => section !== null)) &&
           <ListSeparator />}{rowElements.filter(({ section }) => section === null).map(({ element }) => element)}</>,
   };
-}
-export function peopleListMostHeight(rows: readonly PeopleListRow[]): string | undefined {
-  let sections = rows.map(groupOfPeopleListRow).filter((section) => section !== null);
-  let dropdownSections = sections.filter((section) => PEOPLE_LIST_GROUP_ORDER.indexOf(section) <= DROPDOWNS_GROUP_INDEX);
-  if (sections.length - dropdownSections.length <= 1) return;
-  let headingsHeight =
-    new Set(dropdownSections.filter((section) => atMenuSectionTitle(section) !== null)).size *
-      GROUP_HEADING_HEIGHT_PX +
-    PEOPLE_LIST_EXTRA_HEIGHT_PX;
-  return `calc(${String(dropdownSections.length)} * var(--ui-h-control) + ${String(headingsHeight)}px)`;
 }
 export function peopleListRowHandlers(
   { rows, card, isCardOfPointerAlone }: Pick<PeopleListView, 'rows' | 'card' | 'isCardOfPointerAlone'>,
@@ -241,6 +233,16 @@ export function peopleListRowHandlers(
     },
   };
 }
+
+export function groupsOfPeopleListRows({ rows, peopleToCome }: Pick<PeopleListView, 'rows' | 'peopleToCome'>): string | undefined {
+  let sections = [...rows, ...peopleToCome].map(groupOfPeopleListRow).filter((section) => section !== null),
+    dropdownSections = sections.filter((section) => PEOPLE_LIST_GROUP_ORDER.indexOf(section) <= DROPDOWNS_GROUP_INDEX);
+  if (sections.length - dropdownSections.length <= 1) return;
+  let headingsHeight =
+    new Set(dropdownSections.filter((section) => atMenuSectionTitle(section) !== null)).size * GROUP_HEADING_HEIGHT_PX +
+    PEOPLE_LIST_EXTRA_HEIGHT_PX;
+  return `calc(${String(dropdownSections.length)} * var(--ui-h-control) + ${String(headingsHeight)}px)`;
+}
 export const PEOPLE_LIST_ID = 'people-list';
 export const peopleListElementId = (rowKey: string): string => `${PEOPLE_LIST_ID}-${rowKey}`;
 export const peopleListRowElementId = (row: PeopleListRow): string => peopleListElementId(peopleListRowKey(row));
@@ -248,6 +250,7 @@ export const EMPTY_PEOPLE_LIST: PeopleListView = {
   cell: '',
   under: 'cell',
   rows: [],
+  peopleToCome: [],
   highlightedRow: 0,
   card: null,
   isCardOfPointerAlone: false,
@@ -272,7 +275,6 @@ export const PeopleList = React.memo(function ({
   list,
   cellAnchor,
   formulaBarAnchor,
-  cellElementId,
   isCardBeside,
   onRoomBesideMeasured,
   onRowChosen,
@@ -306,7 +308,7 @@ export const PeopleList = React.memo(function ({
     onOpenerLeft: cardPlace.offOpener,
     onCardRowChosen,
   });
-  let listUnderCell = <ListUnderCell id={PEOPLE_LIST_ID} isOpen={list !== null && isPeopleListShown(list)} hasRows={listShown.rows.length > 0} anchor={anchor} cellElementId={cellElementId} label={peopleListLabel(listShown)} className={(listShown.inField === null ? 'w-[280px]' : 'w-[var(--anchor-width)] max-w-none min-w-[280px]') +
-      (listShown.searchedFor === '' ? '' : ' max-h-[min(450px,var(--available-height))]')} isMovedOnlyAsFarAsNeeded={listShown.inField !== null} onShut={onShut} foot={foot} mostHeightOfRows={listShown.searchedFor === '' ? peopleListMostHeight(listShown.rows) : undefined} onRowsScrolled={onRowsScrolled} onRoomBesideMeasured={onRoomBesideMeasured} onPointerInOrOut={rowHandlers.onPointerInOrOut}>{sections}</ListUnderCell>;
+  let listUnderCell = <ListUnderCell id={PEOPLE_LIST_ID} isOpen={list !== null && isPeopleListShown(list)} anchor={anchor} label={peopleListLabel(listShown)} className={(listShown.inField === null ? 'w-[280px]' : 'w-[var(--anchor-width)] max-w-none min-w-[280px]') +
+      (listShown.searchedFor === '' ? '' : ' max-h-[min(450px,var(--available-height))]')} isMovedOnlyAsFarAsNeeded={listShown.inField !== null} onShut={onShut} foot={foot} mostHeightOfRows={listShown.searchedFor === '' ? groupsOfPeopleListRows(listShown) : undefined} onRowsScrolled={onRowsScrolled} onRoomBesideMeasured={onRoomBesideMeasured} onPointerInOrOut={rowHandlers.onPointerInOrOut}>{sections}</ListUnderCell>;
   return <>{listUnderCell}{list !== null && cardOfRow}</>;
 });

@@ -10,6 +10,7 @@
  * | `GET archive?folder=` (`HEAD`: only checks it can be zipped) | the folder as a zip |
  * | `POST refresh` | after a sharing change: drops the connections whose holder's role moved (`{ dropped, connections }`: those left) |
  * | `GET connected` | who has a page open (principal refs) |
+ * | `POST rename` | saves a built-in artifact's title as the viewer named by the Worker |
  * | `POST action/<name>` (JSON args) | a type server action |
  * | `GET manifest`, `GET file?path=`, `POST files` (`{ writes, author }`) | files, for the Link and remote MCP |
  * | `POST create` (`{ type, title, typeUid?, typeSource? }`) | a new artifact's folder, scaffolded (remote MCP); with `typeUid`, a published type's: only its `.artifact.json` |
@@ -22,6 +23,7 @@
  */
 
 import { OpenArtifactsError, type LinkFile, type LinkWrite, type LinkWriteResult, type OpenArtifactsErrorCode } from '@openartifactsai/protocol';
+import type { Viewer } from '@openartifactsai/runtime/capabilities';
 import type { PrincipalRef } from '@openartifactsai/host';
 import type { ImportLimits } from '@openartifactsai/type-server';
 import type { ArtifactRoom, RoomStats } from './room.ts';
@@ -107,6 +109,11 @@ export async function handleRoomCall(room: ArtifactRoom, host: RoomCallHost, req
           ...(typeof body.typeSource === 'string' && body.typeSource ? { typeSource: body.typeSource } : {}),
         });
         return Response.json({ ok: true });
+      }
+      case 'rename': {
+        await room.ready(id);
+        const { type, title, viewer } = (await request.json()) as { type: string; title: string; viewer: Viewer };
+        return Response.json(await room.rename(type, title, viewer));
       }
       case 'title':
         await room.ready(id);
@@ -200,6 +207,10 @@ export class RoomClient {
 
   async action(name: string, args: Record<string, unknown>): Promise<unknown> {
     return (await this.call(`action/${encodeURIComponent(name)}`, { method: 'POST', json: args })).json();
+  }
+
+  async rename(type: string, title: string, viewer: Viewer): Promise<{ title: string; path: string }> {
+    return (await this.call('rename', { method: 'POST', json: { type, title, viewer } })).json() as Promise<{ title: string; path: string }>;
   }
 
   async manifest(): Promise<Record<string, LinkFile>> {

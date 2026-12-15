@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import { type Block, type DocState, applyOps, isAtom, walk } from '@openartifactsai/docs-core';
-import { describeParts, describeSuggestion, quote, sentenceText, suggestionParts } from '../src/suggest/summary.ts';
+import { decisionLabel, describeParts, describeSuggestion, quote, sentenceText, suggestionParts } from '../src/suggest/summary.ts';
 
 const session = { sess: 's1', next: 1 };
 const info = { by: 'agent', at: '2026-11-18T00:00:00Z', via: 'agent' };
@@ -82,6 +82,15 @@ describe('format from parts', () => {
   it('removes a mark', () => assert.equal(said({ italic: true }), 'Remove format: Italic “word”'));
   it('adds and removes marks at once', () => assert.equal(said({ italic: true }, { bold: true }), 'Format: +Bold, −Italic “word”'));
   it('names a text color', () => assert.equal(said(undefined, { textColor: 'red' }), 'Format: Text color (red) “word”'));
+  it('identifies the highlight color on a change and removal', () => {
+    assert.equal(said({ highlight: 'red' }, { highlight: 'green' }), 'Format: Highlight (green) “word”');
+    assert.equal(said({ highlight: 'pink' }), 'Remove format: Highlight (pink) “word”');
+  });
+
+  it('labels a decision with each change, preserving quoted capitals and punctuation', () => {
+    assert.equal(decisionLabel('Reject', [{ text: 'Add' }, { text: 'NY, USA', quote: true }, { text: ', Format: Bold' }]), 'Reject suggestion: add “NY, USA”, format: Bold');
+  });
+
   it('adds a link by its host', () => assert.equal(said(undefined, { link: 'https://example.com/a' }), 'Add link (example.com) “word”'));
   it('removes a link', () => assert.equal(said({ link: 'https://example.com' }), 'Remove link “word”'));
   it('changes a link', () => assert.equal(said({ link: 'https://a.example' }, { link: 'https://b.example' }), 'Change link: a.example → b.example “word”'));
@@ -158,6 +167,41 @@ describe('blocks', () => {
     const part = { op: 'ins' as const, name: 'paragraph' as const, text: 'moved', isBreak: true };
     assert.equal(sentenceText(describeParts({ blocks: [part], runs: [] })), 'Add paragraph break');
     assert.equal(sentenceText(describeParts({ blocks: [part, part], runs: [] })), 'Add 2 paragraph breaks');
+  });
+});
+
+describe('the person’s own suggestions', () => {
+  const page = (doc: DocState, ops: unknown[], id = 'sg2') => applyOps(doc, ops.map(op => ({ ...(op as object), suggest: id })), session, { author: 'u1' }).doc;
+  const two = docOf('Hello world');
+  const paragraphs = applyOps(two, [{ op: 'split', target: { kind: 'chars', range: rangeOf(two, ' ') }, side: 'before', ids: { from: 's1.90', count: 1 } }], session).doc;
+
+  it('names a format change by what it makes of the words', () => {
+    const doc = page(two, [{ op: 'format', target: { kind: 'chars', range: rangeOf(two, 'Hello') }, add: [{ type: 'bold' }] }]);
+    assert.equal(text(doc, 'sg2'), 'Format: Bold “Hello”');
+    const bold = docOf('**Hello** world');
+    const off = page(bold, [{ op: 'format', target: { kind: 'chars', range: rangeOf(bold, 'Hello') }, remove: [{ type: 'bold' }] }]);
+    assert.equal(text(off, 'sg2'), 'Remove format: Bold “Hello”');
+  });
+
+  it('names a paragraph break', () => {
+    const doc = page(two, [{ op: 'split', target: { kind: 'chars', range: rangeOf(two, ' ') }, side: 'before', ids: { from: 's1.80', count: 1 } }]);
+    assert.equal(text(doc, 'sg2'), 'Add paragraph break');
+  });
+
+  it('names a paragraph break taken out', () => {
+    const [a, b] = paragraphs.blocks.map(block => block.id);
+    const doc = page(paragraphs, [{ op: 'join', target: { kind: 'blocks', ids: [a, b] } }]);
+    assert.equal(text(doc, 'sg2'), 'Delete paragraph break');
+  });
+
+  it('quotes words struck over a paragraph break, the break shown', () => {
+    const [a, b] = paragraphs.blocks.map(block => block.id);
+    const doc = page(paragraphs, [
+      { op: 'delete', target: { kind: 'chars', range: rangeOf(paragraphs, 'llo') } },
+      { op: 'delete', target: { kind: 'chars', range: rangeOf(paragraphs, ' wo') } },
+      { op: 'join', target: { kind: 'blocks', ids: [a, b] } },
+    ]);
+    assert.equal(text(doc, 'sg2'), 'Delete “llo ¶ wo”');
   });
 });
 

@@ -20,6 +20,7 @@ pub mod functions;
 pub mod ids;
 pub mod locale;
 pub mod number_format;
+pub mod order_of_texts;
 pub mod session;
 pub mod shown;
 pub mod time_zone;

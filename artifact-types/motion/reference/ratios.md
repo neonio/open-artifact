@@ -13,10 +13,15 @@ different from before.
 | `"9:16"` | 1080 by 1920 | Vertical (Reels, TikTok, Shorts) |
 | `"1:1"` | 1080 by 1080 | Square |
 | `"4:5"` | 1080 by 1350 | Portrait |
+| anything else between `"1:3"` and `"3:1"` | the biggest even-sided size inside 1920 × 1080 (or 1080 × 1920 for a tall one): `"21:9"` → 1920 × 822, `"4:3"` → 1440 × 1080, `"3:4"` → 1080 × 1440 | its numbers; besides the four, a film holds no more than six such shapes |
+
+Write any other ratio with small whole numbers (`"21:9"`, `"3:2"`); if the smaller one would go above 10, write the long
+side over 1, rounded to two decimals (`"2.39:1"`; a 1200 × 628 px banner becomes `"1.91:1"`).
 
 Only a film built from `scenes.json` has shapes of its own; one whose `film/script` builds `window.CUT` by hand gets
-another shape as a second film (film-api.md §2). The same goes for a shape not in the table, and for a second film the
-person asks for outright ("Make this animation again in another aspect ratio").
+another shape as a second film (film-api.md §2). So does a ratio wider than 3:1 or taller than 1:3, an exact size in
+pixels the person must have, and a second film they ask for outright ("Make this animation again in another aspect
+ratio").
 
 With people, the word is "aspect ratio", plus the names in the table; a module or a file name never comes up. Since the
 shapes of one film have the same words and the same seconds, a request for different words, scenes or timing in one
@@ -25,8 +30,8 @@ words, nothing harmful, nothing cut off by the frame.
 
 ## The record
 
-In `scenes.json`, `"ratios": ["9:16", "1:1"]` names the extra shapes with the strings from the table; the film's own
-shape is never in it. Treat the list like `"prompt"`: every write of `scenes.json` carries it unchanged. A shape joins
+In `scenes.json`, `"ratios": ["9:16", "1:1"]` names the extra shapes with those strings; the film's own shape is never
+in it. Treat the list like `"prompt"`: every write of `scenes.json` carries it unchanged. A shape joins
 the list after its layout exists, or in the first batch of a film planned with it from the start.
 
 ## The ratios module
@@ -34,8 +39,10 @@ the list after its layout exists, or in the first batch of a film planned with i
 The layout of every extra shape lives in `modules/shared-<n>-ratios.js` (`kind` js), numbered one past the film's
 highest `shared-<n>-…` (or 1), and sent whole in one `set`. In it, `home` names the film's own shape (a shape the table lacks is
 written as its size, `'1920x822'`). The module sets `W.aspect` to the shape now playing. At `home` it stops there;
-at any other shape it adds that shape's CSS and puts its per-scene values into `W.plan`. Scenes ask
-`W.byRatio(value, {"9:16": …})` for a number: the entry for the shape being played if there is one, otherwise `value`.
+at any other shape it adds that shape's CSS and puts its per-scene values into `W.plan`. A shape beyond the four needs
+its size in the module's `sizes` table (`'21:9': '1920x822'`; `open-artifacts stills --ratio 21:9 --json` reports the
+size it drew at), or it plays the own layout. Scenes ask `W.byRatio(value, {"9:16": …})` for a number: the entry for
+the shape being played if there is one, otherwise `value`.
 
 ```js
 // modules/shared-5-ratios.js: where the bakery film's shots sit in its extra frames
@@ -57,7 +64,7 @@ window.W ||= {};
       .order-note { left:90px !important; right:90px !important; top:330px !important; bottom:auto !important; max-width:none !important }`,
     scenes: {
       oven: {
-        cam: { zoom: [[0, 1.08, 'outCubic'], [5, 1.2]], y: [[0, 40]] },
+        cam: { zoom: 1.12, y: 40 },
         things: {
           loaf: { at: [540, 1240, 900, 600] },
           steam: { at: [540, 880, 360, 460], y: [[0, 900, 'outSine'], [5, 800]] },
@@ -65,9 +72,9 @@ window.W ||= {};
       },
       order: {
         cam: {
-          zoom: [[0, 0.62], [1, 0.62, 'inOutCubic'], [2.2, 1.5]],
-          x: [[0, 420], [1, 420, 'inOutCubic'], [2.2, 120]],
-          y: [[0, -490], [1, -490, 'inOutCubic'], [2.2, -560]],
+          zoom: [[0, 0.62, 'hold'], [1, 1.5]],
+          x: [[0, 420, 'hold'], [1, 120]],
+          y: [[0, -490, 'hold'], [1, -560]],
         },
       },
     },
@@ -127,6 +134,10 @@ of the frame's height, and no type is smaller than at the own shape.
   row (cards, a diagram's boxes) break into two rows. A stack, words counted, totals roughly 900 px tall in square and
   1150 px in 4:5, with space between its parts.
 - **Wide, when the film is tall.** Lay the stack out as a row, and put the words next to the subject.
+- **Other shapes** follow whichever of the four is nearest, worked out in their own pixels. Beyond 16:9 the frame gets
+  shorter instead of wider: fit everything, the words too, into the lower height, reduce the camera's zoom rather than
+  crop a subject's top or bottom, and spread things out across its width. For shapes from square up to 16:9 (4:3, 3:2) the frame
+  narrows: tighten the gaps first, then wrap. Taller than 9:16 it narrows as well: stack more and wrap words earlier.
 - **Words.** Vertical, square and 4:5 are watched on phones: headlines 80 px or larger, labels 44 px or larger, and
   never below the own shape's sizes. With letters roughly 0.6 of the type size wide, 88 px type fits some 17 letters in
   1080 px, so widen the box and let the line wrap rather than shrinking the type.
@@ -138,18 +149,21 @@ of the frame's height, and no type is smaller than at the own shape.
   that matter must measure at least 28 px on the stage; a 1440 px screenshot with 14 px text therefore plays at 2× zoom
   or more onto the part that matters, the frame cutting off the rest. It may appear whole only as a passing moment of a
   second or less. Two ways work: crop and aim, using `object-fit:cover` with `object-position` pointed at the part that
-  matters, or a brief whole view under zoom 1, on a ground composed for the shot, before moving in on the important part
-  until it reads. In the module above, the `order` scene shows its whole screenshot at zoom .62 for one second, then
-  pushes in on the row it is about, while its note moves up out of the strip Reels covers. For a clip, give that shape's
+  matters, or a brief whole view under zoom 1, on a ground composed for the shot, then a cut in to the important part,
+  readable, the frame cutting off the rest. In the module above, the `order` scene shows its whole screenshot at zoom
+  .62 for one second, then cuts in to the row it is about, while its note moves up out of the strip Reels covers. For a clip, give that shape's
   `style` something like `'.baker-clip { object-fit:cover !important; object-position:62% 40% }'`, aimed at whoever is
   in it. A cursor or a mark placed on the stage gets its position through `W.byRatio`.
+
+**A sizzle reel** goes by `sizzle.md` at every shape, and where the two pages differ, `sizzle.md` wins. Its sections lay
+themselves out again for each size, so the most a shape may need is a change to a `free` chapter's picture.
 
 ## Several shapes asked for at the start (a new film)
 
 The own shape is the first one they name, or the one they will mostly use (YouTube or a slide deck: wide; Reels or
 TikTok: vertical). The first batch already lists the rest in `"ratios"`. Each scene is planned for every shape at the
-time it is planned, the ratios module follows straight after the kit, and scenes use `W.byRatio` for their pixel
-values. The own shape gets the look of look.md. Each other shape is then checked once, and again after a mend, over
+time it is planned, the ratios module comes right after the kit as `shared-2-ratios.js` (number 1 stays the kit's), and
+scenes use `W.byRatio` for their pixel values. The own shape gets the look of look.md. Each other shape is then checked once, and again after a mend, over
 and above look.md's three looks: by `snapshot` while the page is showing that shape (the view context names the shape
 on show, as `"ratio": "9:16"`; none means the own shape), by `open-artifacts stills --ratio 9:16` (with `--version
 <id>` for another version), or else scene by scene in thought against the numbers above.
@@ -166,7 +180,9 @@ The same ask in their own words is handled the same way.
    edits that scenes and paints need.
 3. Check the new shape. For each scene, the first question is whether it is just the wide shot in a taller frame; if
    so, compose it again. Look by `snapshot` while the page shows the shape; when that can't be done, go through the
-   scenes in thought by their numbers. Mend and check again, at most three looks per new shape.
+   scenes in thought by their numbers. Mend and check again, at most three looks for one new shape. With several new
+   shapes, look at every one once, fix them together in a single batch (whole files, `if_match`), and then look again
+   only at the shape that changed the most.
 4. Finish with one `set` of `scenes.json` (`if_match`) that adds the shape to `"ratios"` and touches nothing else.
 5. Tell them in two sentences which aspect ratio is new, that the film's own one is as it was and still carries what was
    changed by hand, and what, if anything, didn't fit.

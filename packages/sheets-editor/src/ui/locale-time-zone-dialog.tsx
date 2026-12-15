@@ -1,12 +1,12 @@
 import { Dialog } from '../kit/dialog.tsx';
+import { Layers } from './repeated-key-guards.tsx';
 import { Form } from '../kit/form.tsx';
 import { Combobox } from '../kit/combobox.tsx';
 import { Button } from '../kit/button.tsx';
-import type { DialogPopupProps } from '../kit/dialog.tsx';
 import type { PickForWorkbook } from '../state/initial-state.ts';
 import * as React from 'react';
 import { translateMessage } from '../i18n/messages.ts';
-import { localeMessages, localeChoices, labelMatchesSearch } from '../messages/locale.ts';
+import { localeMessages, localeChoices, doesLocaleMatchTyped } from '../messages/locale.ts';
 import { timeZoneMessages, timeZoneOptions, pickedOrWorkbookSetting } from './locale-time-zone-pick.ts';
 import { popupPropsUnderHeader } from '../shell/bottom-insets.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
@@ -48,14 +48,12 @@ export const PICK_DIALOG_TEXTS = {
 };
 export interface LocaleTimeZoneDialogProps {
   pick: PickForWorkbook | null;
-  whatHasCaretAfter: DialogPopupProps['finalFocus'];
   onPicked: (of: PickForWorkbook['of'], value: string) => void;
   onEntered: () => void;
   onDropped: () => void;
 }
 export const LocaleTimeZoneDialog = React.memo(function ({
   pick,
-  whatHasCaretAfter,
   onPicked,
   onEntered,
   onDropped,
@@ -83,5 +81,5 @@ export const LocaleTimeZoneDialog = React.memo(function ({
   );
   if (pickShown === null) return null;
   const title = PICK_DIALOG_TEXTS[pickShown.of].title();
-  return <Dialog.Root open={pick !== null} onOpenChange={onOpenChange}><Dialog.Popup size="sm" initialFocus={initialFocus} finalFocus={whatHasCaretAfter}><Form className="contents" onSubmit={onEntered} onKeyDown={preventRepeatedEnter}><Dialog.Header description={PICK_DIALOG_TEXTS[pickShown.of].description()}>{title}</Dialog.Header><div ref={comboboxBoxRef} data-initial-focus><Combobox {...popupPropsUnderHeader()} aria-label={title} searchable items={pickItems} filter={labelMatchesSearch} autoHighlight value={pickedOrWorkbookSetting(pickShown)} onChange={onChosen} searchPlaceholder={localeTimeZoneDialogMessages.search()} emptyMessage={localeTimeZoneDialogMessages.noMatches()} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary">{localeTimeZoneDialogMessages.apply()}</Button></Dialog.Footer></Form></Dialog.Popup></Dialog.Root>;
+  return <Dialog.Root open={pick !== null} onOpenChange={onOpenChange}><Layers.Dialog size="sm" initialFocus={initialFocus}><Form className="contents" onSubmit={onEntered} onKeyDown={preventRepeatedEnter}><Dialog.Header description={PICK_DIALOG_TEXTS[pickShown.of].description()}>{title}</Dialog.Header><div ref={comboboxBoxRef} data-initial-focus><Combobox {...popupPropsUnderHeader()} aria-label={title} searchable items={pickItems} filter={doesLocaleMatchTyped} autoHighlight value={pickedOrWorkbookSetting(pickShown)} onChange={onChosen} searchPlaceholder={localeTimeZoneDialogMessages.search()} emptyMessage={localeTimeZoneDialogMessages.noMatches()} /></div><Dialog.Footer align="end"><Dialog.Close render={<Button variant="secondary">{sheetMessages.cancel()}</Button>} /><Button type="submit" variant="primary">{localeTimeZoneDialogMessages.apply()}</Button></Dialog.Footer></Form></Layers.Dialog></Dialog.Root>;
 });

@@ -18,7 +18,7 @@ export function updateReasonsForErrors(state: PageState, reads: ReadsWithTextMea
   let reasonsForErrors = state.reasonsForErrors;
   let explained = cellExplained(state, reads);
   let ofEntryCell = keepIfSameJson(errorOfCellForExplanation(reads, activeAnchorCell(state, reads)), reasonsForErrors.ofEntryCell,);
-  let ofCellExplained = keepIfSameJson(explained === null ? null : explainCellError(reads, explained.cellId), reasonsForErrors.ofCellExplained);
+  let ofCellExplained = keepIfSameJson(explained === null ? null : errorOfCellForExplanation(reads, explained.cellId), reasonsForErrors.ofCellExplained);
   let fixAtExplained = explained === null ? null : fixableErrorAt(state, reads, explained.cellId);
   let isFixInPlaceYetToBeKnown = fixAtExplained === 'yetToBeKnown';
   let cellToFixInPlace = explained === null || fixAtExplained === null || isFixInPlaceYetToBeKnown ? null : cellKeyOf(explained.cellId);

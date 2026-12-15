@@ -20,33 +20,8 @@ import {
   areaGrownOverMerges,
   selectionAreaAndKind,
 } from './model.ts';
-import {
-  takeAreaOutOfSelection,
-  isPointerTargetSelected,
-  withCurrentRangeAmongOthers,
-  someAreaHasCell,
-  areasOfAllRanges,
-  allRangesOf,
-  withoutOtherRanges,
-} from './several-ranges.ts';
-import {
-  hitTestGrid,
-  rangeSpansOnScreen,
-  isSpanFullyInSight,
-  RIGHT_EDGE_SLOP,
-  autoscrollPointPastEdge,
-  scrollPositionInLines,
-  frozenRowsHeight,
-  frozenColumnsWidth,
-  layoutForNarrowTouch,
-  clampScrollKeepingReach,
-  cellUnderPointer,
-  clampPointToCells,
-  cellInSight,
-  DRAG_START_DISTANCE,
-  clampRowHeight,
-  clampColumnWidth,
-} from '../grid/geometry.ts';
+import { takeAreaOutOfSelection, isPointerTargetSelected, withCurrentRangeAmongOthers, someAreaHasCell, areasOfAllRanges, allRangesOf, withoutOtherRanges, hasOtherRanges } from './several-ranges.ts';
+import { hitTestGrid, rangeSpansOnScreen, isSpanFullyInSight, RIGHT_EDGE_SLOP, autoscrollPointPastEdge, scrollPositionInLines, frozenRowsHeight, frozenColumnsWidth, layoutForNarrowTouch, clampScrollKeepingReach, cellUnderPointer, clampPointToCells, cellInSight, DRAG_START_DISTANCE, clampRowHeight, clampColumnWidth, gridAtRowBelowSideCard } from '../grid/geometry.ts';
 import { layoutOfView } from '../grid/layout.ts';
 import { stuckHeaderAtPoint, pointedPositionClearOfStuckHeaders, columnSpanAt, dragPositionClearOfStuckHeaders } from '../grid/sticky-headers.ts';
 import { selectAllCells } from './keyboard.ts';
@@ -452,7 +427,7 @@ export function pointerPressedOnGrid(state: PageState, pointer: PointerPressed, 
     if (moving !== null) return withNoEffects(moving);
   }
   if (!(pointer.isToldOfLate === true && !pointer.isByFinger) && isPointOnFillHandle(state, pointer, context))
-    return withNoEffects(startFillDrag(state, pointer));
+    return withNoEffects(startFillDrag(state, pointer, null, context.isPolishOn && pointer.isModifierHeld === true));
   let freezeDrag = startFreezeDrag(state, pointer, context);
   if (freezeDrag !== null) return withNoEffects(freezeDrag);
   let resizeLine = resizeLineUnderPointer(state, pointer, context);
@@ -467,7 +442,8 @@ export function pointerPressedOnGrid(state: PageState, pointer: PointerPressed, 
       isOnHeader &&
       !pointer.isShiftHeld &&
       pointer.isModifierHeld !== true &&
-      !pointer.isByFinger
+      !pointer.isByFinger &&
+      !(context.isPolishOn && hasOtherRanges(state))
         ? startMovingLines(state, reads, hit as HeaderHit, pointer)
         : startMovingCells(state, pointer, context));
     let pointing =
@@ -532,7 +508,8 @@ export function pressOfDrag(drag: PageState['dragging']): PointerPressed | null 
 export function pushPointerPastRightEdge<P extends GridPoint>(state: PageState, what: SelectionKind, pointer: P, reads: WorkbookReads): P {
   let activePosition = reads.positionOfCell(state.activeCell);
   let cornerPosition = reads.positionOfCell(state.selectionCorner);
-  if (activePosition === null || cornerPosition === null || pointer.x < state.gridWidth - RIGHT_EDGE_SLOP) return pointer;
+  let { gridWidth } = gridAtRowBelowSideCard(state, pointer.y - COLUMN_HEADER_HEIGHT);
+  if (activePosition === null || cornerPosition === null || pointer.x < gridWidth - RIGHT_EDGE_SLOP) return pointer;
   let activeCellArea: CellArea = {
     topRowIndex: activePosition.rowIndex,
     leftColumnIndex: activePosition.columnIndex,
@@ -543,7 +520,7 @@ export function pushPointerPastRightEdge<P extends GridPoint>(state: PageState, 
   return cornerPosition.columnIndex >= activeArea.leftColumnIndex + activeArea.columnCount
     ? {
         ...pointer,
-        x: Math.max(pointer.x, state.gridWidth + 1),
+        x: Math.max(pointer.x, gridWidth + 1),
       }
     : pointer;
 }
@@ -744,11 +721,6 @@ export const pointOfPressMessage = (message: PageEvent): PagePoint | null => {
   if (message.kind === 'pointerPressed' || message.kind === 'pointerPressedTwice') return message;
   return message.kind === 'menuAsked' && message.inContextBar === undefined ? message.at : null;
 };
-export const pressMessageWithPoint = (message: PageEvent) =>
-  (message.kind === 'pointerPressed' || message.kind === 'pointerPressedTwice' || message.kind === 'menuAsked') &&
-  pointOfPressMessage(message) !== null
-    ? message
-    : null;
 export const isSameCellOrNone = (cell: CellId | null, otherCell: CellId | null): boolean =>
   cell === null || otherCell === null ? cell === otherCell : isSameCell(cell, otherCell);
 export const isSamePointerTarget = (target: PointerWasOver, otherTarget: PointerWasOver): boolean =>

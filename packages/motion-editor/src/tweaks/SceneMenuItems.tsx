@@ -1,12 +1,13 @@
 import { useState, type ReactElement } from 'react';
-import { Pencil, RotateCcw, Timer } from 'lucide-react';
+import { Pencil, RotateCcw, SlidersHorizontal, Timer } from 'lucide-react';
 import { Button, Dialog, MenuItem, ScrubNumberField, TextInput, isComposingKey } from '@openartifactsai/ui';
 import { EMPTY_RECUT_RECORD, MAX_SCENE_NAME_CHARS, SCENE_DURATION_STEP, partRecut, type ClockPart } from '@openartifactsai/motion-core';
-import { pause } from '../engine/actions.ts';
+import { pause, seekTo } from '../engine/actions.ts';
 import { setSceneLength, setSceneName } from '../recut/actions.ts';
 import { roundTenths, scaledSceneLength, sceneLengthBounds } from '../recut/bounds.ts';
 import { selectParts, useFilm } from '../stores/film.ts';
 import type { SceneMenuContext } from '../timeline/scene-menu.ts';
+import { focusSceneLength } from './focus-length.ts';
 import * as words from './words.ts';
 
 function useScene(index: number): { part: ClockPart; parts: readonly ClockPart[]; byHand: ReturnType<typeof partRecut> } | null {
@@ -100,6 +101,21 @@ function LengthDialog({ index, close }: { index: number; close: () => void }): R
         onCommit={setSeconds}
       />
     </Dialog>
+  );
+}
+
+/** Properties: the panel on this scene, with the focus in its Length field. */
+export function ScenePropertiesItem({ span }: SceneMenuContext): ReactElement {
+  return (
+    <MenuItem
+      icon={<SlidersHorizontal className="size-4" />}
+      onSelect={() => {
+        seekTo(span.start);
+        focusSceneLength();
+      }}
+    >
+      {words.PROPERTIES}
+    </MenuItem>
   );
 }
 

@@ -17,7 +17,8 @@ const DROPPED = new Set([
 const UNWRAPPED = new Set(['body', 'html']);
 
 const URL_ATTRIBUTES = new Set(['href', 'src', 'action', 'poster', 'data', 'cite', 'background', 'xlink:href', 'formaction', 'longdesc', 'usemap']);
-const DROPPED_ATTRIBUTES = new Set(['srcdoc', 'contenteditable', 'formaction', 'ping', 'is', 'data-dc-script']);
+// The tweak attributes go too: a pasted element keeps the look its tweaks gave it, not the tweaks themselves.
+const DROPPED_ATTRIBUTES = new Set(['srcdoc', 'contenteditable', 'formaction', 'ping', 'is', 'data-dc-script', 'dc-slot', 'data-tools', 'data-tool-new', 'data-tool-ask']);
 const UNSAFE_VALUE = /<script|data-dc-script|<x-dc|<!--/i;
 const MAX_STYLE = 8192;
 

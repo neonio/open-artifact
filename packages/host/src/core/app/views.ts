@@ -128,9 +128,9 @@ export async function visibleFolderOf(ctx: AppCtx, artifactId: string, person: U
   return folderRoles(person, facts, ctx.config, ctx.now())(folderId).role ? folderId : null;
 }
 
-/** Whether anyone but the owner may open it: access past `restricted`, or anyone named. */
+/** Whether someone besides the owner can reach it, including through a folder. */
 export async function isShared(ctx: AppCtx, row: ArtifactRow): Promise<boolean> {
-  return row.generalAccess !== 'restricted' || (await ctx.catalog.listGrants(row.id)).length > 0;
+  return ctx.catalog.artifactShared(row.id, { config: ctx.config, at: ctx.now().toISOString() });
 }
 
 /** The account part both boots carry. */

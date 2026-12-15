@@ -232,6 +232,8 @@ export interface ReadOptions {
 export interface WriteOptions {
   /** Refuse a `set` or `delete` over an existing document that has no `if_match`. */
   requireIfMatch?: boolean;
+  /** Check the resulting document after patching and reading any file reference, before applying the batch. */
+  documentProblem?: (path: string, next: unknown, previous: unknown) => string | undefined;
 }
 
 function pageOf(opts: ReadOptions): { limit: number | null; offset: number } {
@@ -509,6 +511,10 @@ export class DbStore extends EventEmitter {
     const seen = new Set<string>();
     const conflicts: Record<string, unknown> = {};
     const unguarded: string[] = [];
+    const checkDocument = (path: string, next: unknown, before: unknown): void => {
+      const problem = opts.documentProblem?.(path, next, before);
+      if (problem) throw dbError('invalid_argument', `${path}: ${problem} Nothing was written.`);
+    };
     const plan = (writes as DbWrite[]).map((w) => {
       const op = w?.op;
       if (op !== 'set' && op !== 'update' && op !== 'delete' && op !== 'str_replace') throw dbError('invalid_argument', `Unknown op ${String(op)}.`);
@@ -527,7 +533,10 @@ export class DbStore extends EventEmitter {
         conflicts[p] = have ? { path: p, exists: true, sha256: haveSha, data: have } : { path: p, exists: false, sha256: null };
       }
       if (opts.requireIfMatch && (op === 'set' || op === 'delete') && have && ifMatch === undefined) unguarded.push(`${op} ${p}`);
-      if (op === 'delete') return { op, path: p, data: undefined as unknown };
+      if (op === 'delete') {
+        checkDocument(p, undefined, have);
+        return { op, path: p, data: undefined as unknown };
+      }
       if (op === 'str_replace') {
         if (typeof w.field !== 'string' || !w.field) throw dbError('invalid_argument', `str_replace ${p}: field (a dot path) is required.`);
         if (typeof w.old !== 'string' || !w.old) throw dbError('invalid_argument', `str_replace ${p}: old is a non-empty string.`);
@@ -540,6 +549,7 @@ export class DbStore extends EventEmitter {
         if (n > 1) throw dbError('invalid_argument', `str_replace ${p}: old occurs ${n} times in ${w.field}.`, { fix: 'Make old longer so it occurs exactly once.' });
         const data = withField(have, w.field, text.replace(w.old, () => w.new!));
         checkData(data);
+        checkDocument(p, data, have);
         return { op, path: p, data: data as unknown };
       }
       const hasData = w.data !== undefined;
@@ -562,7 +572,9 @@ export class DbStore extends EventEmitter {
       }
       if (!isPlain(data)) throw dbError('invalid_argument', `${op} ${p}: the data is a JSON object.`);
       if (op === 'set' && hasDeleteMarker(data)) throw dbError('invalid_argument', `set ${p}: {__delete__: true} is for update only.`);
-      checkData(op === 'update' ? mergePatch(have ?? {}, data) : data);
+      const result = op === 'update' ? mergePatch(have ?? {}, data) : data;
+      checkData(result);
+      checkDocument(p, result, have);
       return { op, path: p, data };
     });
     const conflicted = Object.keys(conflicts);

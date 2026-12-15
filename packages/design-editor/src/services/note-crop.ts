@@ -6,6 +6,8 @@
  * deleted or its picture being changed by someone else cancel it.
  */
 
+import { uiText } from '../i18n/locale.ts';
+import { cropShortcuts, useSingleKeys } from './single-keys.ts';
 import { create } from 'zustand';
 import { toast } from '@openartifactsai/ui';
 import { isTextField } from '@openartifactsai/editor-kit';
@@ -22,6 +24,7 @@ import {
   cropFromPosition,
   cropKeyAction,
   cropOf,
+  cropZoomLimit,
   cropRefusal,
   intoNote,
   panPicture,
@@ -99,7 +102,7 @@ export function startNoteCrop(id: string): boolean {
   useNoteCrop.setState({ draft: { note: id, src: note.src, natural, start, from, frame: start, picture, zoomHandles: false } });
   useView.getState().setNoteCrop(id);
   watch(id, note.src);
-  announce(CROP_MESSAGES.started);
+  announce(useSingleKeys.getState().on ? CROP_MESSAGES.started : CROP_MESSAGES.focused);
   return true;
 }
 
@@ -136,7 +139,7 @@ export function endNoteCrop(how: 'confirm' | 'cancel' | 'drop'): void {
     if (isUncropped(crop)) delete next.crop;
     else next.crop = crop;
     return { ...canvas, notes: { ...canvas.notes, [draft.note]: next } };
-  }, 'Crop');
+  }, uiText('Crop'));
   announce(isUncropped(crop) ? CROP_MESSAGES.removed : CROP_MESSAGES.cropped);
 }
 
@@ -161,16 +164,18 @@ export function zoomNoteCrop(factor: number, at?: { x: number; y: number }): voi
   if (!draft) return;
   const x = at?.x ?? draft.frame.x + draft.frame.w / 2;
   const y = at?.y ?? draft.frame.y + draft.frame.h / 2;
-  patchNoteCrop({ picture: zoomPicture(draft.picture, draft.frame, draft.natural, factor, x, y) });
+  const picture = zoomPicture(draft.picture, draft.frame, draft.natural, factor, x, y);
+  if (factor > 1 && cropOf(draft.natural, draft.frame, picture).zoom >= cropZoomLimit(draft.natural, draft.frame) - 0.0001) announce(CROP_MESSAGES.limit);
+  patchNoteCrop({ picture });
 }
 
 /**
  * A key pressed while cropping (from the window, or an artboard frame).
  * Returns true when cropping took it; false lets the editor have it.
  */
-export function noteCropKey(press: CropKeyPress): boolean {
+export function noteCropKey(press: CropKeyPress, target?: Element | null): boolean {
   if (!useNoteCrop.getState().draft) return false;
-  const action = cropKeyAction(press);
+  const action = cropKeyAction(press, cropShortcuts(target));
   switch (action.kind) {
     case 'cancel':
       endNoteCrop('cancel');
@@ -210,7 +215,10 @@ function watch(id: string, src: string): void {
   });
   const offDocument = useDocument.subscribe((state) => {
     const note = state.canvas.notes[id];
-    if (!note || note.src !== src || state.readOnly) endNoteCrop('drop');
+    if (!note || note.src !== src || state.readOnly || note.locked) {
+      endNoteCrop('drop');
+      if (note && note.src !== src) announce(CROP_MESSAGES.changed);
+    }
   });
   unwatch = () => {
     offView();

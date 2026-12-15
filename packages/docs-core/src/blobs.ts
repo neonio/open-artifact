@@ -48,3 +48,22 @@ function webpSize(bytes: Uint8Array, view: DataView): { width?: number; height?:
   }
   return {};
 }
+
+/** `ftyp` brands of sound and of still pictures (HEIF, AVIF), which share the MP4 box layout but are not videos. */
+const NOT_VIDEO_BRANDS: ReadonlySet<string> = new Set([
+  ...['M4A', 'M4B', 'M4P'].map(brand => `${brand} `),
+  ...'heic heix heim heis hevc hevx hevm hevs mif1 mif2 msf1 miaf avif avis'.split(' '),
+]);
+
+/** `video/mp4` or `video/webm` when the bytes start like one; null for anything else. */
+export function videoType(bytes: Uint8Array): string | null {
+  if (bytes.length >= 12 && latin1(bytes, 4, 8) === 'ftyp') return NOT_VIDEO_BRANDS.has(latin1(bytes, 8, 12)) ? null : 'video/mp4';
+  if (bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3) return 'video/webm';
+  return null;
+}
+
+/** The stored file's type: a picture's, a video's, or null when it is neither. */
+export const mediaType = (bytes: Uint8Array): string | null => imageInfo(bytes)?.mime ?? videoType(bytes);
+
+/** Whether a `media` atom's `mime` names a video. */
+export const isVideoMime = (mime: unknown): boolean => typeof mime === 'string' && /^video\//i.test(mime.trim());

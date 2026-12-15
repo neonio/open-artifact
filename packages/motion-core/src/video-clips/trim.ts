@@ -1,3 +1,4 @@
+import { retimeFields } from '../controls/tuning.ts';
 import { MAX_FILM_SECONDS } from '../limits.ts';
 import { SCENE_DURATION_EPSILON } from '../records/recut.ts';
 import { longestSceneDur, readRawScenes, readRecut, recutForParts, sceneShare, writeRawScenes } from './film.ts';
@@ -78,7 +79,9 @@ export function trimClipScene(texts: ClipSceneTexts, form: ClipSceneForm, from: 
   const length = options.length;
   if (options.pastEnd !== true && length !== null && Number.isFinite(length) && to > length + SCENE_DURATION_EPSILON) return { ok: false, reason: 'past-end' };
   if (Math.abs(start - form.from) < 1e-9 && Math.abs(dur - share.dur) < 1e-9) return { ok: true, texts, from: start, dur };
-  const scenes = raw.scenes.map((scene, index) => (index === share.index ? { ...scene, dur } : scene));
+  const shift = (start - form.from) / form.speed;
+  const scenes = raw.scenes.map((scene, index) => index === share.index
+    ? { ...scene, dur, controls: retimeFields(scene.controls, (t) => t - shift) } : scene);
   return {
     ok: true,
     from: start,

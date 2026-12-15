@@ -1,11 +1,25 @@
 import { Popover } from '../kit/popover.tsx';
+import { Layers, KeyboardHideButton } from './repeated-key-guards.tsx';
+import {
+  cleanTypedLabel,
+  foldLabelCase,
+  isValidOptionLabel,
+  MAX_DROPDOWN_OPTIONS,
+  isSameOptionLabel,
+} from '../chips/dropdown-options.ts';
+import { OPTION_SEPARATOR } from '../format/conditional/descriptions.ts';
+import { POPUP_EDGE_GAP } from './popup-placement.ts';
+import { isPointerPressed } from '../editor/text-looks.ts';
+import { TAP_SLOP_PX } from '../selection/finger-taps.ts';
+import * as ReactDOM from 'react-dom';
+import { sheetMessages } from '../i18n/sheet-messages.ts';
 import { MENU_GROUP_LABEL_CLASSES, MENU_ITEM_FORCED_COLORS_HIGHLIGHT_CLASSES, Menu, menuItemVariants } from '../kit/menu.tsx';
-import { useUiWindow } from '../kit/theme.tsx';
 import { OverflowTooltip } from '../kit/tooltip.tsx';
 import type { TooltipSide } from '../kit/tooltip.tsx';
 import { Icon, LeadingIcon } from '../kit/icon.tsx';
 import * as React from 'react';
-import type { Color } from '@openartifactsai/sheets-core';
+import type { Color, DropdownOption } from '@openartifactsai/sheets-core';
+import type { AddMenuItem, DropdownMenuItem, OptionMenuItem } from '../chips/dropdown-options.ts';
 import type { PopoverPopupProps } from '../kit/popover.tsx';
 import type { PopupCollisionPadding } from '../shell/bottom-insets.ts';
 import type { ListCardDrawn, ListCardRowLabel, ListCardSwatch } from '../chips/dropdowns.ts';
@@ -13,8 +27,8 @@ import type { AnchorOnPage, ListboxIds } from '../chips/people-list-view.tsx';
 import type { PointerPoint } from '../formulas/from-words/offer-list.tsx';
 import type { IconName, LeadingIconProps } from '../kit/icon.tsx';
 import { pushTopLayerClose } from '../shell/top-layer-close.ts';
+import { IS_ANDROID_SHEET_BROWSER } from '../agent/changes-by-agent-marks.tsx';
 import { editCardHeadingLabel, deleteCardHeadingLabel, currentColorLabel } from '../i18n/menu-labels.ts';
-import { PRESS_LIFT_REPEAT_MAX_MS } from './press-swallow.ts';
 import { useCoveredUnderCells, popupCollisionPadding } from '../shell/bottom-insets.ts';
 import { cachedOptionChipColors, setSwatchColors } from '../format/cell-colors.ts';
 import { fillPaintStyle, textPaintStyle } from '../grid/cell-drawing.tsx';
@@ -22,31 +36,6 @@ import type { StyleWithVariables } from '../grid/cell-drawing.tsx';
 import { dropdownPaneMessages } from '../i18n/format-labels.ts';
 import { optionColorName } from '../i18n/chip-labels.ts';
 import { useCoarsePointer } from '../app/media-queries.ts';
-/** A press on a list under a cell: when it went down and came up, whether rows were coming, and when the acts before it were. */
-export interface PressOnList {
-  downAtMs: number;
-  wereRowsComing: boolean;
-  upAtMs: number | null;
-  actBeforeAtMs: number | null;
-  actBeforeBeganAtMs: number | null;
-}
-/** A click on a list under a cell, and when the acts before it were. */
-export interface ClickOnList {
-  atMs: number;
-  actBeforeAtMs: number | null;
-  actBeforeBeganAtMs: number | null;
-}
-/** The rows of a list under a cell as a click on them is judged: when they came, whether more are coming, and whether they end quietly. */
-export interface RowsOfListClicked {
-  cameAtMs: number;
-  areComing: boolean;
-  doesQuietEnd: boolean;
-}
-/** When an answer was shown in a list, and when the user last acted on it. */
-export interface ListAnswerTimes {
-  answerShownAtMs: number;
-  lastActAtMs: number;
-}
 /** A press outside a list under a cell, as the list weighs whether it shuts. */
 export interface PressOutsideList {
   isClick: boolean;
@@ -89,16 +78,6 @@ export interface ListCardHover {
 export type ListCardSide = Pick<PopoverPopupProps, 'side' | 'align' | 'collisionAvoidance' | 'collisionPadding'>;
 /** How big the rows of a list are drawn: large under a coarse pointer. */
 export type ListRowSize = 'lg' | undefined;
-/** The cell a list was opened for, and since when. */
-interface ListOpenedFor {
-  ofCell: string | null;
-  sinceMs: number;
-}
-/** What the rows of a list are, and since when they have been drawn. */
-interface ListRowsSince {
-  are: string | undefined;
-  sinceMs: number;
-}
 export interface ListRowsBoxProps {
   ref: React.Ref<HTMLDivElement>;
   id: string;
@@ -111,15 +90,18 @@ export interface ListRowsBoxProps {
   under: React.ReactNode;
   onScroll: React.UIEventHandler<HTMLDivElement> | undefined;
   onAllScrolled: React.UIEventHandler<HTMLDivElement> | undefined;
+  /** The rows scroll in a box of their own around the listbox, as the Android browser needs to scroll them. */
+  isScrollerApart?: boolean;
   children: React.ReactNode;
 }
 export interface ListUnderCellProps {
   id: string;
   isOpen: boolean;
   anchor: AnchorOnPage;
-  cellElementId: string | null;
   label: string;
   className: string;
+  /** The least width of the list; it moves toward the start of the page to have it. */
+  leastWidth?: number;
   isMovedOnlyAsFarAsNeeded?: boolean;
   onShut: (event: Event) => void;
   canBeShut?: boolean;
@@ -131,14 +113,8 @@ export interface ListUnderCellProps {
   onRowsScrolled?: (rowsElement: Element) => void;
   onRoomBesideMeasured?: (hasRoomBeside: boolean) => void;
   onPointerInOrOut?: (isIn: boolean) => void;
-  hasRows?: boolean;
-  /** What the rows are, as a stamp that changes when other rows come. */
-  rowsAre?: string;
-  doesQuietEnd?: boolean;
-  areRowsComing?: boolean;
-  onClickDropped?: () => void;
-  onPressJudged?: (isPressGuarded: boolean) => void;
-  onPressLetGo?: () => void;
+  /** The list is a note standing beside the cell rather than a list that helps with typing. */
+  isNoteAlone?: boolean;
   children: React.ReactNode;
 }
 export interface ListRowProps {
@@ -148,9 +124,11 @@ export interface ListRowProps {
   rowsInList: number;
   isHighlighted: boolean;
   hasCardOpen?: boolean;
+  /** The row was in the answer before this one, and is drawn so. */
+  isFromEarlierAnswer?: boolean;
+  /** Pointing at the row is told even while it is highlighted. */
   tellsOfEveryMove?: boolean;
   onChosen: (() => void) | null;
-  isEveryClickHeard?: boolean;
   onPointedAt?: () => void;
   isOnlyTintedByPointer?: boolean;
   onPointerLeave?: () => void;
@@ -209,37 +187,9 @@ export interface ListGroupProps {
 export interface ListRowCaretProps {
   isCardBeside: boolean;
 }
-export let lastPointerPoint: PointerPoint;
-export let didPressBeginInListUnderCell: boolean;
-export let scrollTopUnderListCard: number | null;
-export let rowNotToScrollIntoView: Element | null;
-export function reportTimeAfterNextPaint(win: Window | undefined, report: (atMs: number) => void): () => void {
-  if (win === undefined) {
-    report(performance.now());
-    return () => {};
-  }
-  let isPending = true;
-  let reportNow = () => {
-    if (isPending) report(win.performance.now());
-    isPending = false;
-  };
-  report(Number.POSITIVE_INFINITY);
-  let timeoutId: number | undefined;
-  let frameId = win.requestAnimationFrame(() => {
-    timeoutId = win.setTimeout(reportNow);
-  });
-  return () => {
-    win.cancelAnimationFrame(frameId);
-    win.clearTimeout(timeoutId);
-    reportNow();
-  };
-}
 export function useTopLayerClose(isOpen: boolean, close: () => void): void {
-  let closeRef = React.useRef(close);
-  React.useLayoutEffect(() => {
-    closeRef.current = close;
-  });
-  React.useEffect(() => (isOpen ? pushTopLayerClose(() => closeRef.current()) : undefined), [isOpen]);
+  let closeRef = React.useEffectEvent(close);
+  React.useEffect(() => (isOpen ? pushTopLayerClose(() => closeRef()) : void 0), [isOpen]);
 }
 export function useLastNonNull<T>(value: T | null): T | null {
   let [lastNonNull, setLastNonNull] = React.useState(value);
@@ -261,36 +211,6 @@ export function betterListAnchorRect<Rect extends Pick<DOMRect, 'top' | 'bottom'
   let room = roomForListRows(anchorRect, windowHeight);
   let roomGained = roomForListRows(otherAnchorRect, windowHeight) - room;
   return room < LIST_MIN_ROOM_BELOW && roomGained >= LIST_ROOM_GAIN_MIN_PX ? otherAnchorRect : anchorRect;
-}
-/** Whether a click comes so soon after the list opened that it is the end of the press that opened it. */
-export function isClickSoonAfterOpened(openedAtMs: number, nowMs: number, press: PressOnList | null): boolean {
-  return !(isPressStillCounting(nowMs, press) && press!.downAtMs >= openedAtMs) && nowMs - openedAtMs <= PRESS_LIFT_REPEAT_MAX_MS;
-}
-export function shouldDropListClick(rows: RowsOfListClicked, press: PressOnList | null, click: ClickOnList): boolean {
-  let isPressCounting = isPressStillCounting(click.atMs, press);
-  let { actBeforeAtMs, actBeforeBeganAtMs } = isPressCounting ? press! : click;
-  let judged = isPressCounting
-    ? {
-        atMs: press!.downAtMs,
-        wereRowsComing: press!.wereRowsComing,
-      }
-    : {
-        atMs: click.atMs,
-        wereRowsComing: rows.areComing,
-      };
-  let lastActAtMs = actBeforeAtMs ?? Number.NEGATIVE_INFINITY;
-  let isTooSoonAfterAct = !rows.doesQuietEnd && judged.atMs - (actBeforeBeganAtMs ?? Number.NEGATIVE_INFINITY) < LIST_ACT_GAP_MS;
-  return (
-    judged.wereRowsComing ||
-    isTooSoonAfterListAnswer(
-      {
-        answerShownAtMs: rows.cameAtMs,
-        lastActAtMs,
-      },
-      judged.atMs,
-    ) ||
-    isTooSoonAfterAct
-  );
 }
 export function hasRoomForCardBesideList(listRect: Pick<DOMRect, 'left' | 'right'>, windowWidth: number, cardWidth: number = LIST_CARD_BESIDE_WIDTH): boolean {
   let roomNeeded = LIST_CARD_BESIDE_GAP + cardWidth + LIST_EDGE_PADDING;
@@ -318,213 +238,121 @@ export function ListRowsBox({
   under,
   onScroll,
   onAllScrolled,
+  isScrollerApart = IS_ANDROID_SHEET_BROWSER,
   children,
 }: ListRowsBoxProps) {
   let { className: rowsClassName } = doHeadingsStayInSight ? listRowsWithStickyHeadingsProps : listRowsScrollProps;
+  let rowsThatScroll = (style: React.CSSProperties, size: ListRowSize) =>
+    isScrollerApart
+      ? <div data-holds-list-box data-size={size} className={rowsClassName} data-rows-that-scroll onScroll={onScroll} style={style}><ScrollbarWidthProbe /><div ref={ref} id={id} role="listbox" aria-label={label} tabIndex={-1}>{children}</div></div>
+      : <div ref={ref} id={id} role="listbox" aria-label={label} data-size={size} className={rowsClassName} data-rows-that-scroll onScroll={onScroll} tabIndex={-1} style={style}>{children}</div>;
   if (under !== undefined)
     return <div data-holds-list-box data-size={sizeOfRows} className="flex min-h-0 flex-col overflow-y-auto" onScroll={onAllScrolled} style={{
         maxHeight: 'var(--sheet-room-for-rows)',
-      }}><div ref={ref} id={id} role="listbox" aria-label={label} className={rowsClassName} data-rows-that-scroll onScroll={onScroll} tabIndex={-1} style={{
+      }}>{rowsThatScroll(
+          {
             minHeight: leastHeightOfRows,
             maxHeight: mostHeightOfRows,
-          }}>{children}</div>{under}</div>;
+          },
+          undefined,
+        )}{under}</div>;
   if (foot === undefined || foot === null || foot === false)
-    return <div ref={ref} id={id} role="listbox" aria-label={label} data-size={sizeOfRows} className={rowsClassName} data-rows-that-scroll onScroll={onScroll} tabIndex={-1} style={{
+    return rowsThatScroll(
+      {
         maxHeight:
           mostHeightOfRows === undefined ? 'var(--sheet-room-for-rows)' : `min(var(--sheet-room-for-rows, ${mostHeightOfRows}), ${mostHeightOfRows})`,
-      }}>{children}</div>;
+      },
+      sizeOfRows,
+    );
   return <div ref={ref} id={id} role="listbox" aria-label={label} data-size={sizeOfRows} className="flex min-h-0 flex-col" style={{
       maxHeight: 'var(--sheet-room-for-rows)',
     }}><div role="presentation" className={rowsClassName} data-rows-that-scroll onScroll={onScroll} style={{
           maxHeight: mostHeightOfRows,
-        }}>{children}</div>{foot}</div>;
+        }}>{isScrollerApart && <ScrollbarWidthProbe />}{children}</div>{foot}</div>;
 }
 export function ListUnderCell({
   id,
   isOpen,
   anchor,
-  cellElementId,
   label,
   className,
-  isMovedOnlyAsFarAsNeeded = false,
+  leastWidth,
+  isMovedOnlyAsFarAsNeeded = !1,
   onShut,
-  canBeShut = true,
+  canBeShut = !0,
   foot,
   under,
   leastHeightOfRows,
   mostHeightOfRows,
-  doHeadingsStayInSight = false,
+  doHeadingsStayInSight = !1,
   onRowsScrolled,
   onRoomBesideMeasured,
   onPointerInOrOut,
-  hasRows = true,
-  rowsAre,
-  doesQuietEnd = false,
-  areRowsComing = false,
-  onClickDropped,
-  onPressJudged,
-  onPressLetGo,
+  isNoteAlone = !1,
   children,
 }: ListUnderCellProps) {
-  let [roomForRows, setRoomForRows] = React.useState<number | null>(null);
-  let coveredAtFoot = useCoveredUnderCells();
-  let rowSize = listRowSize();
-  let shutOnBack = React.useCallback(() => onShut(new Event('back')), [onShut]);
+  let [roomForRows, setRoomForRows] = React.useState<number | null>(null),
+    [roomAcross, setRoomAcross] = React.useState<number | null>(null),
+    coveredAtFoot = useCoveredUnderCells(),
+    rowSize = listRowSize(),
+    shutOnBack = React.useCallback(() => onShut(new Event('back')), [onShut]);
   useTopLayerClose(isOpen && canBeShut, shutOnBack);
-  let openedForRef = React.useRef<ListOpenedFor>({
-    ofCell: null,
-    sinceMs: 0,
-  });
-  let pressGuardStartRef = React.useRef<number | null>(null);
-  let pointersDownRef = React.useRef(new Set<number>());
-  React.useLayoutEffect(() => {
-    let openForCell = isOpen && hasRows ? cellElementId : null;
-    if (openForCell === openedForRef.current.ofCell) return;
-    openedForRef.current = {
-      ofCell: openForCell,
-      sinceMs: performance.now(),
-    };
-    pressGuardStartRef.current = null;
-    pointersDownRef.current.clear();
-  }, [isOpen, hasRows, cellElementId]);
-  let rowsAreSinceRef = React.useRef<ListRowsSince>({
-    are: rowsAre,
-    sinceMs: 0,
-  });
-  let win = useUiWindow();
-  React.useLayoutEffect(() => {
-    if (rowsAre === rowsAreSinceRef.current.are) return;
-    return reportTimeAfterNextPaint(win, (atMs) => {
-      rowsAreSinceRef.current = {
-        are: rowsAre,
-        sinceMs: atMs,
-      };
-    });
-  }, [rowsAre, win]);
-  let pressRef = React.useRef<PressOnList | null>(null);
-  let lastActAtRef = React.useRef<number | null>(null);
-  let lastActBeganAtRef = React.useRef<number | null>(null);
   let measureRowsBox = React.useCallback(
-    (element: HTMLDivElement | null) => {
-      if (element === null) return;
-      let ownerDocument = element.ownerDocument;
-      let pageWindow = ownerDocument.defaultView;
-      let measureRoomBeside = () => {
-        let cardRect = listBoxFrameOf(element)?.getBoundingClientRect();
-        if (cardRect !== undefined) onRoomBesideMeasured?.(hasRoomForCardBesideList(cardRect, ownerDocument.documentElement.clientWidth));
-      };
-      let tellsRoomBeside = onRoomBesideMeasured !== undefined;
-      let measureRoom = () => {
-        setRoomForRows(roomForListRows(anchor.getBoundingClientRect(), ownerDocument.documentElement.clientHeight - coveredAtFoot));
-        if (tellsRoomBeside) measureRoomBeside();
-      };
-      measureRoom();
-      let stopWatchingStyles = tellsRoomBeside ? watchAncestorStyles(element, measureRoomBeside) : null;
-      pageWindow?.addEventListener('resize', measureRoom);
-      return () => {
-        stopWatchingStyles?.();
-        pageWindow?.removeEventListener('resize', measureRoom);
-      };
-    },
-    [anchor, onRoomBesideMeasured, coveredAtFoot],
-  );
-  let roomStyle: StyleWithVariables | undefined =
-    roomForRows === null
-      ? undefined
-      : {
-          '--sheet-room-for-rows': `calc(${String(roomForRows)}px - 2 * var(--ui-pad-xs))`,
-        };
-  return withListTabStops(
-    <Popover.Root open={isOpen} onOpenChange={(open, { event }) => {
-        let target = 'relatedTarget' in event && event.relatedTarget !== null ? event.relatedTarget : event.target;
-        let targetNode = target instanceof Node ? target : null;
-        let card = listBoxFrameOf(targetNode?.ownerDocument?.getElementById(listCardIdOf(id)) ?? null);
-        let isInCard = targetNode !== null && card?.contains(targetNode) === true;
-        let outsidePress = {
+      (element: HTMLDivElement | null) => {
+        if (element === null) return;
+        let ownerDocument = element.ownerDocument,
+          pageWindow = ownerDocument.defaultView,
+          measureRoomBeside = () => {
+            let listRect = listBoxFrameOf(element)?.getBoundingClientRect();
+            if (listRect !== void 0) onRoomBesideMeasured?.(hasRoomForCardBesideList(listRect, ownerDocument.documentElement.clientWidth));
+          },
+          tellsRoomBeside = onRoomBesideMeasured !== void 0,
+          measureRoom = () => {
+            let anchorRect = anchor.getBoundingClientRect();
+            if ((setRoomForRows(roomForListRows(anchorRect, ownerDocument.documentElement.clientHeight - coveredAtFoot)), leastWidth !== void 0))
+              setRoomAcross(listLeftEdgeFor(anchorRect, ownerDocument.documentElement.clientWidth, leastWidth));
+            if (tellsRoomBeside) measureRoomBeside();
+          };
+        measureRoom();
+        let stopWatchingStyles = tellsRoomBeside ? watchAncestorStyles(element, measureRoomBeside) : null,
+          measureRoomNow = () => ReactDOM.flushSync(measureRoom);
+        return (
+          pageWindow?.addEventListener('resize', measureRoomNow),
+          () => {
+            (stopWatchingStyles?.(), pageWindow?.removeEventListener('resize', measureRoomNow));
+          }
+        );
+      },
+      [anchor, onRoomBesideMeasured, coveredAtFoot, leastWidth],
+    ),
+    roomStyle: StyleWithVariables = {
+      ...(roomForRows !== null && {
+        '--sheet-room-for-rows': `calc(${String(roomForRows)}px - 2 * var(--ui-pad-xs))`,
+      }),
+      ...(roomAcross !== null && {
+        '--sheet-room-across-for-list': `${String(roomAcross)}px`,
+      }),
+    };
+  return <Popover.Root open={isOpen} onOpenChange={(open, { event }) => {
+      let target = 'relatedTarget' in event && event.relatedTarget !== null ? event.relatedTarget : event.target,
+        targetNode = target instanceof Node ? target : null,
+        card = listBoxFrameOf(targetNode?.ownerDocument?.getElementById(listCardIdOf(id)) ?? null),
+        isInCard = targetNode !== null && card?.contains(targetNode) === !0,
+        outsidePress = {
           isClick: event.type === 'click',
           isInCard,
           didPressBeginInListOrCard: didPressBeginInListUnderCell,
         };
-        if (!open && shouldShutListOnOutside(outsidePress)) onShut(event);
-      }}><Popover.Popup anchor={anchor} side="bottom" align="start" {...(isMovedOnlyAsFarAsNeeded && {
-          collisionAvoidance: SHIFT_ONLY_COLLISION,
-        })} sideOffset={LIST_SIDE_OFFSET} collisionPadding={popupCollisionPadding(coveredAtFoot)} padding="xs" scrollFade={false} initialFocus={false} finalFocus={false} keepFocus role="presentation" data-list-under-cell className={`flex flex-col ${className}`} style={roomStyle} onPointerEnter={() => onPointerInOrOut?.(true)} onPointerLeave={({ pointerId }) => {
-          pointersDownRef.current.delete(pointerId);
-          onPointerInOrOut?.(false);
-        }} onPointerDownCapture={({ isPrimary, button, pointerId }) => {
-          let nowMs = performance.now();
-          pointersDownRef.current.add(pointerId);
-          let isPressGuarded = (!isOpen || hasRows) && isWithinPressGuard(openedForRef.current.sinceMs, nowMs);
-          pressGuardStartRef.current = isPressGuarded ? nowMs : null;
-          onPressJudged?.(isPressGuarded);
-          let lastActAtMs = lastActAtRef.current;
-          let lastActBeganAtMs = lastActBeganAtRef.current;
-          lastActAtRef.current = nowMs;
-          lastActBeganAtRef.current = nowMs;
-          if (!isPrimary || button !== 0) return;
-          pressRef.current = {
-            downAtMs: nowMs,
-            wereRowsComing: areRowsComing,
-            upAtMs: null,
-            actBeforeAtMs: lastActAtMs,
-            actBeforeBeganAtMs: lastActBeganAtMs,
-          };
-        }} onPointerCancelCapture={({ pointerId }) => {
-          pointersDownRef.current.delete(pointerId);
-          pressRef.current = null;
-        }} onPointerUpCapture={({ isPrimary, button, pointerId }) => {
-          let nowMs = performance.now();
-          lastActAtRef.current = nowMs;
-          if (!pointersDownRef.current.delete(pointerId)) lastActBeganAtRef.current = nowMs;
-          onPressLetGo?.();
-          if (isPrimary && button === 0 && pressRef.current !== null)
-            pressRef.current = {
-              ...pressRef.current,
-              upAtMs: nowMs,
-            };
-        }} onClickCapture={(event) => {
-          let pressGuardStart = pressGuardStartRef.current;
-          pressGuardStartRef.current = null;
-          let press = pressRef.current;
-          pressRef.current = null;
-          let nowMs = performance.now();
-          if (pressGuardStart !== null && isWithinClickAfterUp(pressGuardStart, nowMs)) {
-            event.stopPropagation();
-            onShut(event.nativeEvent);
-            return;
-          }
-          if (isClickSoonAfterOpened(openedForRef.current.sinceMs, nowMs, press)) {
-            event.stopPropagation();
-            return;
-          }
-          let actBeforeAtMs = lastActAtRef.current;
-          let actBeforeBeganAtMs = lastActBeganAtRef.current;
-          if (!isPressStillCounting(nowMs, press)) {
-            lastActAtRef.current = nowMs;
-            lastActBeganAtRef.current = nowMs;
-          }
-          let rows = {
-            cameAtMs: rowsAreSinceRef.current.sinceMs,
-            areComing: areRowsComing,
-            doesQuietEnd,
-          };
-          if (
-            rowsAre !== undefined &&
-            shouldDropListClick(rows, press, {
-              atMs: nowMs,
-              actBeforeAtMs,
-              actBeforeBeganAtMs,
-            })
-          ) {
-            event.stopPropagation();
-            onClickDropped?.();
-          }
-        }}><ListRowsBox ref={measureRowsBox} id={id} label={label} sizeOfRows={rowSize} doHeadingsStayInSight={doHeadingsStayInSight} leastHeightOfRows={leastHeightOfRows} mostHeightOfRows={mostHeightOfRows} foot={foot} under={under} onScroll={onRowsScrolled === undefined
-              ? undefined
-              : ({ currentTarget }: React.UIEvent<HTMLDivElement>) => {
+      if (!open && shouldShutListOnOutside(outsidePress)) onShut(event);
+    }}><Layers.Card mode={isNoteAlone ? 'beside' : 'assists'} anchor={anchor} side="bottom" align="start" {...(isMovedOnlyAsFarAsNeeded && {
+        collisionAvoidance: SHIFT_ONLY_COLLISION,
+      })} sideOffset={LIST_SIDE_OFFSET} collisionPadding={popupCollisionPadding(coveredAtFoot)} padding="xs" scrollFade={!1} role="presentation" data-list-under-cell={!0} className={`flex flex-col ${className}`} style={roomStyle} onPointerEnter={() => onPointerInOrOut?.(!0)} onPointerLeave={() => onPointerInOrOut?.(!1)}><ListRowsBox ref={measureRowsBox} id={id} label={label} sizeOfRows={rowSize} doHeadingsStayInSight={doHeadingsStayInSight} leastHeightOfRows={leastHeightOfRows} mostHeightOfRows={mostHeightOfRows} foot={foot} under={under} onScroll={onRowsScrolled === void 0
+              ? void 0
+              : ({ currentTarget }) => {
                   if (hasListScrolledSinceCard(currentTarget.scrollTop)) onRowsScrolled(currentTarget);
-                }} onAllScrolled={onRowsScrolled === undefined ? undefined : ({ currentTarget }: React.UIEvent<HTMLDivElement>) => onRowsScrolled(currentTarget)}>{children}</ListRowsBox></Popover.Popup></Popover.Root>,
-  );
+                }} onAllScrolled={onRowsScrolled === void 0 ? void 0 : ({ currentTarget }) => onRowsScrolled(currentTarget)}>{children}</ListRowsBox>{isOpen &&
+          canBeShut &&
+          <KeyboardHideButton name={sheetMessages.closeList()} onShut={shutOnBack} />}</Layers.Card></Popover.Root>;
 }
 export function notePointerMove({ clientX, clientY }: Pick<PointerEvent, 'clientX' | 'clientY'>): void {
   lastPointerPoint = {
@@ -532,9 +360,6 @@ export function notePointerMove({ clientX, clientY }: Pick<PointerEvent, 'client
     y: clientY,
     isWhereItWas: clientX === lastPointerPoint.x && clientY === lastPointerPoint.y,
   };
-}
-export function notePressStart({ target }: Pick<Event, 'target'>): void {
-  didPressBeginInListUnderCell = target instanceof Element && isInListUnderCell(target);
 }
 export function cancelListHoverTimers(): void {
   for (let cancelTimer of listHoverTimerCancelers) cancelTimer();
@@ -546,12 +371,14 @@ export function listenForListUnderCellEvents(element: Element | null): (() => vo
   let win = element?.ownerDocument.defaultView ?? null;
   if (win === null) return;
   win.addEventListener('pointermove', notePointerMove, true);
-  win.addEventListener('pointerdown', notePressStart, true);
+  win.addEventListener('pointerdown', notePressOnList, true);
+  win.addEventListener('click', tapAfterPressOnList, true);
   win.addEventListener('keydown', cancelListHoverTimers, true);
   win.addEventListener('resize', shutListCardsOnResize);
   return () => {
     win.removeEventListener('pointermove', notePointerMove, true);
-    win.removeEventListener('pointerdown', notePressStart, true);
+    win.removeEventListener('pointerdown', notePressOnList, true);
+    win.removeEventListener('click', tapAfterPressOnList, true);
     win.removeEventListener('keydown', cancelListHoverTimers, true);
     win.removeEventListener('resize', shutListCardsOnResize);
   };
@@ -578,17 +405,17 @@ export function ListRow({
   rowsInList,
   isHighlighted,
   hasCardOpen = false,
+  isFromEarlierAnswer = false,
   tellsOfEveryMove = false,
   onChosen,
-  isEveryClickHeard = false,
   onPointedAt,
   isOnlyTintedByPointer = onPointedAt === undefined,
   onPointerLeave,
   children,
 }: ListRowProps) {
-  return <button ref={isHighlighted ? scrollHighlightedRowIntoView : undefined} type="button" role="option" id={id} aria-label={name} aria-posinset={placeInList} aria-setsize={rowsInList} aria-selected={isHighlighted} aria-disabled={onChosen === null || undefined} tabIndex={-1} className={isOnlyTintedByPointer && onChosen !== null ? `${LIST_ROW_CLASS} hover:bg-fill-ghost-hover` : LIST_ROW_CLASS} data-highlighted={isHighlighted || undefined} data-popup-open={hasCardOpen || undefined} onPointerMove={(isHighlighted && !tellsOfEveryMove) || onPointedAt === undefined ? undefined : highlightRowOnPointerMove(onPointedAt, !isOnlyTintedByPointer)} onPointerLeave={onPointerLeave} onClick={({ detail }) => {
-      if (detail <= 1 || isEveryClickHeard) onChosen?.();
-    }}>{children}</button>;
+  return <button ref={isHighlighted ? scrollHighlightedRowIntoView : undefined} type="button" role="option" id={id} aria-label={name} aria-posinset={placeInList} aria-setsize={rowsInList} aria-selected={isHighlighted} aria-disabled={onChosen === null || undefined} tabIndex={-1} className={isOnlyTintedByPointer && onChosen !== null ? `${LIST_ROW_CLASS} hover:bg-fill-ghost-hover` : LIST_ROW_CLASS} data-highlighted={isHighlighted || undefined} data-popup-open={hasCardOpen || undefined} data-from-earlier-answer={isFromEarlierAnswer || undefined} onPointerMove={(isHighlighted && !tellsOfEveryMove) || onPointedAt === undefined
+        ? undefined
+        : highlightRowOnPointerMove(onPointedAt, !isOnlyTintedByPointer)} onPointerLeave={onPointerLeave} onClick={() => onChosen?.()}>{children}</button>;
 }
 export function ListRowTooltip({ className, dir, children }: ListRowTooltipProps) {
   let anchorRef = React.useRef<HTMLSpanElement>(null);
@@ -749,26 +576,105 @@ export function ListCard({
       return new DOMRect(left, top - padTop, width, height + 2 * padTop);
     },
   };
-  return withListTabStops(
-    <Popover.Root open><Popover.Popup anchor={anchor} {...listCardSide(isBeside, isBeside ? popupCollisionPadding(coveredAtFoot) : padding)} sideOffset={LIST_CARD_BESIDE_GAP} padding="xs" initialFocus={false} finalFocus={false} keepFocus role="presentation" data-list-under-cell style={{
-          width: LIST_CARD_BESIDE_WIDTH,
-        }} onPointerEnter={() => onPointerInOrOut?.(true)} onPointerLeave={() => onPointerInOrOut?.(false)}>{head !== undefined &&
-            <div data-size={rowSize}>{head}<ListSeparator /></div>}<div ref={attachCard} id={listCardIdOf(listId)} role="listbox" aria-label={label} data-size={rowSize}>{children}</div></Popover.Popup></Popover.Root>,
-  );
+  return <Popover.Root open><Layers.Card mode="assists" anchor={anchor} {...listCardSide(isBeside, isBeside ? popupCollisionPadding(coveredAtFoot) : padding)} sideOffset={LIST_CARD_BESIDE_GAP} padding="xs" role="presentation" data-list-under-cell style={{
+        width: LIST_CARD_BESIDE_WIDTH,
+      }} onPointerEnter={() => onPointerInOrOut?.(true)} onPointerLeave={() => onPointerInOrOut?.(false)}>{head !== undefined &&
+          <div data-size={rowSize}>{head}<ListSeparator /></div>}<div ref={attachCard} id={listCardIdOf(listId)} role="listbox" aria-label={label} data-size={rowSize}>{children}</div></Layers.Card></Popover.Root>;
 }
-export const PRESS_READY_DELAY_MS = 300;
-export const LIST_ACT_GAP_MS = 500;
-export const LIST_ANSWER_SETTLE_MS = 1500;
-export const NO_LIST_ANSWER_TIMES: ListAnswerTimes = {
-  answerShownAtMs: Number.NEGATIVE_INFINITY,
-  lastActAtMs: Number.NEGATIVE_INFINITY,
-};
-export const isTooSoonAfterListAnswer = ({ answerShownAtMs, lastActAtMs }: ListAnswerTimes, atMs: number): boolean =>
-  atMs - answerShownAtMs < 300 || (atMs - answerShownAtMs < 1500 && atMs - lastActAtMs < 500);
-export const listAnswerSettlesAtMs = ({ answerShownAtMs, lastActAtMs }: ListAnswerTimes): number =>
-  Math.max(answerShownAtMs + 300, Math.min(lastActAtMs + 500, answerShownAtMs + 1500));
-export const withListTabStops = (children: React.ReactNode) =>
-  <div className="contents" data-tab-stops-of-list-under-cell>{children}</div>;
+
+/** Whether a dropdown's list puts the options that start with what is typed before the others that hold it. */
+let areOptionsStartingWithTypedFirst = !1;
+export function putOptionsStartingWithTypedFirst(isOn: boolean): void {
+  areOptionsStartingWithTypedFirst = isOn;
+}
+/** The rows of a dropdown's list for what is typed: the options that hold it (those that start with it first, once that is turned on), then adding it, adding an option, editing the options and starting from a ready set. */
+export function filteredListOptions(
+  options: readonly DropdownOption[],
+  typed: string | null,
+  cellText: string,
+  canStartFromSet: boolean = !1,
+  allowsSeveral: boolean = !1,
+): DropdownMenuItem[] {
+  let filter = cleanTypedLabel(typed ?? ''),
+    startsWithFilter = ({ label }: DropdownOption) => foldLabelCase(label).startsWith(foldLabelCase(filter)),
+    matchingItems = (areOptionsStartingWithTypedFirst ? [...options.filter(startsWithFilter), ...options.filter((option) => !startsWithFilter(option))] : options).flatMap(
+      (option): OptionMenuItem[] =>
+        foldLabelCase(option.label).includes(foldLabelCase(filter))
+          ? [
+              {
+                kind: 'option',
+                optionId: option.optionId,
+                label: option.label,
+                color: option.color,
+              },
+            ]
+          : [],
+    ),
+    labelToAdd = typed === null ? cleanTypedLabel(cellText) : filter,
+    canAdd =
+      isValidOptionLabel(labelToAdd) &&
+      !(allowsSeveral && labelToAdd.includes(OPTION_SEPARATOR)) &&
+      options.length < MAX_DROPDOWN_OPTIONS &&
+      !options.some(({ label }) => isSameOptionLabel(label, labelToAdd));
+  return [
+    ...matchingItems,
+    ...(canAdd
+      ? [
+          {
+            kind: 'add',
+            label: labelToAdd,
+          } satisfies AddMenuItem,
+        ]
+      : []),
+    ...(typed === null && !canAdd && options.length < MAX_DROPDOWN_OPTIONS
+      ? [
+          {
+            kind: 'addOption',
+          } satisfies DropdownMenuItem,
+        ]
+      : []),
+    {
+      kind: 'editOptions',
+    },
+    ...(canStartFromSet && typed === null
+      ? [
+          {
+            kind: 'startFromSet',
+          } satisfies DropdownMenuItem,
+        ]
+      : []),
+  ];
+}
+
+/** Where a list of the least width starts, from the page's start edge: at the cell, or ending at the cell's end when that leaves more room. */
+export function listLeftEdgeFor(anchorRect: Pick<DOMRect, 'left' | 'right'>, windowWidth: number, leastWidth: number): number {
+  let roomFromCell = windowWidth - anchorRect.left - LIST_EDGE_PADDING,
+    isCellEndInView = anchorRect.right + POPUP_EDGE_GAP <= windowWidth;
+  return roomFromCell >= leastWidth || !isCellEndInView ? roomFromCell : anchorRect.right - LIST_EDGE_PADDING;
+}
+
+/** Notes where a press began, and keeps a touch press off lists and chips, to tell a tap after it from a drag. */
+export function notePressOnList(event: PointerEvent) {
+  let target = event.target instanceof Element ? event.target : null;
+  if (((didPressBeginInListUnderCell = isInListUnderCell(target)), !event.isPrimary)) return;
+  pressStartNow =
+    !didPressBeginInListUnderCell &&
+    (target?.closest(".sheet-field-of-chips, .sheet-placed-view:has([data-are-shown='true'])") ?? null) === null &&
+    event.pointerType !== 'mouse'
+      ? event
+      : null;
+}
+
+/** Keeps a tap that lands on the tools of a placed view, or on a list once the press went down, from going on to them. */
+export function tapAfterPressOnList(event: PointerEvent) {
+  let press = pressStartNow;
+  // The comma keeps TypeScript from narrowing, so what the test rules out is asserted below.
+  if (((pressStartNow = null), press === null || event.pointerType === '' || !(event.target instanceof Element))) return;
+  let distance = Math.hypot(event.clientX - press!.clientX, event.clientY - press!.clientY),
+    alsoOnList = isPointerPressed(press!) ? ', [data-list-under-cell], .sheet-chip-remove' : '',
+    tools = (event.target as Element).closest(`.sheet-tools-of-placed-view${alsoOnList}`);
+  if (distance <= TAP_SLOP_PX && tools !== null) event.stopPropagation();
+}
 export const colorOfferedOf = (label: ListCardRowLabel): Color | null =>
   typeof label === 'object' && 'colorOffered' in label ? label.colorOffered : null;
 export const isRemovingOption = (label: ListCardRowLabel): boolean => typeof label === 'object' && 'removes' in label;
@@ -818,18 +724,13 @@ export const LIST_SIDE_OFFSET = 2;
 export const LIST_EDGE_PADDING = 8;
 export const LIST_MIN_ROOM_BELOW = 260;
 export const LIST_ROOM_GAIN_MIN_PX = 28;
-export const PRESS_TOO_SOON_MS = 300;
-export const isWithinPressGuard = (sinceMs: number, nowMs: number): boolean => nowMs - sinceMs < PRESS_TOO_SOON_MS;
-export const CLICK_AFTER_UP_MS = 1000;
-export const isWithinClickAfterUp = (upAtMs: number, nowMs: number): boolean => nowMs - upAtMs < CLICK_AFTER_UP_MS;
-export const isPressStillCounting = (nowMs: number, press: PressOnList | null): boolean =>
-  press !== null && (press.upAtMs === null || isWithinClickAfterUp(press.upAtMs, nowMs));
 export const LIST_CARD_BESIDE_WIDTH = 200;
 export const LIST_CARD_BESIDE_GAP = 2;
 export const listRowSize = (): ListRowSize => (useCoarsePointer() ? 'lg' : undefined);
 export const listBoxFrameOf = (element: Element | null): HTMLElement | null => {
   let listBox = element?.closest('[role=listbox]')?.parentElement ?? null;
-  return listBox?.hasAttribute('data-holds-list-box') === true ? listBox.parentElement : listBox;
+  while (listBox?.hasAttribute('data-holds-list-box') === true) listBox = listBox.parentElement;
+  return listBox;
 };
 export const listRowsScrollProps = {
   className: 'scroll-fade-y relative min-h-0 overflow-y-auto',
@@ -837,10 +738,27 @@ export const listRowsScrollProps = {
 export const listRowsWithStickyHeadingsProps = {
   className: `${listRowsScrollProps.className} scroll-fade-hide-top scroll-pt-[calc(var(--ui-leading-footnote)+0.5rem)]`,
 };
+
+/** A tiny box that scrolls, so the page can measure how wide a scrollbar is. */
+export const ScrollbarWidthProbe = () =>
+  <div aria-hidden={!0} className="pointer-events-none absolute top-0 left-0 size-px overflow-y-scroll [scrollbar-width:none]"><div className="h-[3px]" /></div>;
 export const PlainListBox = ({ id, label, children }: PlainListBoxProps) =>
   <div id={id} role="listbox" aria-label={label}>{children}</div>;
+
+export let pressStartNow: PointerEvent | null = null;
+
+export interface ListRowSizerProps {
+  children: React.ReactNode;
+}
+/** A row drawn with no height, so the list is as wide as the row would be. */
+export const ListRowSizer = ({ children }: ListRowSizerProps) =>
+  <div aria-hidden={!0} className={`${LIST_ROW_CLASS} invisible`} style={{
+      height: 0,
+      paddingBlock: 0,
+      overflow: 'clip',
+    }}>{children}</div>;
 export const ListboxOfRows = ({ id, label, children }: PlainListBoxProps) =>
-  <div id={id} role="listbox" aria-label={label} className="max-h-[var(--available-height)] overflow-y-auto p-[var(--ui-menu-gutter,0.25rem)]">{children}</div>;
+  <div id={id} role="listbox" aria-label={label} className="max-h-[var(--available-height)] overflow-y-auto p-1.5">{children}</div>;
 export const isInListUnderCell = (element: Element | null): boolean => element !== null && element.closest('[data-list-under-cell]') !== null;
 export const isListUnderCellRow = (element: EventTarget | null): boolean =>
   element instanceof HTMLElement && element.matches('[role="option"]') && isInListUnderCell(element);
@@ -853,16 +771,12 @@ export const isRowFocusOnIos = ({
 export const LIST_ROW_CLASS = menuItemVariants({
   className: `sheet-row-lit-without-focus overflow-clip text-start data-[popup-open]:bg-fill-ghost-hover data-[popup-open]:data-[highlighted]:bg-fill-ghost-selected data-[popup-open]:hover:bg-fill-ghost-selected ${MENU_ITEM_FORCED_COLORS_HIGHLIGHT_CLASSES}`,
 });
-lastPointerPoint = {
+export let lastPointerPoint: PointerPoint = {
   x: Number.NaN,
   y: Number.NaN,
   isWhereItWas: false,
 };
-export const getLastPointerPoint = (): PointerPoint => lastPointerPoint;
-export const POINTER_STILL_MAX_PX = 6;
-export const isPointerStillAt = (point: PointerPoint | null): boolean =>
-  point !== null && (point === lastPointerPoint || Math.hypot(point.x - lastPointerPoint.x, point.y - lastPointerPoint.y) < POINTER_STILL_MAX_PX);
-didPressBeginInListUnderCell = false;
+export let didPressBeginInListUnderCell = false;
 export const shouldShutListOnOutside = ({
   isClick,
   isInCard,
@@ -870,9 +784,9 @@ export const shouldShutListOnOutside = ({
 }: PressOutsideList): boolean => !isInCard && !(isClick && didPressBeginInListOrCard);
 export const listHoverTimerCancelers = new Set<() => void>();
 export const listCardShutters = new Set<() => void>();
-scrollTopUnderListCard = null;
+export let scrollTopUnderListCard: number | null = null;
 export const hasListScrolledSinceCard = (scrollTop: number): boolean => scrollTop !== scrollTopUnderListCard;
-rowNotToScrollIntoView = null;
+export let rowNotToScrollIntoView: Element | null = null;
 export const highlightRowOnPointerMove =
   (onPointedAt: () => void, sparesRow: boolean) =>
   ({ currentTarget }: React.PointerEvent<HTMLElement>): void => {
@@ -908,7 +822,7 @@ export const ListGroup = ({
         (<div id={headingId} className={doesHeadingStayInSight
             ? `${MENU_GROUP_LABEL_CLASSES} sticky top-0 z-1 bg-surface-popover`
             : MENU_GROUP_LABEL_CLASSES}>{heading}</div>)}{children}</div>;
-export let ListSeparator = () =>
+export const ListSeparator = () =>
   <div aria-hidden><Menu.Separator /></div>;
 export const LIST_CARD_OPEN_DELAY_MS = 100;
 export const LIST_CARD_SHUT_DELAY_MS = 300;

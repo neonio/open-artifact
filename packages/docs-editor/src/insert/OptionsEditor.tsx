@@ -1,7 +1,7 @@
 /** Editing a dropdown list: its name, and its options' names, colours and order; saved options retire, new ones go. */
 import { ChromeButton, SwatchRow } from '@openartifactsai/editor-kit/react';
 import { Button, cn, isComposingKey } from '@openartifactsai/ui';
-import { ArrowLeft, Eye, EyeOff, GripVertical, Plus, X } from 'lucide-react';
+import { ArrowLeft, GripVertical, Plus, Trash2, X } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { COLOR_VALUES, DROPDOWN_COLORS, type Draft, type DraftOption, addDraftOption, moveDraftOption, shownPlace } from './dropdown-model.ts';
 
@@ -39,7 +39,11 @@ export function OptionsEditor({ initial, submitLabel, busyLabel, failedLabel, on
     setFocusRow(null);
   }, [focusRow]);
 
-  const rows = draft.options.map((option, index) => ({ option, index })).toSorted((a, b) => a.option.order - b.option.order || a.index - b.index);
+  // A deleted option is gone from the list here; the chips that have it show it crossed out.
+  const rows = draft.options
+    .map((option, index) => ({ option, index }))
+    .filter(row => !row.option.disabled)
+    .toSorted((a, b) => a.option.order - b.option.order || a.index - b.index);
   const edit = (index: number, patch: Partial<DraftOption>) => setDraft(current => ({ ...current, options: current.options.map((option, at) => (at === index ? { ...option, ...patch } : option)) }));
   const remove = (index: number) => setDraft(current => ({ ...current, options: current.options.filter((_, at) => at !== index) }));
   const add = () => {
@@ -144,14 +148,8 @@ export function OptionsEditor({ initial, submitLabel, busyLabel, failedLabel, on
                 }}
               />
               {option.saved ? (
-                <ChromeButton
-                  square
-                  title={option.disabled ? 'Hidden from picker — click to show' : 'Hide from picker'}
-                  aria-label={option.disabled ? 'Hidden from picker — click to show' : 'Hide from picker'}
-                  aria-pressed={option.disabled}
-                  onClick={() => edit(index, { disabled: !option.disabled })}
-                >
-                  {option.disabled ? <EyeOff className="size-4" /> : <Eye className="size-4" />}
+                <ChromeButton square title="Delete option" aria-label="Delete option" onClick={() => edit(index, { disabled: true })}>
+                  <Trash2 className="size-4" />
                 </ChromeButton>
               ) : (
                 <ChromeButton square title="Remove (not saved yet)" aria-label="Remove (not saved yet)" onClick={() => remove(index)}>

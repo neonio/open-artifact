@@ -86,7 +86,6 @@ export function openCalendarOnLateTap(
   if (
     !(
       canEdit &&
-      stateBefore.isOnPhone &&
       pointer.isByFinger &&
       pointer.isToldOfLate === true &&
       isPlainCellClick(pressed, pointer.isShiftHeld) &&
@@ -95,7 +94,8 @@ export function openCalendarOnLateTap(
     stateBefore.calendar !== null
   )
     return pressed;
-  return doesCellTakeCalendar(reads, activeAnchorCell(state, reads)) ? withNoEffects(withCalendarOpen(state, reads)) : pressed;
+  if (! doesCellTakeCalendar(reads, activeAnchorCell(state, reads))) return pressed;
+  return withNoEffects(withCalendarOpen(state, reads));
 }
 export function dayTypedWithTime(reads: WorkbookReads, text: string): string | null {
   let day = reads.dayTypedAs(text);
@@ -198,6 +198,7 @@ export function keepCalendarInStep(stateBefore: PageState, stateAfter: PageState
     : {
         ...state,
         calendar: {
+          ...state.calendar,
           day,
           time,
         },

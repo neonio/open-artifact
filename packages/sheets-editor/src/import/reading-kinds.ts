@@ -199,10 +199,6 @@ export function readingKindsOfColumn(
     };
   });
 }
-export const withoutDecimalPlacesDigits = (readingKind: ImportReadingKind): ImportReadingKind => ({
-  ...readingKind,
-  digits: readingKind.digits.filter(({ digits }) => digits !== 'decimalPlaces'),
-});
 export const ALL_DIGITS_PATTERN = /^\d+$/;
 export const MAX_TEXTS_RECHECKED = 1000;
 export const READING_KIND_ORDER: ImportReading['kind'][] = ['text', 'number', 'currency', 'percent', 'date', 'dateAndTime', 'timeOfDay', 'trueOrFalse', 'dropdown'];

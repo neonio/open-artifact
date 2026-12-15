@@ -193,7 +193,7 @@ test('every code has an English sentence; arguments fill it', () => {
   for (const [code, text] of Object.entries(AGENT_CODES)) assert.ok(text.length > 5, code);
   assert.equal(agentText({ code: 'app-not-found', args: { title: 'Cursor' } }), 'Cursor was not found on this computer.');
   const ids = AGENT_DRIVERS.map((driver) => driver.id);
-  assert.deepEqual(ids, ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
+  assert.deepEqual(ids, ['claude-code', 'codex', 'copilot', 'grok', 'workbuddy', 'cursor', 'antigravity', 'hermes', 'devin', 'pi', 'omp', 'opencode', 'dsh', 'orca', 'zcode', 'doubao', 'kimi', 'minimax']);
 });
 
 test('a plugin that carries the skill at its root: assembled beside its own files, its version read there; a clash refused', async () => {

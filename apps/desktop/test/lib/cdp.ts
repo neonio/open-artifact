@@ -182,9 +182,9 @@ export class Page {
   evaluate(expression: `artifactApp.state(${string})`, contextId?: number): ReturnType<ArtifactAppBridge['state']>;
   evaluate(expression: `artifactApp.test.menu(${string})`, contextId?: number): ReturnType<ArtifactAppBridge['test']['menu']>;
   evaluate(expression: `artifactApp.test.info(${string})`, contextId?: number): ReturnType<ArtifactAppBridge['test']['info']>;
-  evaluate<T = unknown>(expression: string, contextId?: number): Promise<T>;
-  async evaluate<T = unknown>(expression: string, contextId?: number): Promise<T> {
-    const result = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, ...(contextId ? { contextId } : {}) });
+  evaluate<T = unknown>(expression: string, contextId?: number, userGesture?: boolean): Promise<T>;
+  async evaluate<T = unknown>(expression: string, contextId?: number, userGesture = false): Promise<T> {
+    const result = await this.send('Runtime.evaluate', { expression, userGesture, awaitPromise: true, returnByValue: true, ...(contextId ? { contextId } : {}) });
     if (result.exceptionDetails) throw new Error(`evaluate: ${result.exceptionDetails.exception?.description ?? result.exceptionDetails.text}`);
     return result.result.value as T;
   }
@@ -220,7 +220,7 @@ export class Page {
    * Evaluates in the first frame `match(url)` accepts: an isolated world of it (it shares the DOM), or, when that frame
    * runs in a process of its own, its own target. `undefined` when no such frame exists yet.
    */
-  async inFrame<T = unknown>(match: FrameMatch, expression: string) {
+  async inFrame<T = unknown>(match: FrameMatch, expression: string, { userGesture = false } = {}) {
     const frame = (await this.frames()).find((f) => match(f.url));
     if (frame) {
       try {
@@ -229,17 +229,23 @@ export class Page {
           ({ executionContextId: contextId } = await this.send('Page.createIsolatedWorld', { frameId: frame.id, worldName: 'oa-desktop-test' }));
           this.worlds.set(frame.id, contextId);
         }
-        return await this.evaluate<T>(expression, contextId);
+        return await this.evaluate<T>(expression, contextId, userGesture);
       } catch (error) {
         this.worlds.delete(frame.id);
         if (!/frame|context|Cannot find/i.test(errorInfo(error).message)) throw error;
       }
     }
-    const target = (await this.cdp.targets()).find((t) => t.type === 'iframe' && match(t.url));
+    return (await this.frameTarget(match))?.evaluate<T>(expression, undefined, userGesture);
+  }
+
+  /** The editor runs in a separate process when Chromium gives it an iframe target of its own. */
+  async frameTarget(match: FrameMatch): Promise<Page | undefined> {
+    // Target.getTargets lists every tab. Several tabs can have editors of the same type, in any order.
+    const target = (await this.cdp.targets()).find((t) => t.type === 'iframe' && t.parentId === this.targetId && match(t.url));
     if (!target) return undefined;
-    const page = (this.frameTargets ??= new Map()).get(target.targetId) ?? (await this.cdp.attach(target.targetId));
+    const page = this.frameTargets.get(target.targetId) ?? (await this.cdp.attach(target.targetId));
     this.frameTargets.set(target.targetId, page);
-    return page.evaluate<T>(expression);
+    return page;
   }
 
   async waitInFrame<T = unknown>(match: FrameMatch, expression: string, timeoutMs = 20_000) {
@@ -252,7 +258,11 @@ export class Page {
       } catch (error) {
         last = error instanceof Error ? error : new Error(String(error));
       }
-      if (Date.now() > deadline) return last instanceof Error ? `error: ${last.message}` : last;
+      if (Date.now() > deadline) {
+        // An error message would make assert.ok(await waitInFrame(...)) pass.
+        if (last instanceof Error) throw last;
+        return last;
+      }
       await sleep(200);
     }
   }

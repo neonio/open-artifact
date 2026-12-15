@@ -149,15 +149,19 @@ describe('mentions in sent messages', () => {
 const thread = (id: string, messages: CommentThread['messages'] = []): CommentThread =>
   ({ id, anchor: 'a', label: 'a', location: {}, status: 'open', messages }) as unknown as CommentThread;
 
+const editable = thread('t1', [{ id: 'm1', author: { kind: 'person', name: 'Me' }, at: new Date(0).toISOString(), text: 'hi @Ana', to: ['Ana'] }]);
+
 function fakeCapability(initial: CommentThread[] = []) {
+  // The original message and its author are still present after a reply or a handoff.
+  const current = (id: string) => initial.find(item => item.id === id) ?? thread(id);
   const calls: unknown[][] = [];
   const capability = {
     list: async () => initial,
     create: async (input: unknown) => (calls.push(['create', input]), thread('new')),
-    reply: async (...args: unknown[]) => (calls.push(['reply', ...args]), thread(String(args[0]))),
-    edit: async (...args: unknown[]) => (calls.push(['edit', ...args]), thread(String(args[0]))),
+    reply: async (...args: unknown[]) => (calls.push(['reply', ...args]), current(String(args[0]))),
+    edit: async (...args: unknown[]) => (calls.push(['edit', ...args]), current(String(args[0]))),
     setResolved: async (id: string) => thread(id),
-    sendToAgent: async (id: string) => (calls.push(['send', id]), thread(id)),
+    sendToAgent: async (id: string) => (calls.push(['send', id]), current(id)),
     onChange: () => () => {},
   } as unknown as CommentsCapability;
   return { capability, calls };
@@ -180,7 +184,7 @@ describe('the controller and whom a message names', () => {
 
   it('passes `to` with a new thread, a reply and an edit, and leaves it out when no one is named', async () => {
     const comments = createComments(adapter());
-    const fake = fakeCapability();
+    const fake = fakeCapability([editable]);
     await comments.start(fake.capability);
     await comments.create('a', 'hi @Ana', { to: ['Ana', 'Ana'] });
     await comments.reply('t1', 'plain');
@@ -198,7 +202,7 @@ describe('the controller and whom a message names', () => {
   it('refuses a message that names more than 32 people, and says why', async () => {
     const said: string[] = [];
     const comments = createComments(adapter({ notify: (message) => said.push(message.title) }));
-    const fake = fakeCapability();
+    const fake = fakeCapability([editable]);
     await comments.start(fake.capability);
     const many = Array.from({ length: MENTION_PEOPLE_LIMIT + 1 }, (_, i) => `P${i}`);
     assert.equal(await comments.create('a', 'hi', { to: many }), false);

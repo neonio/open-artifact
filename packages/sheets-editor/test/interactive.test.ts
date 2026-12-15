@@ -147,7 +147,7 @@ describe('the writes of an interactive', () => {
 
 describe('what the code of an interactive reads and writes', () => {
   const controls: ControlsOfInteractive = { canWrite: true, setCells: () => {}, resetCells: () => {}, showCell: () => {} };
-  const told = { inputs, controls, size: { width: 300, height: 200 } };
+  const told = { inputs, controls, size: { width: 300, height: 200 }, locale: undefined };
 
   it('reads an input as rows, the controls from their source, and the size', () => {
     const adapter = { kind: 'cells' };
@@ -233,7 +233,7 @@ async function componentOf(code: string): Promise<React.ComponentType | string> 
 function drawPanel(Code: React.ComponentType, canWrite: boolean, setCells: (cells: unknown) => void = () => {}): string {
   const planner: ChartInputs = { quantity: [[{ value: 3, text: '3' }]], total: [[{ value: 36, text: '$36.00' }]] };
   return renderToStaticMarkup(
-    React.createElement(ToldContext.Provider, { value: { inputs: planner, controls: { canWrite, setCells, resetCells: () => {}, showCell: () => {} }, size: { width: 400, height: 300 } } }, React.createElement(Code)),
+    React.createElement(ToldContext.Provider, { value: { inputs: planner, controls: { canWrite, setCells, resetCells: () => {}, showCell: () => {} }, size: { width: 400, height: 300 }, locale: undefined } }, React.createElement(Code)),
   );
 }
 

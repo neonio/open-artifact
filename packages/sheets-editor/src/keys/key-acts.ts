@@ -7,6 +7,7 @@ import type { KeyMove } from '../selection/keyboard.ts';
 import type { Jump } from '../selection/jumps.ts';
 import type { sheetsToPointInFor } from '../formulas/sheet-pointed-in.ts';
 import type { AltCommandAct } from './key-press.ts';
+import type { FontSizeStep } from '../format/format-commands.ts';
 import { isFormulaText } from '../chips/dropdown-pane-edits.ts';
 import { shouldArrowsMoveText, cycleReferenceDollars, caretOrEnd } from '../formulas/reference-pointing.ts';
 import { doesEntryListTakeKey, isCaretInEntryList } from '../editor/entry-looks.ts';
@@ -49,11 +50,12 @@ export type FormatChoiceOfKey =
   | { numberFormatChoice: NumberFormatOfKey }
   | { horizontalAlignment: AlignmentOfKey }
   | { list: ListKindOfKey }
-  | { clearsFormatting: true };
+  | { clearsFormatting: true }
+  | { stepOfFontSize: FontSizeStep };
 /** What a key press does on the page. */
 export type KeyAct =
   | (KeyMove & { kind: 'pointAtCells'; isToEdgeOfData: boolean; isStretching: boolean })
-  | (KeyMove & { kind: 'move' | 'extendSelection' | 'takeCardRow' | 'takeDropdownListRow' | 'takePeopleListRow' | 'enterFormulaRead' })
+  | (KeyMove & { kind: 'move' | 'extendSelection' | 'takeCardRow' | 'takeDropdownListRow' | 'takePeopleListRow' })
   | (KeyMove & { kind: 'commitEdit'; isKeep?: true })
   | { kind: 'writeInEntry'; text: string; caretAt: number; typingIn: EditingMode['typingIn'] }
   | { kind: 'actOnLists'; key: EntryListKey }
@@ -130,6 +132,8 @@ export interface KeyActSettings {
   hasCellsToFill: boolean;
   isSteppedOutOfCells?: boolean;
   doesKeyOpenLinkForm?: boolean;
+  /** Typing in the entry only searches the options its cell holds. */
+  isInFieldOfOptions?: boolean;
 }
 export function focusMoveOfKey(keyEvent: KeyPress): FocusMove | null {
   if (keyEvent.isAltHeld || keyEvent.isRepeat) return null;
@@ -197,15 +201,10 @@ export function formulaKeyActOf(mode: PageMode, keyEvent: KeyPressWithCaret, poi
         typingIn: mode.typingIn,
       };
 }
-export function popupForKey(popup: PopupOverEntry | null, { key, isAltHeld }: Pick<KeyPress, 'key' | 'isAltHeld'>): PopupOverEntry | null {
-  if (popup === null || !isFormulaPopupYetToRest(popup)) return popup;
-  if (key !== 'Enter' || isAltHeld) return null;
-  return popup === 'formulaOfferYetToRest' ? 'formulaOffer' : 'formulaRead';
-}
 export function keyActOf(
   mode: PageMode,
   keyEvent: KeyPressWithCaret,
-  popupOpen: PopupOverEntry | null,
+  popup: PopupOverEntry | null,
   escapeDoes: EscapeInCells,
   {
     sheetsToPointIn,
@@ -215,6 +214,7 @@ export function keyActOf(
     hasCellsToFill,
     isSteppedOutOfCells = false,
     doesKeyOpenLinkForm = false,
+    isInFieldOfOptions = false,
   }: KeyActSettings = {
     sheetsToPointIn: ANY_SHEETS_TO_POINT_IN,
     pointedReference: null,
@@ -223,7 +223,6 @@ export function keyActOf(
     hasCellsToFill: false,
   },
 ): KeyAct | null {
-  let popup = popupForKey(popupOpen, keyEvent);
   let formulaAct = viewOnlyBecause === null ? formulaKeyActOf(mode, keyEvent, pointedReference) : null;
   let isPopupNoteOrNone = popup === null || popup === 'formulaNote';
   let lineBreakActOf = (allowsInList = false): KeyAct | null => {
@@ -250,6 +249,7 @@ export function keyActOf(
   if (formulaAct !== null && (isPopupNoteOrNone || formulaAct.kind !== 'pointAtCells')) return formulaAct;
   let isDropdownList = popup === 'list' || popup === 'listOnRowToCard' || popup === 'listOnOption';
   let isPeopleList = popup === 'peopleList';
+  let takesChipKeys = isPeopleList || (isDropdownList && isInFieldOfOptions);
   let isTimeList = popup === 'timeList';
   let isUpOrDown = keyEvent.key === 'ArrowDown' || keyEvent.key === 'ArrowUp';
   if (keyEvent.isAltHeld && !keyEvent.isShiftHeld && isUpOrDown) {
@@ -342,6 +342,14 @@ export function keyActOf(
           horizontalAlignment: alignment,
         },
       };
+    let stepOfFontSize = isShiftWithoutAlt ? FONT_SIZE_STEP_OF_KEY[keyEvent.key] : undefined;
+    if (stepOfFontSize !== undefined)
+      return {
+        kind: 'formatCells',
+        choice: {
+          stepOfFontSize,
+        },
+      };
     let listKind = mode.kind === 'editing' ? listKindOfShortcut(keyEvent) : undefined;
     if (listKind !== undefined)
       return {
@@ -399,12 +407,7 @@ export function keyActOf(
         return {
           kind: 'takeFormulaOfferRow',
         };
-      if (popup === 'formulaRead')
-        return {
-          kind: 'enterFormulaRead',
-          ...stayPut,
-        };
-      if (popup === 'formulaAsked' || popup === 'formulaArriving')
+      if (popup === 'formulaAsked')
         return {
           kind: 'waitForFormula',
         };
@@ -431,7 +434,7 @@ export function keyActOf(
     }
     if (mode.kind !== 'navigating') return null;
     let isSelectAllKey = lowerKey === 'a' || (isShiftWithoutAlt && keyEvent.key === '8');
-    if (isPeopleList && (isSelectAllKey || keyEvent.key === ' '))
+    if (takesChipKeys && (isSelectAllKey || keyEvent.key === ' '))
       return {
         kind: 'stayInField',
       };
@@ -583,6 +586,8 @@ export function keyActOf(
       return {
         kind: 'shutList',
       };
+  }
+  if (takesChipKeys) {
     if (keyEvent.key === 'Backspace' && (mode.kind === 'navigating' || mode.text === ''))
       return {
         kind: 'removeFromField',
@@ -628,7 +633,7 @@ export function keyActOf(
         };
     }
     let step: KeyStep = keyEvent.key === 'ArrowDown' ? 1 : -1;
-    if (popup === 'formulaOffer' || popup === 'formulaRead') {
+    if (popup === 'formulaOffer') {
       if (isUpOrDown && !keyEvent.isShiftHeld)
         return {
           kind: 'moveInFormulaOffer',
@@ -637,11 +642,6 @@ export function keyActOf(
       if (keyEvent.key === 'Escape')
         return {
           kind: 'waveFormulaOfferOff',
-        };
-      if (keyEvent.key === 'Enter' && popup === 'formulaRead' && commitMove !== null)
-        return {
-          kind: 'enterFormulaRead',
-          ...commitMove,
         };
       if (keyEvent.key === 'Enter')
         return {
@@ -662,11 +662,7 @@ export function keyActOf(
           kind: 'stopAskingForFormula',
         };
     }
-    if (popup === 'formulaArriving' && commitMove !== null)
-      return {
-        kind: 'waitForFormula',
-      };
-    let isFormulaOffered = popup === 'formulaArriving' || popup === 'formulaProposed' || popup === 'formulaToDiscard';
+    let isFormulaOffered = popup === 'formulaProposed' || popup === 'formulaToDiscard';
     if (isFormulaOffered && isUpOrDown && !keyEvent.isShiftHeld)
       return {
         kind: 'moveInFormulaOffer',
@@ -795,14 +791,6 @@ export function keyActOf(
       }
     : null;
 }
-export const withDropWhatIsHeld = (state: PageState): PageTransition => ({
-  state,
-  effects: [
-    {
-      kind: 'dropWhatIsHeld',
-    },
-  ],
-});
 export const ARROW_KEY_MOVES: Partial<Record<string, KeyMove>> = {
   ArrowUp: {
     rowDelta: -1,
@@ -890,6 +878,15 @@ export const movesCaretInEntry = ({ key, isModifierHeld }: Pick<KeyPress, 'key' 
   (isModifierHeld && !MODIFIER_KEYS.has(key)) || ARROW_KEY_MOVES[key] !== undefined || /^(?:Home|End|PageUp|PageDown|F2)$/.test(key);
 export const isSumKey = ({ key, isAltHeld, isModifierHeld }: Pick<KeyPress, 'key' | 'isAltHeld' | 'isModifierHeld'>): boolean =>
   isAltHeld && !isModifierHeld && (key === '=' || key === '≠');
+
+export const FONT_SIZE_STEP_OF_KEY: Partial<Record<string, FontSizeStep>> = {
+  '.': 'bigger',
+  '>': 'bigger',
+  ',': 'smaller',
+  '<': 'smaller',
+};
+
+export const isFontSizeStepAct = (act: KeyAct): boolean => act.kind === 'formatCells' && 'stepOfFontSize' in act.choice;
 export const ANY_SHEETS_TO_POINT_IN: SheetsToPointIn = {
   before: 'another',
   after: 'another',
@@ -925,5 +922,4 @@ export const listKindOfShortcut = ({
 export const isKeyWritingInEntry = (mode: PageMode, keyEvent: KeyPressWithCaret): boolean =>
   formulaKeyActOf(mode, keyEvent, null)?.kind === 'writeInEntry';
 export const doesPopupLetLineBreak = (popup: PopupOverEntry | null, allowsInList: boolean): boolean =>
-  popup === null || popup === 'formulaNote' || (allowsInList && (popup === 'functionList' || isFormulaPopupYetToRest(popup)));
-export const isFormulaPopupYetToRest = (popup: PopupOverEntry | null): boolean => popup === 'formulaOfferYetToRest' || popup === 'formulaReadYetToRest';
+  popup === null || popup === 'formulaNote' || (allowsInList && (popup === 'functionList' ||popup === 'formulaOffer'));

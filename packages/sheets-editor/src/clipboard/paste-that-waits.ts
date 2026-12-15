@@ -1,5 +1,5 @@
 import { withNoEffects } from '../state/transitions.ts';
-import { pasteIntoSelection } from '../state/copy-paste.ts';
+import { pasteIntoRanges } from '../state/copy-paste.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
 import { areaOfPosition, isSameSelection } from '../selection/model.ts';
 import { ownRowOrderOfSheet } from '../model/line-ids.ts';
@@ -8,7 +8,7 @@ import { closeDropdownList } from '../chips/dropdowns.ts';
 import type { WorkbookReads } from '../model/workbook.ts';
 import type { PageState, PasteThatWaits } from '../state/initial-state.ts';
 import type { PageTransition } from '../state/transitions.ts';
-import type { PasteThatWaitsAnswered } from '../state/event-reducer.ts';
+import type { PageContext, PasteThatWaitsAnswered } from '../state/event-reducer.ts';
 import type { CharactersNotSeen } from '../i18n/sheet-messages.ts';
 /** A run of characters in a text, and where it starts. */
 export interface RunInText {
@@ -39,7 +39,7 @@ export interface PasteThatWaitsShown {
 }
 export function settlePasteThatWaits(
   state: PageState,
-  reads: WorkbookReads,
+  context: Pick<PageContext, 'reads' | 'isPolishOn'>,
   { nth, isToBePasted }: PasteThatWaitsAnswered,
 ): PageTransition {
   let pasteThatWaits = state.pasteThatWaits;
@@ -48,7 +48,7 @@ export function settlePasteThatWaits(
     ...state,
     pasteThatWaits: null,
   };
-  return isToBePasted ? pasteIntoSelection(stateFreed, reads, pasteThatWaits.chosen, pasteThatWaits.toBeShown) : withNoEffects(stateFreed);
+  return isToBePasted ? pasteIntoRanges(stateFreed, context, pasteThatWaits.chosen, pasteThatWaits.toBeShown) : withNoEffects(stateFreed);
 }
 export function unseenPiecesMatching(runs: RunInText[], pattern: RegExp, spelled: string | null): UnseenPiece[] {
   let matches = runs.flatMap(

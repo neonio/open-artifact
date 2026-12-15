@@ -12,6 +12,8 @@ interface PageFileDropProps {
   /** The control the keyboard reaches the page's file picker through. */
   wayInByKeyboard: React.RefObject<HTMLElement | null>;
   onDropped: (fileOrWhy: FileOrWhyNotRead) => void;
+  /** Of several files dropped at once, takes a table file (CSV or TSV, then Excel) before the first. */
+  isTablePreferred?: boolean;
 }
 export function useIsDraggingInPage() {
   let [isDraggingInPage, setDraggingInPage] = React.useState(false);
@@ -30,7 +32,7 @@ export function useIsDraggingInPage() {
   }, [pageWindow]);
   return isDraggingInPage;
 }
-export function PageFileDrop({ isTaken, wayInByKeyboard, onDropped }: PageFileDropProps) {
+export function PageFileDrop({ isTaken, wayInByKeyboard, onDropped, isTablePreferred }: PageFileDropProps) {
   let isDraggingInPage = useIsDraggingInPage();
   let { dragState } = useDropZone({
     scope: 'page',
@@ -39,9 +41,12 @@ export function PageFileDrop({ isTaken, wayInByKeyboard, onDropped }: PageFileDr
       mode: 'external',
       control: wayInByKeyboard,
     },
-    onFiles: ({ accepted: [file], notices }: DroppedFiles) => {
+    onFiles: ({ accepted: [file], rejections, notices }: DroppedFiles) => {
+      let filesDropped = file === undefined ? [] : [file, ...rejections.map((rejection) => rejection.file)];
+      let tableFile = filesDropped.find((dropped) => hasSheetExtension(dropped, ['.csv', '.tsv'])) ?? filesDropped.find(isExcelFileName);
+      let fileTaken = (isTablePreferred ? tableFile : undefined) ?? file;
       let isFolder = notices.some(({ code }) => code === 'folder-not-allowed');
-      onDropped(file ?? (isFolder ? 'folder' : 'notRead'));
+      onDropped(fileTaken ?? (isFolder ? 'folder' : 'notRead'));
     },
   });
   return <div className="pointer-events-none fixed inset-0" style={{
@@ -49,5 +54,6 @@ export function PageFileDrop({ isTaken, wayInByKeyboard, onDropped }: PageFileDr
     }}><DropZone.Overlay dragState={dragState} /></div>;
 }
 export const isExcelFileName = (value: Pick<File, 'name'>) => hasSheetExtension(value, EXCEL_FILE_EXTENSIONS);
+export const isUnimportableFile = (file: Pick<File, 'name'>) => hasSheetExtension(file, ['.svg', '.html', '.htm', '.json']);
 export const canTakeDroppedFile = (state: PageView) =>
   state.viewOnlyBecause === null && !isModalOpen(state) && state.menu === null && state.ownFilterList === null && !state.isUnfinishedFormulaOpen;

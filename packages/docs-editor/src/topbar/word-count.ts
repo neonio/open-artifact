@@ -10,7 +10,7 @@
 import type { Node as PMNode } from 'prosemirror-model';
 import type { EditorState } from 'prosemirror-state';
 import { liveKind } from '../code/languages.ts';
-import { schema } from '../editor/schema.ts';
+import { isBreakNode, schema } from '../editor/schema.ts';
 
 export interface TextCount {
   words: number;
@@ -88,7 +88,7 @@ const textCount = (text: string): TextCount => ({ words: countWords(text), chara
 /** A piece of the tab as it reads: text at a place, a chip's words (taken whole), or a break between lines. */
 type Piece = { kind: 'text'; text: string; at: number } | { kind: 'chip'; text: string; at: number; size: number } | { kind: 'break' };
 
-const proposed = (node: PMNode): boolean => node.attrs.suggestOp === 'ins' || node.marks.some(mark => mark.type === schema.marks.suggestIns);
+const proposed = (node: PMNode): boolean => (node.attrs.suggestOp === 'ins' && !isBreakNode(node)) || node.marks.some(mark => mark.type === schema.marks.suggestIns);
 const drawn = (node: PMNode): boolean => node.type === schema.nodes.codeBlock && liveKind(node.attrs.language as string | null) !== null;
 const overlaps = (spans: readonly Span[], from: number, to: number): boolean => spans.some(span => span.from < to && span.to > from);
 

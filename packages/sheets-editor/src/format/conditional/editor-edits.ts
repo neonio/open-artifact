@@ -161,7 +161,7 @@ export function rangesOfAreas(reads: WorkbookReads, sheetId: SheetId, areas: Cel
         ];
   });
   let isEveryAreaInRange = otherRanges.length + 1 === areas.length;
-  let isOverRangeLimit = areas.length > reads.limitsOfConditionalFormats().mostRangesInAConditionalFormat;
+  let isOverRangeLimit = areas.length > reads.limits.mostRangesInAConditionalFormat;
   return firstRange === undefined || !isEveryAreaInRange || isOverRangeLimit ? null : [firstRange, ...otherRanges];
 }
 export function rangesFromA1Text(reads: WorkbookReads, sheetId: SheetId, a1Text: string): RangeCorners[] | null {
@@ -239,7 +239,7 @@ export function conditionWithTypedField(
     return 'count' in condition && number !== null
       ? {
           ...condition,
-          count: Math.min(number, reads.limitsOfConditionalFormats().largestCountInACondition),
+          count: Math.min(number, reads.limits.largestCountInACondition),
         }
       : null;
   }
@@ -590,7 +590,7 @@ export function actInRuleEditor(
     };
     let textToRead = action.field.endsWith('.text')
       ? Array.from(action.text.replace(controlCharacterPattern, ''))
-          .slice(0, reads.limitsOfConditionalFormats().longestTextOfAConditionInCharacters)
+          .slice(0, reads.limits.longestTextOfAConditionInCharacters)
           .join('')
       : action.text;
     let typedRule = ruleWithTypedField(beingEdited, action.field, textToRead);
@@ -694,7 +694,7 @@ export function actInRuleEditor(
         }
       : null;
   if (action.kind === 'addTest') {
-    let { mostTestsInAConditionalFormat: mostTests } = reads.limitsOfConditionalFormats();
+    let { mostTestsInAConditionalFormat: mostTests } = reads.limits;
     return ruleWhere === null || table === null || testBeingAdded !== null || ruleWhere.effect.allOf.length >= mostTests
       ? withNoEffects(state)
       : withEditor({

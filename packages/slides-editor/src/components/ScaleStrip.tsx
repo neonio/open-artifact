@@ -4,6 +4,7 @@
  * step it.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { useEffect, useId, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactNode } from 'react';
 import { Check, X } from 'lucide-react';
 import { announce } from '@openartifactsai/editor-kit';
@@ -35,7 +36,7 @@ export function ScaleStrip(): ReactNode {
   const { factor, limits, target } = session;
   const shown = typed && typed.at === factor ? typed.text : formatScale(factor);
   const invalid = typed !== null && typed.at === factor && !scaleInRange(parseScaleInput(typed.text, target.box.w), limits);
-  const range = `Type a scale from ${formatScale(limits.min)} to ${formatScale(limits.max)}`;
+  const range = uiFormat`Type a scale from ${formatScale(limits.min)} to ${formatScale(limits.max)}`;
 
   const onChange = (text: string): void => {
     const next = parseScaleInput(text, target.box.w);
@@ -88,13 +89,13 @@ export function ScaleStrip(): ReactNode {
   };
 
   return (
-    <Card role="toolbar" aria-label="Scale" className="h-10 gap-1 px-1" onBlur={onBlur} {...{ [SCALE_STRIP_ATTRIBUTE]: '' }}>
+    <Card role="toolbar" aria-label={uiText('Scale')} className="h-10 gap-1 px-1" onBlur={onBlur} {...{ [SCALE_STRIP_ATTRIBUTE]: '' }}>
       <label className="flex items-center gap-2 pl-2 text-[13px]">
-        <span>Scale</span>
+        <span>{uiText('Scale')}</span>
         <input
           ref={input}
           value={shown}
-          aria-label="Scale"
+          aria-label={uiText('Scale')}
           aria-describedby={hint}
           aria-invalid={invalid || undefined}
           title={invalid ? range : undefined}
@@ -107,16 +108,16 @@ export function ScaleStrip(): ReactNode {
         />
       </label>
       <span id={hint} className="sr-only">
-        A percentage, a multiple such as 1.5x, or a width in px. The arrow keys step by 1%, with Shift by 10%. Enter keeps the scale, Escape puts it back.
+        {uiText('A percentage, a multiple such as 1.5x, or a width in px. The arrow keys step by 1%, with Shift by 10%. Enter keeps the scale, Escape puts it back.')}
       </span>
       <ChromeDivider />
-      <Tip label="Done" shortcut="↵">
-        <ChromeButton square aria-label="Done" disabled={invalid} onClick={keepScale}>
+      <Tip label={uiText('Done')} shortcut={'\u21b5'}>
+        <ChromeButton square aria-label={uiText('Done')} disabled={invalid} onClick={keepScale}>
           <Check className="size-4" />
         </ChromeButton>
       </Tip>
-      <Tip label="Cancel" shortcut="Esc">
-        <ChromeButton square aria-label="Cancel" onClick={cancelScale}>
+      <Tip label={uiText('Cancel')} shortcut="Esc">
+        <ChromeButton square aria-label={uiText('Cancel')} onClick={cancelScale}>
           <X className="size-4" />
         </ChromeButton>
       </Tip>

@@ -1,3 +1,4 @@
+import { playbackRef, usingPreview } from '../footage/files.ts';
 /**
  * A scene that plays a stretch of one uploaded video in the clip form (`clipSceneForm`), read from the documents
  * as the store holds them now, with the video's own length once a `<video>` has read it.
@@ -13,7 +14,7 @@ import {
   isAssetDocument,
   isModuleDocument,
   moduleDocumentPath,
-  parseAssetReference,
+  parseFilmAsset,
   sceneModuleName,
   type ClipSceneForm,
   type ClipSceneTexts,
@@ -45,8 +46,9 @@ export function sceneClip(sceneId: string | null, documents: FilmDocuments = fil
     return isAssetDocument(document) ? document : null;
   };
   const form = clipSceneForm(module, sceneId, (name) => asset(name)?.mime);
-  const ref = form === null ? '' : parseAssetReference(asset(form.asset)?.ref);
-  if (form === null || ref === '') return null;
+  const clip = form && parseFilmAsset(form.asset, asset(form.asset));
+  if (!form || !clip) return null;
+  const ref = playbackRef(clip);
   return { form, ref, texts: { scenes, module, recut: moduleText(documents, RECUT_MODULE) } };
 }
 
@@ -70,12 +72,21 @@ const PROBE_MS = 10_000;
 const useLengths = create<{ byRef: Readonly<Record<string, number | null>> }>()(() => ({ byRef: {} }));
 const probing = new Set<string>();
 
+export function resetClipLength(ref: string): void {
+  const byRef = { ...useLengths.getState().byRef };
+  delete byRef[ref];
+  useLengths.setState({ byRef });
+  probe(ref);
+}
+
 function probe(ref: string): void {
   if (probing.has(ref) || ref in useLengths.getState().byRef) return;
   const url = assetUrl(ref);
   const settle = (seconds: number | null): void => {
     probing.delete(ref);
-    useLengths.setState((state) => ({ byRef: { ...state.byRef, [ref]: seconds !== null && Number.isFinite(seconds) && seconds > 0 ? seconds : null } }));
+    useLengths.setState((state) => ({
+      byRef: { ...state.byRef, [ref]: seconds !== null && Number.isFinite(seconds) && seconds > 0 ? seconds : null },
+    }));
   };
   if (url === null || typeof document === 'undefined') {
     settle(null);
@@ -92,7 +103,7 @@ function probe(ref: string): void {
     video.load();
     settle(seconds);
   }
-  video.addEventListener('loadedmetadata', () => finish(video.duration), { once: true });
+  video.addEventListener('loadedmetadata', () => finish(video.duration + (usingPreview(ref)?.at ?? 0)), { once: true });
   video.addEventListener('error', () => finish(null), { once: true });
   video.src = url;
 }

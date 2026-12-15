@@ -210,3 +210,18 @@ test('the path rules and the viewer choice of the protocol', () => {
   // Only a service with no viewer at all has none for it.
   assert.equal(webShareViewerFor('0.26.0', []), null);
 });
+
+test('the pictures of annotated comments stay home with the comments, and count as comments left out', () => {
+  const root = folder({
+    'project/deck.json': '{"slides":[]}',
+    '_comments/m_0123456789/marked.png': 'PNG',
+    '_comments/m_0123456789/thumb.webp': 'WEBP',
+    'project/_comments/x.txt': 'a folder of that name deeper down is content',
+  });
+  const listing = listSharedFiles(root);
+  assert.deepEqual(listing.files.map((f) => f.path), ['project/_comments/x.txt', 'project/deck.json']);
+  assert.equal(listing.leftOut.comments, true, 'pictures without comments.json still say comments were left out');
+  const empty = folder({ 'project/deck.json': '{}' });
+  mkdirSync(join(empty, '_comments', 'm_1'), { recursive: true });
+  assert.equal(listSharedFiles(empty).leftOut.comments, false, 'an empty folder left behind is not comments');
+});

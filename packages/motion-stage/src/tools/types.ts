@@ -1,5 +1,6 @@
 import type { BandTrack, PlaySeconds, ScoreTempo } from '@openartifactsai/motion-core';
 import type { ConsoleLevel, ErrorPhase, RenderMode, StageMeta } from '../protocol.ts';
+import type { FlashScan } from './flash-spans.ts';
 
 /** The global the tools page sets: `window.filmTools`. */
 export const TOOLS_GLOBAL = 'filmTools';
@@ -31,6 +32,10 @@ export type ToolsLoad = ToolsLoaded | ToolsFailed;
 export interface ToolsFrameOptions {
   /** Times the film's own size: 0.5 makes a 960 × 540 PNG of a 1080p film. 1 by default. */
   scale?: number;
+  /** Check the frame for faults a look reports (text over text, empty cards…); they come in the console log. */
+  check?: boolean;
+  /** With `check`: the moments still to draw after this one. */
+  toDraw?: number[];
 }
 
 /** The stage's console and the film's errors since the last load, in order. */
@@ -83,5 +88,18 @@ export interface FilmTools {
   scoreReport(): ScoreReport | null;
   /** The band's levels scene by scene; null for a score with no band, before a load, or when they cannot be measured. */
   soundLevels(): Promise<SceneLevels[] | null>;
+  sound():Promise<{levels:SceneLevels[]|null;faults:string[]}>;
+  /** Long holds during narration in the interior of a film. */
+  holds(waitMs:number):Promise<string[]>;
   consoleLog(): ToolsLogLine[];
+  /**
+   * Scans the film for flashing for at most `waitMs` (20 s at the most), near `first` (played seconds) first when given:
+   * where it first flashes too fast, whether the whole film was scanned, and how many pictures were looked at.
+   */
+  flashes(waitMs: number, options?: { first?: number }): Promise<FlashScan>;
+  /**
+   * For a film that draws with the motifs, reads how it uses its frame from start to end, for at most `waitMs`: what
+   * it finds comes in the console log. Null for any other film; `done` false where time ran out first.
+   */
+  space(waitMs: number): Promise<{ done: boolean; frames: number } | null>;
 }

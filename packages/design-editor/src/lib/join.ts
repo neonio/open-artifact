@@ -3,21 +3,22 @@
  * where kept-in-place layers centre, and what the editor says.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { isLockedObject, type Canvas, type Rect } from '@openartifactsai/design-core';
 
 /** What a loose object is called in messages. */
 export type JoinNoun = 'image' | 'note' | 'piece';
 
-export const JOIN_FAILED = 'Couldn’t move. Nothing changed.';
+export const JOIN_FAILED = uiText('Couldn\u2019t move. Nothing changed.');
 
 export const joinMessages = {
-  pieceCount: (count: number) => `Nothing moved. This piece holds ${count} elements. A piece with one element can join an artboard.`,
-  nothing: (noun: JoinNoun) => `Nothing moved. This ${noun} has nothing that can go into an artboard.`,
-  stuck: (noun: JoinNoun) => `Nothing moved. The ${noun} couldn’t leave the canvas.`,
-  moved: (name: string) => `Moved into ${name}`,
+  pieceCount: (count: number) => uiFormat`Nothing moved. This piece holds ${count} elements. A piece with one element can join an artboard.`,
+  nothing: (noun: JoinNoun) => uiFormat`Nothing moved. This ${noun} has nothing that can go into an artboard.`,
+  stuck: (noun: JoinNoun) => uiFormat`Nothing moved. The ${noun} couldn\u2019t leave the canvas.`,
+  moved: (name: string) => uiFormat`Moved into ${name}`,
   /** An element dragged (or its layers row) onto another artboard. */
-  movedTo: (name: string) => `Moved to ${name}`,
-  copiedTo: (name: string) => `Copied to ${name}`,
+  movedTo: (name: string) => uiFormat`Moved to ${name}`,
+  copiedTo: (name: string) => uiFormat`Copied to ${name}`,
 };
 
 /** Loose objects on the canvas: notes, and pieces (frameless artboards). */
@@ -29,6 +30,7 @@ export interface LooseObjects {
 /** True when everything dragged is a note or a piece, and something is. */
 export function allLoose(canvas: Canvas, members: LooseObjects): boolean {
   if (!members.boards.length && !members.notes.length) return false;
+  if (members.notes.some(id => canvas.notes[id]?.kind === 'section')) return false;
   return members.boards.every((path) => canvas.boards[path]?.frameless === true);
 }
 

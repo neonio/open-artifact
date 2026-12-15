@@ -18,6 +18,8 @@ import { useVersions } from '../versions/store.ts';
 import { SLOW_CHECK_MS, agentUndoWriting, sayingOnce, makeAgentChangeStep, type AgentStep, type StepPorts } from './step.ts';
 import { readStoredFilm, TurnWatcher, type StoredFilm, type TurnClock } from './turns.ts';
 import * as words from './words.ts';
+import { whenReady } from '../edit-tools/when-ready.ts';
+import * as toolWords from '../edit-tools/words.ts';
 
 /** After the film is written back, the focus stays on Play this long (the film redraws under it). */
 export const PLAY_FOCUS_MS = 20_000;
@@ -54,6 +56,13 @@ async function readWholeStore(): Promise<StoredFilm> {
 }
 
 const read = (): ReturnType<typeof readStoredFilm> => readStoredFilm(readWholeStore, clock);
+
+/** The film is saved as far as the page can tell (or the page is offline, which the undo then says): the Undo button may act. */
+function undoReady(): boolean {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return true;
+  const { status, live } = filmSaveState();
+  return live && (status === 'ready' || status === 'readonly');
+}
 
 /** Why nothing may be written back now, or `null`. */
 function busy(watcher: TurnWatcher, unoffered: () => boolean): string | null {
@@ -152,15 +161,10 @@ export function startAgentUndo(): () => void {
         onClick: (event) => {
           button = event.currentTarget;
           stopSlow();
-          stopSlow = clock.after(SLOW_CHECK_MS, () => toast.update(id, { actionProps: { children: words.CHECKING, 'aria-busy': true } }));
-          void current.step.press().then((why) => {
-            stopSlow();
-            if (shown?.id !== id) {
-              if (why !== null) say(why);
-              return;
-            }
-            toast.update(id, { description: why ?? undefined, actionProps: { children: words.UNDO } });
-          });
+          // The button waits while the film is still saving, then acts.
+          const waited = !undoReady();
+          if (waited) toast.update(id, { actionProps: { children: toolWords.UPDATING_ANIMATION, 'aria-busy': true } });
+          stopSlow = whenReady(undoReady, () => run(waited));
         },
       },
       onClose: () => {
@@ -168,6 +172,18 @@ export function startAgentUndo(): () => void {
         if (offer === current) offer = null;
       },
     });
+    const run = (waited: boolean): void => {
+      if (waited) toast.update(id, { actionProps: { children: words.UNDO } });
+      stopSlow = clock.after(SLOW_CHECK_MS, () => toast.update(id, { actionProps: { children: words.CHECKING, 'aria-busy': true } }));
+      void current.step.press().then((why) => {
+        stopSlow();
+        if (shown?.id !== id) {
+          if (why !== null) say(why);
+          return;
+        }
+        toast.update(id, { description: why ?? undefined, actionProps: { children: words.UNDO } });
+      });
+    };
     shown = { offer: current, id, checking: () => stopSlow() };
   };
 

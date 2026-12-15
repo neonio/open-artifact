@@ -3,6 +3,7 @@ import type { StockKind } from '@openartifactsai/sheets-core/stock-charts';
 import { cachedSelectedArea } from '../presence/selections.ts';
 import { unionOfAreas, areaGrownOverMerges, selectedArea, type CellArea, type CellPosition } from '../selection/model.ts';
 import { reportErrorSoftly } from '../engine/loader.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
 import type { CellId, PlacementOnGrid, WorkbookReads } from '../model/workbook.ts';
 import type { LineIndex } from '../model/line-ids.ts';
 import type { ChangeByAgent, CellsChanged } from '../state/initial-state.ts';
@@ -40,6 +41,8 @@ interface ChangeHeld {
 export interface ChangesByAgentTracker
   extends Pick<ConnectionListeners, 'streamChanged' | 'editByAgentStreamed' | 'editsOfOthersMade' | 'caughtUpByLoad'> {
   onChanged(listener: (changes: ChangeArrivedFromAgent[]) => void): () => void;
+  /** Hears of a connected table the viewer's own edits added, by the sheet it is on. */
+  onConnectedTableAdded(listener: (sheetId: SheetId) => void): () => void;
 }
 /** How the agent's making of a chart came out: the chart added, or why none was. */
 export type ChartOutcomeOfAgent =
@@ -303,9 +306,9 @@ export function linesKeepTheirOrder(before: LineIndex, after: LineIndex): boolea
   return true;
 }
 export function isSameCellInput(before: CellContents | undefined, after: CellContents | undefined): boolean {
-  if (before === undefined || before.input.kind !== after?.input.kind) return false;
+  if (before === void 0 || before.input.kind !== after?.input.kind) return !1;
   if ('value' in before.input && 'value' in after.input) return before.input.value === after.input.value;
-  return JSON.stringify(before.input) === JSON.stringify(after.input) && before.dropdownOption?.label === after.dropdownOption?.label;
+  return JSON.stringify(before.input) === JSON.stringify(after.input) && labelsOfChangesKey(before) === labelsOfChangesKey(after);
 }
 export function listCellsChangedBetween(before: WorkbookReads, after: WorkbookReads): CellId[] | null {
   let changed: CellId[] = [];
@@ -522,8 +525,10 @@ export function placesChangedByRevision(
   if (changedPlaces === null) return [inPlace];
   let inSameSheet = changedPlaces.filter((changedPlace) => changedPlace.place?.sheetId === place?.sheetId);
   let candidates = isOfLayoutAlone || inSameSheet.length === 0 ? changedPlaces : inSameSheet;
-  let mostRowsFilled = Math.max(...candidates.map(({ rowsFilled }) => rowsFilled));
-  let mostFilled = candidates.find(({ rowsFilled }) => rowsFilled === mostRowsFilled);
+  let onEmptySheets = candidates.filter(({ place }) => place !== null && before.cellsHeldByRow(place.sheetId).size === 0);
+  let preferred = onEmptySheets.length > 0 ? onEmptySheets : candidates;
+  let mostRowsFilled = Math.max(...preferred.map(({ rowsFilled }) => rowsFilled));
+  let mostFilled = preferred.find(({ rowsFilled }) => rowsFilled === mostRowsFilled);
   let isAllInSameSheet = inSameSheet.length === candidates.length && place?.cells !== null;
   if (mostFilled === undefined) return [inPlace];
   let rowCountOfSheet = (workbook: WorkbookReads) =>
@@ -585,6 +590,7 @@ export function createChangesByAgentTracker(
   let editsStreamed = new Map<number, EditStreamed>();
   let changes: ChangeArrivedFromAgent[] = [];
   let listeners = new Set<(changes: ChangeArrivedFromAgent[]) => void>();
+  let tableAddedListeners = new Set<(sheetId: SheetId) => void>();
   let notifyListener = (listener: (changes: ChangeArrivedFromAgent[]) => void) => {
     try {
       listener(changes);
@@ -599,8 +605,7 @@ export function createChangesByAgentTracker(
     await wait(fadeBeginsAtMs + AGENT_CHANGE_FADE_MS - nowMs());
     let hasFaded = (change: ChangeArrivedFromAgent) => change.fadeBeginsAtMs !== null && change.fadeBeginsAtMs <= fadeBeginsAtMs;
     if (!changes.some(hasFaded)) return;
-    changes = changes.filter((change) => !hasFaded(change));
-    if (held !== null && hasFaded(held.change)) held = null;
+    if (((changes = changes.filter((change) => !hasFaded(change))), held !== null && hasFaded(held.change))) held = null;
     listeners.forEach(notifyListener);
   };
   let startHeldFade = () => {
@@ -622,8 +627,7 @@ export function createChangesByAgentTracker(
     listeners.forEach(notifyListener);
   };
   let showHeldAfterMaxWait = async (change: ChangeArrivedFromAgent): Promise<void> => {
-    await wait(AGENT_CHANGE_MAX_WAIT_MS);
-    if (held?.change === change) showHeld();
+    if ((await wait(AGENT_CHANGE_MAX_WAIT_MS), held?.change === change)) showHeld();
   };
   agentActivity.onChanged(() => {
     if (!agentActivity.isWorking()) showHeld();
@@ -631,34 +635,39 @@ export function createChangesByAgentTracker(
   let tracker: ChangesByAgentTracker = {
     streamChanged: () => editsStreamed.clear(),
     editByAgentStreamed(revision, isOfViewer, isOfLayoutAlone) {
-      editsStreamed.set(revision, {
-        isOfViewer,
-        isOfLayoutAlone,
-        streamedAtMs: nowMs(),
-      });
-      if (!isOfLayoutAlone) showHeld();
+      if (
+        (editsStreamed.set(revision, {
+          isOfViewer,
+          isOfLayoutAlone,
+          streamedAtMs: nowMs(),
+        }),
+        !isOfLayoutAlone)
+      )
+        showHeld();
     },
     caughtUpByLoad({ revisionBefore, revision, before, after }: CaughtUpByLoad) {
       let streamedInLoad = Array.from(editsStreamed).filter(
         ([streamedRevision]) => streamedRevision > revisionBefore && streamedRevision <= revision,
       );
       if (streamedInLoad.length < revision - revisionBefore) return;
-      editsStreamed.set(revision, {
-        isOfViewer: streamedInLoad.every(([, { isOfViewer }]) => isOfViewer),
-        isOfLayoutAlone: streamedInLoad.every(([, { isOfLayoutAlone }]) => isOfLayoutAlone),
-        streamedAtMs: Math.min(...streamedInLoad.map(([, { streamedAtMs }]) => streamedAtMs)),
-      });
-      tracker.editsOfOthersMade(
-        [
-          {
-            revision,
-            placeChanged: null,
-          },
-        ],
-        before,
-        after,
-      );
-      if (held?.change.revision !== revision)
+      if (
+        (editsStreamed.set(revision, {
+          isOfViewer: streamedInLoad.every(([, { isOfViewer }]) => isOfViewer),
+          isOfLayoutAlone: streamedInLoad.every(([, { isOfLayoutAlone }]) => isOfLayoutAlone),
+          streamedAtMs: Math.min(...streamedInLoad.map(([, { streamedAtMs }]) => streamedAtMs)),
+        }),
+        tracker.editsOfOthersMade(
+          [
+            {
+              revision,
+              placeChanged: null,
+            },
+          ],
+          before,
+          after,
+        ),
+        held?.change.revision !== revision)
+      )
         for (let [streamedRevision, streamed] of streamedInLoad) editsStreamed.set(streamedRevision, streamed);
     },
     editsOfOthersMade(edits: EditOfAnother[], before: WorkbookReads | null, after: WorkbookReads) {
@@ -668,6 +677,17 @@ export function createChangesByAgentTracker(
       let largestCellCount = 0;
       let hasNewMark: boolean | null = null;
       let areAllStreamed = edits.every(({ revision }) => editsStreamed.has(revision));
+      let tableAddedOn =
+        edits.every(({ revision }) => editsStreamed.get(revision)?.isOfViewer === true) && before !== null
+          ? lastConnectedTableAdded(before, after)
+          : undefined;
+      if (tableAddedOn !== undefined)
+        for (let listener of tableAddedListeners)
+          try {
+            listener(tableAddedOn);
+          } catch (error) {
+            reportErrorSoftly(error, 'changesByAgent');
+          }
       for (let { revision, placeChanged } of edits) {
         let streamed = editsStreamed.get(revision);
         for (let streamedRevision of editsStreamed.keys()) if (streamedRevision <= revision) editsStreamed.delete(streamedRevision);
@@ -710,8 +730,7 @@ export function createChangesByAgentTracker(
         });
         let isInRun = streamed.streamedAtMs < holdEndsAtMs || hasNewMark !== null;
         if (!isInRun) runSince = revision;
-        hasNewMark = firstChange !== undefined;
-        if (firstChange === undefined) continue;
+        if (((hasNewMark = firstChange !== undefined), firstChange === undefined)) continue;
         for (let groupCells of [firstChange, ...inOtherSheets].flatMap(
           ({ cells, groupsApart }) => groupsApart ?? [cells],
         )) {
@@ -752,10 +771,9 @@ export function createChangesByAgentTracker(
           fadeBeginsAtMs: fadeAtMs,
         });
       if (fadingChanges.length > 0) fadeOutAt(fadeAtMs);
-      changes = [...changes, ...fadingChanges];
-      if (lastChange !== undefined && agentActivity.isWorking()) {
+      if (((changes = [...changes, ...fadingChanges]), lastChange !== undefined && agentActivity.isWorking())) {
         let lastHeld = {
-          ...lastChange,
+          ...lastChange!,
           fadeBeginsAtMs: null,
         };
         held = {
@@ -782,9 +800,12 @@ export function createChangesByAgentTracker(
       listeners.forEach(notifyListener);
     },
     onChanged(listener) {
-      listeners.add(listener);
-      if (changes.length > 0) notifyListener(listener);
+      if ((listeners.add(listener), changes.length > 0)) notifyListener(listener);
       return () => void listeners.delete(listener);
+    },
+    onConnectedTableAdded(listener) {
+      tableAddedListeners.add(listener);
+      return () => void tableAddedListeners.delete(listener);
     },
   };
   return tracker;
@@ -887,16 +908,25 @@ export const CLUSTER_NEIGHBOUR_OFFSETS: [rowOffset: number, columnOffset: number
   ],
 );
 export const MAX_CHANGED_CELL_CLUSTERS = 64;
+export const labelsOfChangesKey = (cell: CellContents): string =>
+  JSON.stringify(dropdownOptionsOfCell(cell).map(({ label }) => label));
 export const didCellInputChange =
   (before: WorkbookReads, after: WorkbookReads) =>
   (cellId: CellId): boolean => {
     let [cellBefore, cellAfter] = [before.cellOf(cellId), after.cellOf(cellId)];
     if (cellBefore === cellAfter || JSON.stringify(cellBefore?.input) === JSON.stringify(cellAfter?.input)) return false;
-    return cellAfter?.formulaText === undefined || cellAfter.formulaText !== cellBefore?.formulaText;
+    return cellAfter?.formulaText === void 0 || cellAfter.formulaText !== cellBefore?.formulaText;
   };
 export const MAX_CHANGED_CELLS_LISTED = 1e4;
 export const linesKeptUpToLast = (before: LineIndex, after: LineIndex): boolean =>
   linesKeepTheirOrder(before, after) && after.idAt(before.count - 1) === before.idAt(before.count - 1);
+/** The last sheet in sight that holds a connected table now but did not before. */
+export const lastConnectedTableAdded = (before: WorkbookReads, after: WorkbookReads): SheetId | undefined =>
+  after
+    .listSheets()
+    .filter(({ isHidden }) => !isHidden)
+    .map(({ sheetId }) => sheetId)
+    .findLast((sheetId) => after.connectedTableIn(sheetId) !== null && before.connectedTableIn(sheetId) === null);
 export const chartAskKindWord = (chartKind: StockKind | 'any', isTyped: boolean, hasSuggestions: boolean): ChartAskKindWord =>
   isTyped ? 'typed' : chartKind === 'any' ? 'quick' : hasSuggestions ? 'suggested' : 'plain_kind';
 export const CHART_END_WORDS: Record<'full' | 'codeRefused' | 'notMade', ChartEndWord> = {

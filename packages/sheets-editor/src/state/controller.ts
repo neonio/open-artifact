@@ -3,13 +3,14 @@ import type { CellContents, CellsToCopyAnswer, CopiedValues, IdRun, ReadXlsxFile
 import type { CellId, WorkbookReads } from '../model/workbook.ts';
 import type { WholeCellFormat } from '../model/cell-format.ts';
 import type { CellArea, CellPosition } from '../selection/model.ts';
+import type { GridPoint } from '../grid/geometry.ts';
 import type { LineSpan } from '../model/line-ids.ts';
 import type { PageState, ScrollsForLessRoom } from './initial-state.ts';
 import type { ChartCardOpening, WhyNothingToChart } from '../selection/table-select.ts';
 import type { EditsDropped } from '../store/workbook-sync.ts';
 import type { ChartNodesCopiedFor, OwnFiltersBroughtBack, PageEvent } from './event-reducer.ts';
 import type { OwnViewShownAsApplied } from '../tables/filter-messages.ts';
-import type { PageEffect, PageTransition } from './transitions.ts';
+import type { ActOnceLeftEffect, PageEffect, PageTransition } from './transitions.ts';
 import type { CauseOfWorkbookChange, OpenedWorkbook } from '../engine/worker-workbook.ts';
 import type { askToDescribeChartsForXlsx, ChartsForXlsx } from '../export/xlsx-chart-descriptions.ts';
 import type { AgentSampler, createAgentSampler } from '../agent/sampling.ts';
@@ -24,11 +25,11 @@ import { cellTextLinks } from '../links/text-links.ts';
 import { drawnFormatsOf } from '../format/conditional/drawn-looks.ts';
 import { shownHorizontalAlignment } from '../format/toolbar-choices.ts';
 import { textColorNameOf } from '../grid/view-boxes.ts';
-import { lowerBoundIndex, ownRowOrderOfSheet } from '../model/line-ids.ts';
+import { lowerBoundIndex } from '../model/line-ids.ts';
 import { createViewGlide } from '../grid/view-glide.ts';
 import { chartEditOutcome } from '../charts/chart-edits.ts';
 import { hideWordsOffered } from '../editor/words-offered.ts';
-import { selectionToQueue, isSelectionLostByAnswer } from './edit-answers.ts';
+import { selectionToQueue } from './edit-answers.ts';
 import { actThatMayLoseFormulas } from '../formulas/lost-formulas.ts';
 import { isCellHistoryAwaiting } from '../history/cell-history.ts';
 import { isEffectAnEdit } from './edit-refusals.ts';
@@ -37,53 +38,51 @@ import { peopleListOffersAgent, selectionForAskingAgent } from '../chips/people-
 import { hasUnsavedDropdownEdits } from '../chips/dropdown-pane-edits.ts';
 import { hasRulesPaneWorkInProgress, hasRulesPaneRefusedRules } from '../format/conditional/pane-reducer.ts';
 import { isWorkbookSettingChanged } from '../ui/locale-time-zone-pick.ts';
-import { maxScrollWithFloats, clampBetween, cellsAreaWidth, cellsAreaHeight } from '../grid/geometry.ts';
+import { isAnyTableRefreshAsked } from '../export/xlsx-saved-notice.ts';
+import { maxScrollWithFloats, clampBetween, cellsAreaWidth, cellsAreaHeight, hitTestGrid } from '../grid/geometry.ts';
 import { isViewFreeToFollow } from '../agent/follow-agent.ts';
 import { viewForLateMessage, stampWhatPointerWasOver } from '../selection/pointer.ts';
 import { doesEntryEndAtOnce } from '../editor/entries-answered-later.ts';
-import { hasRowsAskEndedWhereBegun, ownFiltersBeforeRowsTry } from '../tables/rows-asked-for.ts';
-import { wasOwnFilterTryUndone, ownFiltersBeforeTry } from '../tables/own-filter-tries.ts';
-import { explainErrorCellsAhead, errorsToTellOfSelection } from '../formulas/errors-to-tell.ts';
-import { isSameCell, selectedArea } from '../selection/model.ts';
+import { ownFiltersBeforeRowsTry } from '../tables/rows-asked-for.ts';
+import { ownFiltersBeforeTry } from '../tables/own-filter-tries.ts';
+import { explainErrorCellsAhead, errorsToTellOfSelection, hiddenThingsOfCell, linesOutOfSightOf } from '../formulas/errors-to-tell.ts';
+import { isSameCell, selectedArea, areaOfPosition } from '../selection/model.ts';
 import { pageViewOf, colorPickerChoicesOf } from '../view/page-view.ts';
-import { listPaletteSwatches } from '../format/cell-colors.ts';
+import { listPaletteSwatches, withClassicCellPalette } from '../format/cell-colors.ts';
 import { xlsxFileName } from '../export/file-names.ts';
-import { makeAskForCommands } from '../ui/ask-for-commands.ts';
-import { areasOfAllRanges } from '../selection/several-ranges.ts';
-import { exampleOfChoice } from '../format/number-format-choices.ts';
+import { unionOfRowAlignedRanges } from '../selection/several-ranges.ts';
 import { presenceFlagsAtPointer } from '../presence/flags-at-pointer.ts';
 import type { RoomPresence } from '../presence/room.ts';
 import type { WrappedTextPart } from '../grid/wrapped-rows.ts';
-import { errorCountInArea } from '../formulas/fix/errors-offer.ts';
+import { errorCountInArea } from '../formulas/fix/errors-offer.tsx';
 import { areaToChart, whyNothingToChart, areTablesForChartPending, whatChartCardOpensOn } from '../selection/table-select.ts';
-import { placeChartForArea } from '../charts/placement.ts';
+import { chartSourceWithTopLeft } from '../charts/placement.ts';
 import { heldAreaOf, sampleOfAreaForChart, areaOfHeld } from '../charts/cells-held.ts';
 import { CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS } from '../charts/chart-code-ask.ts';
 import { goBackToWords } from '../formulas/from-words/actions.ts';
-import { csvFileOfSheet } from '../export/csv.ts';
+import { csvFileOfSheet, untilWorkbookSaved } from '../export/csv.ts';
 import { chartsOfWorkbookForXlsx, describeChartsForXlsx } from '../export/xlsx-chart-descriptions.ts';
 import { selectionLinesFingerprint, sheetIdsBehindInteractive } from './places.ts';
 import { scrolledForLessRoomToKeep } from '../selection/keep-in-view.ts';
 import { ownFiltersWithoutKey, ownFilterKeyNotDrawnYet } from '../tables/own-filters.ts';
 import { linesOnShowOf } from '../grid/cards-place.ts';
 import { showSheetPointedIn } from '../formulas/sheet-pointed-in.ts';
-import { isKeyWritingInEntry } from '../keys/key-acts.ts';
 import { pivotTypingToEnter } from '../tables/pivot-tables.ts';
 import { withPivotTablesOutOfDate } from './pivot-tables-out-of-date.ts';
 import type { NameOfVersionSet } from '../history/version-history.ts';
 import type { VersionNameOutcome, VersionsBefore } from '../history/requests.ts';
 import type { VersionSummaries } from '../history/history-reader.ts';
 import type { TableRefreshes } from '../tables/connected-table-host.ts';
-import type { TablesForChartNearPerson } from '../presence/chart-place-near-person.ts';
 import { isVersionNameOpen, readOlderNamedVersions } from '../history/version-history.ts';
 import { versionHistoryOfPane } from './queries.ts';
-import { isNamedRangeFormChanged } from './named-ranges.ts';
-import { isTableRefreshAsked } from '../tables/connected-table-refresh.ts';
+import { isNamedRangeFormChanged, canNameRange } from './named-ranges.ts';
 import { withRulesOnTheirWayLanded } from '../format/conditional/pane-reducer.ts';
-import { tablesForChartNearPerson, placeForChartNearPerson } from '../presence/chart-place-near-person.ts';
+import { placeForChartNearPerson, cannotEventWait, hasLeaveStep, placedViewEdgesOf, chartPlaceNearSelection } from '../presence/chart-place-near-person.ts';
+import { namedViewsOpeningTables } from '../tables/rows-from-words.ts';
+import { turnRuleOfEvent } from './drag-events.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
-import { reduceSheetEventWithFollowups } from './event-reducer.ts';
-import { placeGivenByName, cannotLeaveForNamedRange } from '../agent/shown-by-agent.ts';
+import { reduceAfterLeaving } from './event-reducer.ts';
+import { placeGivenByName, cannotLeaveForNamedRange, canJumpToNamedRange } from '../agent/shown-by-agent.ts';
 export function throwCollectedErrors(errors: readonly unknown[]): void {
   if (errors.length === 1) throw errors[0];
   if (errors.length > 1) throw AggregateError(errors, 'more than one error in one dispatch');
@@ -423,25 +422,35 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
   let isCopyBeingMade = () => copyStartTimes.length > 0;
   let isSelectionShownKnown = () => !isCopyBeingMade() && !wasAnswerMissed;
   let isWorkQueued = () => areAnswersAwaited() || eventsWaiting.length > 0 || effectsWaiting.length > 0;
-  let dispatchWhenSettled = async <Answer,>(answer: Promise<Answer>, toEvent: (answered: Answer) => PageEvent): Promise<void> => {
-    let answered = await answer;
-    if (!isStopped) dispatch(toEvent(answered));
+  let dispatchWhenSettled = async <Answer,>(answer: Promise<Answer>, toEvent: (answered: Answer) => PageEvent | null): Promise<void> => {
+    let answered = toEvent(await answer);
+    if (!isStopped && answered !== null) dispatch(answered);
+  };
+  // Only the latest search for people is told; people ahead are looked for once no search is on its way.
+  let peopleSearchCount = 0;
+  let isPeopleSearchOnItsWay = false;
+  let arePeopleAheadOwed = false;
+  let isSearchForPeopleAheadDue = () => arePeopleAheadOwed && !isPeopleSearchOnItsWay && !isStopped;
+  let searchPeople = async (searchedFor: string, toEvent: (people: EventOf<'peopleFound'>['people']) => PageEvent): Promise<void> => {
+    peopleSearchCount += 1;
+    let searchNumber = peopleSearchCount;
+    isPeopleSearchOnItsWay = true;
+    arePeopleAheadOwed = false;
+    await dispatchWhenSettled(browser.people.search(searchedFor), (people) => {
+      if (searchNumber !== peopleSearchCount) return null;
+      isPeopleSearchOnItsWay = false;
+      return toEvent(people);
+    });
+    if (isSearchForPeopleAheadDue())
+      runEffect({
+        kind: 'findPeopleAhead',
+      });
   };
   // The naming of a version still on its way, waited on before a version is looked at.
   let versionNameOnItsWay: Promise<void> | null = null;
-  // Names the newest version, once the edits are saved (waiting at most SAVE_BEFORE_VERSION_NAME_WAIT_MS).
+  // Names the newest version, once the edits are saved.
   let nameNewestVersion = async (name: string | null): Promise<Pick<NameOfVersionSet, 'outcome' | 'newest'>> => {
-    if (workbook.hasUnsavedEdits())
-      await new Promise<void>((resolve) => {
-        let finish = () => {
-          stopListening();
-          resolve();
-        };
-        let stopListening = workbook.onSavingChanged(() => {
-          if (!workbook.hasUnsavedEdits()) finish();
-        });
-        browser.afterMs(SAVE_BEFORE_VERSION_NAME_WAIT_MS, finish);
-      });
+    await untilWorkbookSaved(workbook);
     if (workbook.hasUnsavedEdits())
       return {
         outcome: 'noAnswer',
@@ -507,6 +516,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     toEvent: (answered: Answer, isChangedUnasked: boolean) => QueuedEvent,
     countsAsAnswerAwaited: boolean = true,
     showWork: () => () => void = showCalculationAfterDelay,
+    keepsWordsOffered: boolean = false,
   ) => {
     let work = {
       isAnswered: false,
@@ -525,7 +535,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       drainQueues();
     });
     if (work.isAnswered) return;
-    state = hideWordsOffered(state);
+    if (!keepsWordsOffered) state = hideWordsOffered(state);
     work.workIsOver = showWork();
   };
   let refuseCopy = (chosen: CopyOrCutChosen['kind']) => {
@@ -614,6 +624,8 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
             },
           }),
           ifQueued.endsEntryAtOnce !== true,
+          showCalculationAfterDelay,
+          ifQueued.isSaveOfOpenEntry === true,
         );
       }
       case 'declareCellTable':
@@ -650,7 +662,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         }
         let content: ClipboardContent;
         try {
-          content = buildClipboardContentForCopy(reads, effect, corners, true);
+          content = withClassicCellPalette(() => buildClipboardContentForCopy(reads, effect, corners, true));
         } catch (error: unknown) {
           throw (putCopy(buildClipboardContentForCopy(reads, effect, corners, false)), error);
         }
@@ -676,6 +688,14 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         }
         return;
       }
+      case 'actOnceLeft':
+        return holdAtFront(
+          {
+            ...effect.thenEvent,
+            onceLeft: effect.left,
+          },
+          effect.thenEvent,
+        );
       case 'readOffersUnderAt':
         return queueEvent({
           kind: 'offersUnderAtRead',
@@ -684,7 +704,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       case 'askAgentAboutSelection': {
         let askOwed = askOwedToAgent;
         askOwedToAgent = null;
-        askOwed?.letKeysBack();
+        askOwed?.endWait();
         let isAskedWithPersonAway = askOwed !== null && askOwed.timesLeft !== browser.keyboard.timesLeft() && !browser.keyboard.isHere();
         for (let listener of agentAskedUnderAtListeners) listener(isAskedWithPersonAway);
         return;
@@ -698,28 +718,31 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
             });
         };
         let askOwed: AskOwedToAgent = {
-          letKeysBack: () => {},
+          endWait: () => {},
           timesLeft: browser.keyboard.timesLeft(),
         };
         askOwedToAgent = askOwed;
-        askOwed.letKeysBack = browser.keepKeysOffCells(() => giveUpAsk('person'));
+        askOwed.endWait = browser.awaitBoxOfAgentAi(() => giveUpAsk('person'));
         return browser.afterMs(OWED_ASK_WAIT_MS, () => giveUpAsk('time'));
       }
       case 'giveUpAskOwedToAgent':
-        askOwedToAgent?.letKeysBack();
+        askOwedToAgent?.endWait();
         askOwedToAgent = null;
         return;
       case 'findPeople': {
         let { searchedFor } = effect;
-        return void dispatchWhenSettled(
-          browser.people.search(searchedFor),
-          (people) => ({
-            kind: 'peopleFound',
-            searchedFor,
-            people,
-          }),
-        );
+        return void searchPeople(searchedFor, (people) => ({
+          kind: 'peopleFound',
+          searchedFor,
+          people,
+        }));
       }
+      case 'findPeopleAhead':
+        if (isPeopleSearchOnItsWay) return void (arePeopleAheadOwed = true);
+        return void searchPeople('', (people) => ({
+          kind: 'peopleFoundAhead',
+          people,
+        }));
       case 'copyChartNodes': {
         if (isStopped) return;
         let { sources, copiedFor } = effect;
@@ -771,8 +794,6 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
           goOnWithKey();
         });
       }
-      case 'dropWhatIsHeld':
-        return dropHeld();
       case 'lookUpPeople':
         return void dispatchWhenSettled(
           browser.people.profiles(effect.userIds),
@@ -783,7 +804,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
           }),
         );
       case 'tellOthersOwnSelection':
-        return browser.otherViewers.tellOwnSelection(effect.selection);
+        return browser.otherViewers.tellOwnSelection(effect.selection, effect.isEntryOpen);
       case 'tellOthersWhomViewFollows':
         return browser.otherViewers.tellWhomViewFollows(effect.tabKey);
       case 'copyLinkToSheet':
@@ -895,12 +916,14 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
             isAvailable,
           }),
         );
-      case 'workOutFormulaRead': {
-        let formulaRead: EventOf<'formulaReadToBeWorkedOut'> = {
-          kind: 'formulaReadToBeWorkedOut',
-          formula: effect.formula,
+      case 'lookAtOwnFiltersAfterOwnStep': {
+        let { sheetId } = effect;
+        let lookAgain: EventOf<'ownFiltersLookedAtAgain'> = {
+          kind: 'ownFiltersLookedAtAgain',
+          sheetId,
+          isAfterOwnStep: true,
         };
-        return workbook.isOnAnotherThread ? dispatchOffThread(formulaRead) : queueEvent(formulaRead);
+        return workbook.isOnAnotherThread ? dispatchOffThread(lookAgain) : queueEvent(lookAgain);
       }
       case 'checkAgentForFormulas':
         return void dispatchWhenSettled(
@@ -1081,7 +1104,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     isNamedRangeFormChanged(state) ||
     state.customNumberFormat?.typedIn === 'dialog' ||
     state.pasteThatWaits !== null ||
-    state.callToConfirm !== null ||
+    state.callToConfirm?.isAskedByAgent === false ||
     (state.pickForWorkbook !== null && isWorkbookSettingChanged(state.pickForWorkbook)) ||
     state.importOfAFile !== null ||
     (state.sheetBeingRenamed !== null && state.sheetBeingRenamed.typed !== state.sheetBeingRenamed.nameWhenOpened);
@@ -1089,7 +1112,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     isWorkYetToReachWorkbook() ||
     hasRulesPaneRefusedRules(state) ||
     // A refresh asked, or a version name on its way.
-    isTableRefreshAsked(state) ||
+    isAnyTableRefreshAsked(state) ||
     isVersionNameOpen(state);
   let notifiedState: PageState = state;
   let notifiedWorkPending: boolean = isWorkYetToReachWorkbook();
@@ -1139,6 +1162,8 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     areReadsTheLatest: readsUsed === latestReads(),
     areEditsAnsweredLater: workbook.isOnAnotherThread,
     wasEventHeld: heldInsertAt !== null || wasEventHeldBack,
+    isPolishOn: browser.isPolishOn?.() === true,
+    isActHeld: isActHeld(),
   });
   let shiftYetToGlide = (): ShiftOfView | null => {
     let yetToGo: ShiftOfView | null = viewGlide.yetToGo();
@@ -1205,7 +1230,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     let eventApplied: PageEvent = isWordOfChange ? wordOfChangeWithReads(queued as WordOfChange, reads) : withGlideLeftOut(queued as PageEvent);
     let reduced: PageTransition;
     try {
-      reduced = reduceSheetEventWithFollowups(stateToReduce, eventApplied, readContext(readsUsed));
+      reduced = reduceAfterLeaving(stateToReduce, eventApplied, readContext(readsUsed));
     } catch (error: unknown) {
       reads = readsUsed;
       if (isWordOfChange && (queued as WordOfChange).isUnasked) unaskedChangesSeen += 1;
@@ -1242,17 +1267,10 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     state = reduced.state;
     effectsWaiting.push(...reduced.effects);
     answerChartEditAsk(queued, reduced.effects);
-    browser.rulesTook?.(isWordOfChange ? null : (queued as PageEvent), stateBefore, reduced, readsUsed);
+    let leaving = reduced.effects.find((effect): effect is ActOnceLeftEffect => effect.kind === 'actOnceLeft');
+    browser.rulesTook?.(isWordOfChange ? null : (leaving?.by ?? (queued as PageEvent)), stateBefore, reduced, readsUsed);
     if (eventApplied.kind === 'wheelTurned') wheelTurns += 1;
     if (queued === eventBeingDispatched) eventBeingDispatched = null;
-    if (
-      ((isWordOfChange ? (queued as WordOfChange).isUnasked : UNASKED_EVENT_KINDS.has(queued.kind)) &&
-        !isSamePlaceOfSelection(stateBefore, state) &&
-        !hasRowsAskEndedWhereBegun(stateBefore, state) &&
-        !wasOwnFilterTryUndone(stateBefore, state)) ||
-      (!isWordOfChange && !isAnswerThatEndsEntryAtOnce(queued) && isSelectionLostByAnswer(queued as PageEvent, reads))
-    )
-      dropHeld();
     mayEntryOpenOrEnd ||= reduced.effects.some(
       (effect) =>
         effect.kind === 'undoOrRedo' ||
@@ -1287,7 +1305,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       try {
         if (effect !== undefined) runEffect(effect);
         else if (event !== undefined)
-          isApplied = applyEvent(event, event.kind === 'wordOfChange' || !isTypingEvent(event, state) ? 'unlessAnAnswerIsMissed' : 'always');
+          isApplied = applyEvent(event, event.kind === 'wordOfChange' || !cannotEventWait(event, state) ? 'unlessAnAnswerIsMissed' : 'always');
       } catch (error: unknown) {
         errors.push(error);
       }
@@ -1351,9 +1369,10 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     throwCollectedErrors(errors);
     return isApplied;
   }
-  let keyboardStampOf = new WeakMap<HeldItem, KeyboardStamp>();
+  // How often the keyboard had left when an ask for a menu was held.
+  let keyboardStampOf = new WeakMap<HeldItem, number>();
   let markMenuForNobody = (event: PageEvent): PageEvent => {
-    if (!((keyboardStampOf.get(event)?.timesLeft ?? browser.keyboard.timesLeft()) !== browser.keyboard.timesLeft() && !browser.keyboard.isHere()))
+    if (!((keyboardStampOf.get(event) ?? browser.keyboard.timesLeft()) !== browser.keyboard.timesLeft() && !browser.keyboard.isHere()))
       return event;
     if (event.kind === 'menuAsked')
       return {
@@ -1370,24 +1389,14 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         }
       : event;
   };
-  function dropTypedAhead(event: PageEvent) {
-    let stamp = keyboardStampOf.get(event);
-    let isSameTypedAhead = (held: HeldItem): held is HeldRun =>
-      isTypedAheadRun(held) &&
-      keyboardStampOf.get(held)?.timesPressed === stamp?.timesPressed &&
-      keyboardStampOf.get(held)?.timesLeft === stamp?.timesLeft;
-    let matches = heldEvents.filter(isSameTypedAhead);
-    heldEvents.splice(0, heldEvents.length, ...heldEvents.filter((held) => !isSameTypedAhead(held)));
-    for (let run of matches) run.ifDropped();
+  // Holds an event that acts once what it left first is left, ahead of everything else held.
+  function holdAtFront(event: PageEvent, heldFirst: PageEvent) {
+    if (asksForMenu(event)) keyboardStampOf.set(event, keyboardStampOf.get(heldFirst) ?? browser.keyboard.timesLeft());
+    heldEvents.unshift(event);
+    if (heldInsertAt !== null) heldInsertAt += 1;
   }
   function holdBack(item: HeldItem) {
-    if (isTypedAheadRun(item) || (!isRunEvent(item) && asksForMenu(item))) {
-      let [timesLeft, timesPressed] = [browser.keyboard.timesLeft(), browser.keyboard.timesPressed()];
-      keyboardStampOf.set(item, {
-        timesLeft,
-        timesPressed,
-      });
-    }
+    if (!isRunEvent(item) && asksForMenu(item)) keyboardStampOf.set(item, browser.keyboard.timesLeft());
     if (heldInsertAt === null) heldEvents.push(item);
     else {
       heldEvents.splice(heldInsertAt, 0, item);
@@ -1415,6 +1424,8 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     (!wasAnswerMissed || !isAnswerAwaitedOk) &&
     !isStopped &&
     !(heldEvents[0] !== undefined && isRunEvent(heldEvents[0]) && heldEvents[0].ofCopy?.mustStillWait() === true);
+  // Takers of the view before a held step that leaves the entry first, told before that step goes.
+  let viewTakersBeforeLeaving = new Set<() => void>();
   function releaseHeld() {
     if (heldInsertAt !== null) return;
     let errors: unknown[] = [];
@@ -1424,7 +1435,9 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       heldInsertAt = 0;
       try {
         let released = isRunEvent(held) ? held : markMenuForNobody(held);
-        if (released !== held && !isRunEvent(held) && state.mode.kind !== 'editing') dropTypedAhead(held);
+        let stamp = keyboardStampOf.get(held);
+        if (stamp !== undefined) keyboardStampOf.set(released, stamp);
+        if (hasLeaveStep(held)) for (let takeView of viewTakersBeforeLeaving) takeView();
         if (isRunEvent(released)) released.run();
         else dispatchHeld(released);
       } catch (error: unknown) {
@@ -1434,8 +1447,17 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     }
     throwCollectedErrors(errors);
   }
-  let isHeldWaiting = () => heldEvents.length > 0 && heldInsertAt === null;
+  let isActHeld = () => heldEvents.some((held) => !dispatchesNothing(held));
+  let isHeldWaiting = () => heldEvents.length > 0 && (heldInsertAt === null || hasLeaveStep(heldEvents[0]));
   let isEventUnfinished = () => (isEventInFlight && isWorkQueued()) || isHeldWaiting();
+  function onceEventsAreFinished(run: () => void, ifDropped: () => void = () => {}) {
+    if (isEventUnfinished())
+      holdBack({
+        run,
+        ifDropped,
+      });
+    else run();
+  }
   function runOrHold(isHeld: boolean, run: () => void) {
     if (isHeld)
       holdBack({
@@ -1457,8 +1479,9 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
   let mayWhatACopyHoldsChange = () => isAnyHeldDispatching() || eventBeingDispatched !== null || mayEntryOpenOrEnd;
   let areReadsStale = () => reads !== latestReads();
   function bringBackOwnFilters(event: OwnFiltersBroughtBack) {
-    let isSortKept = event.kept.some(({ sortBy }) => sortBy !== null);
-    let isFilterKept = event.kept.some(({ filter }) => filter !== null);
+    let viewsOpeningTables = namedViewsOpeningTables(reads).map(({ namedView }) => namedView);
+    let isSortKept = event.kept.some(({ sortBy }) => sortBy !== null) || viewsOpeningTables.some(({ sortBy }) => sortBy.length > 0);
+    let isFilterKept = [...event.kept, ...viewsOpeningTables].some(({ filter }) => filter !== null);
     if (!workbook.isOnAnotherThread || !(isSortKept || isFilterKept)) return queueEvent(event);
     let workIsOver = showCalculationAfterDelay(!isFilterKept ? 'sort' : isSortKept ? 'sortAndFilter' : 'filter');
     try {
@@ -1495,7 +1518,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     eventsAwaitingAnswers = eventsAwaitingAnswers.filter(({ kind }) => kind !== event.kind);
     let missedBefore = workbook.questionsMissedCount();
     try {
-      reduceSheetEventWithFollowups(state, event, readContext(reads));
+      reduceAfterLeaving(state, event, readContext(reads));
     } catch {}
     if (workbook.questionsMissedCount() === missedBefore && isIdle()) queueEvent(event);
     else eventsAwaitingAnswers = [...eventsAwaitingAnswers, event];
@@ -1503,7 +1526,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
   function doesKeyEndEntry(event: PageEvent): boolean {
     if (event.kind !== 'keyPressed' || state.mode.kind !== 'editing') return false;
     try {
-      let transition: PageTransition = reduceSheetEventWithFollowups(state, event, {
+      let transition: PageTransition = reduceAfterLeaving(state, event, {
         ...readContext(reads),
         wasEventHeld: true,
       });
@@ -1521,19 +1544,20 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     if (event.kind === 'otherThanCellsCopied' || event.kind === 'linkAddressCopied') {
       for (let held of takeHeld(isCopyRun)) if (isRunEvent(held)) held.ofCopy?.calledOff();
     }
-    if (isMenuAskEvent(event)) return dispatchOffThread(event);
+    let { turn } = turnRuleOfEvent(event);
+    if (turn === 'onceAllIsKnown') return dispatchOffThread(event);
     if (event.kind === 'ownFiltersBroughtBack') return bringBackOwnFilters(event);
-    if (isAgentReplyEvent(event) || isEditsThatTakeBackRead(event)) return queueEvent(event);
+    if (turn === 'asAnswer') return queueEvent(event);
     if (isNextEventHandledAtOnce()) return isCopyOrCutChosen(event) && wouldCopyWaitForCells() ? holdCopyOrCut(event.kind) : dispatchHeld(event);
     if (isCopyOrCutChosen(event) && heldEvents.some(isCopyRun)) return holdCopyOrCut(event.kind);
     if (isCopyOrCutChosen(event) && isAnswerAwaitedOk) return dispatchCopyNow(event);
     let mayCopyComeOut = () => mayWhatACopyHoldsChange() || isCopyBeingMade() || areReadsStale() || wouldCopyWaitForCells();
     if (isCopyOrCutChosen(event) && mayCopyComeOut()) return holdCopyOrCut(event.kind);
-    if (isTypingEvent(event, state)) return void applyNow(event);
+    if (cannotEventWait(event, state)) return void applyNow(event);
     if (event.kind === 'workShownLongEnough') return void applyNow(event);
     if (event.kind === 'peopleFound' && event.searchedFor === peopleWait?.searchedFor) return void applyNow(event);
     let isNothingDispatching = !isAnyHeldDispatching() && eventBeingDispatched === null;
-    let isUnaskedThatCounts = UNASKED_EVENT_KINDS.has(event.kind) && !isMenuChangeThatCounts(event, state.rowsAskedFor !== null);
+    let isUnaskedThatCounts = turn === 'overtakes' && !isMenuChangeThatCounts(event, state.rowsAskedFor !== null);
     if (isNothingDispatching && isUnaskedThatCounts)
       return void applyNow(
         WORD_OFFER_EVENT_KINDS.has(event.kind)
@@ -1545,7 +1569,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     let [firstCopyStartMs = Number.POSITIVE_INFINITY] = copyStartTimes;
     if (!isWorkQueued() && !isHeldWaiting() && browser.nowMs() - firstCopyStartMs < RECENT_ACT_MS && applyNow(event, 'onlyIfItStandsWhateverIsUnanswered'))
       return;
-    if (event.kind === 'figuresOfSelectionDue') return;
+    if (event.kind === 'figuresOfSelectionDue' || event.kind === 'refreshAskedByAgentIsDue') return;
     if (isInputMethodInUse && doesKeyEndEntry(event)) keyEndingEntry = event;
     holdBack(event);
     let errors: unknown[] = [];
@@ -1556,7 +1580,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     receiveEvent(stampWhatPointerWasOver(event, state, reads));
   }
   function wouldCopyWaitForCells(): boolean {
-    let { effects }: PageTransition = reduceSheetEventWithFollowups(
+    let { effects }: PageTransition = reduceAfterLeaving(
       state,
       {
         kind: 'copyChosen',
@@ -1579,6 +1603,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       state.rowsOutOfViewByOwnFilters === prefetchedCopy.state.rowsOutOfViewByOwnFilters &&
       state.ownCollapsing === prefetchedCopy.state.ownCollapsing &&
       state.mode.kind === prefetchedCopy.state.mode.kind &&
+      state.otherRanges === prefetchedCopy.state.otherRanges &&
       isSameCell(state.activeCell, prefetchedCopy.state.activeCell) &&
       isSameCell(state.selectionCorner, prefetchedCopy.state.selectionCorner)
     )
@@ -1590,7 +1615,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     prefetchedCopy = prefetch;
     let hasSettled = browser.nowMs() - lastCopyPrefetchMs >= FIGURES_SETTLE_MS;
     lastCopyPrefetchMs = browser.nowMs();
-    let area = selectedArea(state, reads);
+    let area = (browser.isPolishOn?.() === true ? unionOfRowAlignedRanges(state, reads) : null)?.area ?? selectedArea(state, reads);
     let isQuickArea = area !== null && area.rowCount * area.columnCount <= MAX_CELLS_FOR_QUICK_FIGURES;
     let readAhead = (): void => {
       if (isStopped || prefetchedCopy !== prefetch) return;
@@ -1737,8 +1762,10 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     let yetToGlide: ShiftOfView | null = viewGlide.yetToGo();
     let refusal: ViewOnlyBecause | null = workbook.refusalOfEveryEdit();
     let doesKeyAwaitEndOfEntry = isKeyAwaitingEndOfEntry();
+    let isPolishOn = browser.isPolishOn?.() === true;
     if (
       viewCache?.state !== state ||
+      viewCache.isPolishOn !== isPolishOn ||
       viewCache.yetToGlide !== yetToGlide ||
       viewCache.reads !== reads ||
       viewCache.hasKeyInHandWaitedForPeople !== hasWaitedForPeople ||
@@ -1769,8 +1796,10 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
               y,
             },
         doesKeyAwaitEndOfEntry,
+        isPolishOn,
       );
       viewCache = {
+        isPolishOn,
         state,
         yetToGlide,
         drawn,
@@ -1798,7 +1827,8 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       fileCancellers.delete(cancel);
       if (made === 'threw') return settle(made);
       if (made === null || firstSheet === undefined) return settle(null);
-      let { parts, notCarriedOver } = made;
+      let { parts } = made;
+      let notCarriedOver = [...made.notCarriedOver, ...(browser.isPolishOn?.() === true ? hiddenThingsOfCell(state) : [])];
       let filename = xlsxFileName(fileTitle, firstSheet.name);
       return settle({
         filename,
@@ -1825,17 +1855,30 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     mayWhatACopyHoldsChange,
     isCopyOrCutYetToBeMade: () => heldEvents.some(isCopyRun),
     isCopyOrCutAskedAgain: () => clipboardWrite !== null,
-    onceEventsAreFinished(run, ifDropped = () => {}, howHeld) {
-      if (isEventUnfinished())
-        holdBack({
-          run,
-          ifDropped,
-          ...(howHeld === 'asTypedAhead' && {
-            isTypedAhead: true,
-          }),
-        });
-      else run();
+    onceEventsAreFinished,
+    tellIfChangedBy(act, tell) {
+      let tellUnchanged = () => tell(false);
+      onceEventsAreFinished(() => {
+        let viewBefore = getView();
+        let takeViewBefore = () => {
+          viewBefore = getView();
+        };
+        let thenForget = (then: () => void) => () => {
+          viewTakersBeforeLeaving.delete(takeViewBefore);
+          then();
+        };
+        viewTakersBeforeLeaving.add(takeViewBefore);
+        try {
+          act();
+        } finally {
+          onceEventsAreFinished(
+            thenForget(() => tell(getView() !== viewBefore)),
+            thenForget(tellUnchanged),
+          );
+        }
+      }, tellUnchanged);
     },
+    isActYetToBeTaken: () => eventBeingDispatched !== null || isActHeld(),
     isMoreHeldBehind(run) {
       let runIndex = heldEvents.findIndex((held) => isRunEvent(held) && held.run === run);
       return heldEvents.slice(runIndex + 1).some((held) => !dispatchesNothing(held));
@@ -1873,27 +1916,51 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
       return pageViewOf(stateAskingAgent, reads, workbook.refusalOfEveryEdit(), false);
     },
     getView,
+    drawnPage() {
+      getView();
+      return { state: viewCache?.drawn ?? state, reads: viewCache?.reads ?? reads };
+    },
     whatColorPickerShows: () => colorPickerChoicesOf(state, reads),
-    canAskForCommands: () => browser.agentForCommands.isAvailable(),
-    askForCommands: makeAskForCommands(
-      browser.agentForCommands,
-      () => ({
-        areas: areasOfAllRanges(state, reads),
-        ownRowOrder: ownRowOrderOfSheet(reads, state.sheetId),
-        ...state.selectionSeen,
-        currencyShows: exampleOfChoice(state.examplesOfNumberFormats, 'currency'),
-      }),
-    ),
+    widthInUse: () => placedViewEdgesOf(showSheetPointedIn(state, reads), reads),
     nameFlagsByPointer(pointer) {
       let { grid } = getView();
       return presenceFlagsAtPointer(pointer, viewCache?.drawn ?? state, reads, grid);
     },
     goToCellsTyped(typed) {
       let place = placeGivenByName(state, reads, typed);
-      if (place === null) return 'namesNoCells';
+      if (place === null) {
+        let name = typed.trim();
+        let sheet = reads.listSheets().find(({ sheetId }) => sheetId === state.sheetId);
+        if (
+          !(
+            browser.isPolishOn?.() === true &&
+            workbook.refusalOfEveryEdit() === null &&
+            canJumpToNamedRange(reads, sheet) &&
+            canNameRange(state, reads, name)
+          )
+        )
+          return 'namesNoCells';
+        if (cannotLeaveForNamedRange(state, state.sheetId)) return 'heldBack';
+        receiveEvent({
+          kind: 'selectionNamed',
+          name,
+        });
+        return 'gone';
+      }
       if (cannotLeaveForNamedRange(state, place.sheetId)) return 'heldBack';
       receiveEvent({ kind: 'cellsGoneTo', ...place });
       return 'gone';
+    },
+    goToCellAtPoint(point) {
+      let sheet = reads.listSheets().find(({ sheetId }) => sheetId === state.sheetId);
+      if (state.gridWidth === 0 || state.gridHeight === 0 || !canJumpToNamedRange(reads, sheet)) return;
+      let hit = hitTestGrid(point, state, layoutOfView(state, reads));
+      if (hit?.kind === 'cell')
+        receiveEvent({
+          kind: 'cellsGoneTo',
+          area: areaOfPosition(hit),
+          isUnderPointer: true,
+        });
     },
     errorCountInSelection() {
       let area = workbook.areFormulasLeft() || state.areFormulasShownAsLeft ? null : selectedArea(state, reads);
@@ -1906,7 +1973,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     },
     cellsForChartByPage() {
       let area = state.chartsOnOffer[0]?.isForPage === true ? areaToChart(state, reads) : null;
-      if (area === null || placeChartForArea(reads, state.sheetId, area) === null) return null;
+      if (area === null || chartSourceWithTopLeft(reads, state.sheetId, area) === null) return null;
       return heldAreaOf(reads, state.sheetId, area);
     },
     whyNothingToChart: () => whyNothingToChart(state, reads),
@@ -1918,7 +1985,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     },
     cellsForChartByAgent() {
       let area = areaToChart(state, reads);
-      if (area === null || placeChartForArea(reads, state.sheetId, area) === null) return null;
+      if (area === null || chartSourceWithTopLeft(reads, state.sheetId, area) === null) return null;
       let held = heldAreaOf(reads, state.sheetId, area);
       const sampleSize: readonly [number, number] = [CHART_ASK_FIRST_ROWS, CHART_ASK_MAX_COLUMNS];
       let sample = sampleOfAreaForChart(reads, state.sheetId, area, sampleSize);
@@ -1930,7 +1997,18 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
           };
     },
     // Chart placement for the agent.
-    tablesForChartByAgent: () => tablesForChartNearPerson(state, reads),
+    tablesForChartByAgent: () => chartPlaceNearSelection(state, reads),
+    async tablesOfEverySheetForChartByAgent() {
+      let stateAsked = state;
+      await new Promise<void>((resolve) => workbook.readTablesOfEverySheet(resolve));
+      return chartPlaceNearSelection(
+        {
+          ...stateAsked,
+          tablesRead: workbook.tablesRead(),
+        },
+        latestReads(),
+      );
+    },
     placeForChartWhereThePersonIs() {
       let place = placeForChartNearPerson(state, reads);
       let cell = place === null ? null : reads.cellIdAt(state.sheetId, place.rowIndex, place.columnIndex);
@@ -1951,7 +2029,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     },
     newChartOfCellsHeld(held) {
       let area = areaOfHeld(reads, held);
-      return area === null ? null : placeChartForArea(reads, held.sheetId, area);
+      return area === null ? null : chartSourceWithTopLeft(reads, held.sheetId, area);
     },
     async askForEditOfChart(asked): Promise<ChartEditOutcome> {
       if (isStopped) return 'notMade';
@@ -1987,8 +2065,24 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         filesAfterFormulas.push({
           run() {
             try {
-              let isSheetThere = reads.listSheets().some((sheet) => sheet.sheetId === sheetId);
-              resolve(isSheetThere ? csvFileOfSheet(readsAsStored(reads), sheetId, workbookTitle) : null);
+              let csvFile = reads.listSheets().some((sheet) => sheet.sheetId === sheetId)
+                ? csvFileOfSheet(readsAsStored(reads), sheetId, workbookTitle)
+                : null;
+              let linesOutOfSight = csvFile !== null && browser.isPolishOn?.() === true ? linesOutOfSightOf(state, reads, sheetId) : null;
+              resolve(
+                csvFile === null || linesOutOfSight === null
+                  ? csvFile
+                  : {
+                      ...csvFile,
+                      onSaved: () => {
+                        if (!isStopped && linesOutOfSight !== null)
+                          dispatch({
+                            kind: 'csvFileSaved',
+                            holds: linesOutOfSight,
+                          });
+                      },
+                    },
+              );
             } catch (error: unknown) {
               reject(error);
             }
@@ -2047,6 +2141,7 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         ownFilterKeyNotDrawnYet(state) ?? state.filterKeptOnForColumnsCard,
         ownFilterKeyNotDrawnYet(state) !== null,
       ),
+    hasDefaultViews: () => namedViewsOpeningTables(reads).length > 0,
     linesOnShow: () => linesOnShowOf(state, reads),
     scrollOnShow() {
       if (state.gridWidth === 0 || state.gridHeight === 0) return null;
@@ -2088,7 +2183,6 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
         browser.agentForRowsAskedFor.stop();
         browser.agentForNamesOfColumns.stop();
         browser.agentForFixes.stop();
-        browser.agentForCommands.stop();
         browser.chartsAreDescribedBy.agent.stop();
         browser.otherViewers.tellOwnSelection(null);
         browser.otherViewers.tellAgentWhatIsSelected({
@@ -2101,11 +2195,16 @@ export function createSheetController(workbook: OpenedWorkbook, browser: Browser
     },
   };
 }
+/** Whether a held item tells the page nothing that changes what the person sees: work that dispatches nothing, or an event that overtakes or waits and stays. */
+export function dispatchesNothing(item: HeldItem): boolean {
+  if (isRunEvent(item)) return item.dispatchesNothing === true;
+  let { turn } = turnRuleOfEvent(item);
+  return turn === 'overtakes' || turn === 'waitsAndStays';
+}
 /** What the controller publishes to its subscribers: a count that moves on whenever the page's view may have changed. */
 export interface SheetPublication {
   published: number;
 }
-export const SAVE_BEFORE_VERSION_NAME_WAIT_MS = 3000;
 export const WORK_SHOWN_AFTER_MS = 150;
 export const CHART_COPY_SLOW_MS = 1000;
 export const PEOPLE_LOOKUP_WAIT_MS = 1500;
@@ -2115,107 +2214,12 @@ export const FIGURES_SETTLE_MS = 100;
 export const MAX_CELLS_FOR_QUICK_FIGURES = 100;
 export const COPY_ASK_WAIT_MS = 4000;
 export const RECENT_ACT_MS = 2000;
-export const UNASKED_EVENT_KINDS: ReadonlySet<string> = new Set<string>([
-  'workShownLongEnough',
-  'contextBarMenuChanged',
-  'fillKeyPressedOutsideCells',
-  'steppedBackIntoCells',
-  'tabGoesOnFromCells',
-  'caretAtEndChanged',
-  'windowCaretChanged',
-  'waysInOutOfSightChanged',
-  'marksOfImportOver',
-  'commentModeChanged',
-  'commentsTold',
-  'commentsPointedAt',
-  'gridResized',
-  'cellOfTableMeasured',
-  'wheelTurned',
-  'peopleFound',
-  'peopleLookedUp',
-  'askOwedToAgentGivenUp',
-  'viewerFound',
-  'personTold',
-  'versionsRead',
-  'refreshAnswered',
-  'versionLookedAt',
-  'nameOfVersionSet',
-  'cellHistoryRead',
-  'selectionsOfOthersChanged',
-  'agentActivityChanged',
-  'sheetLinkCopyAnswered',
-  'xlsxFileSaved',
-  'changesByAgentChanged',
-  'viewTakenBack',
-  'entryCaretMoved',
-  'entryLooksChanged',
-  'figuresOfSelectionDue',
-  'formulaOfferDrawn',
-  'formulaOfAgentArrived',
-  'pressInListOfFormulaHeld',
-  'agentsAnswerSeen',
-  'actHeldAtAgentsAnswer',
-  'agentForFormulasChecked',
-  'agentForConditionalFormatsChecked',
-  'followAsked',
-  'viewShownByAgentChanged',
-  'pointerRested',
-  'linkCardLeftByPointer',
-  'errorCardPutAway',
-  'timeListRowPointedAt',
-  'fixPointedAt',
-  'cardAskedByRestingPointer',
-  'cardOfOptionAsked',
-  'cardShut',
-  'agentRepliedAboutImport',
-  'agentWroteOnAboutImport',
-  'findOpened',
-  'findClosed',
-  'findLookedAgain',
-  'versionsLookedAtAgain',
-  'listOfKeysAsked',
-  'listOfKeysShut',
-  'cellHistoryScopeChosen',
-  'cellHistoryAskedAgain',
-  'cellHistoryLookedAtAgain',
-  'cellHistoryShut',
-  'ownFilterListShut',
-  'xlsxFileDialogShut',
-  'caretPlacedInEntry',
-  'entryGivenBoxOfItsOwn',
-  'cellEntryTyped',
-  'wordsOfferedShown',
-  'wordsOfferedWithdrawn',
-]);
 export const WORD_OFFER_EVENT_KINDS: ReadonlySet<string> = new Set<string>(['cellEntryTyped', 'wordsOfferedShown']);
 export const isAnswerThatEndsEntryAtOnce = (event: QueuedEvent): boolean =>
   event.kind === 'editAnswered' && event.ifQueued.endsEntryAtOnce === true;
 export const isAnswerToEditOrUndo = ({ kind }: QueuedEvent): boolean =>
   kind === 'editAnswered' || kind === 'undoOrRedoAnswered' || kind === 'takeBackAnswered';
 export const isCopyOrCutChosen = (event: QueuedEvent): event is CopyOrCutChosen => event.kind === 'copyChosen' || event.kind === 'cutChosen';
-export const isTypingEvent = (event: PageEvent, { mode }: PageState): boolean =>
-  (event.kind === 'editTextChanged' && mode.kind === 'editing') ||
-  (event.kind === 'keyPressed' && isKeyWritingInEntry(mode, event)) ||
-  event.kind === 'sheetNameTyped' ||
-  event.kind === 'customNumberFormatTyped' ||
-  event.kind === 'typedInListOfNumberFormats' ||
-  isCopyOrCutChosen(event) ||
-  (event.kind === 'dropdownEditorActedIn' && (event.act.kind === 'type' || event.act.kind === 'typeCells')) ||
-  (event.kind === 'conditionalFormatsActedIn' && event.act.kind === 'type') ||
-  (event.kind === 'sortPaneActedIn' && event.act.kind === 'typeCells') ||
-  (event.kind === 'namedRangesPaneActedIn' && event.act.kind === 'type') ||
-  (event.kind === 'pivotTablePaneActedIn' && (event.act.kind === 'type' || event.act.kind === 'dropTyped')) ||
-  (event.kind === 'sidePaneShut' && event.isGivenUp === true);
-export const isAgentReplyEvent = (event: PageEvent): boolean =>
-  event.kind === 'agentRepliedAboutConditionalFormats' ||
-  event.kind === 'agentRepliedWithAFormula' ||
-  event.kind === 'agentRepliedWithAFix' ||
-  event.kind === 'agentRepliedWhichRowsAreAskedFor' ||
-  event.kind === 'ownFiltersLookedAtAgain' ||
-  (event.kind === 'conditionalFormatsActedIn' && event.act.kind === 'previewRested');
-export const isMenuAskEvent = (event: PageEvent): boolean =>
-  event.kind === 'rulesSuggestedInMenu' || event.kind === 'tableToSortAsked' || event.kind === 'whomSortsAreForAsked';
-export const isEditsThatTakeBackRead = (event: PageEvent): boolean => event.kind === 'editsThatTakeBackRead' || event.kind === 'agentRepliedWithNameOfColumn';
 export const WORKBOOK_CHANGED_WORD: WordOfChange = {
   kind: 'wordOfChange',
   of: 'workbookChanged',
@@ -2254,24 +2258,9 @@ export const wordOfChangeWithReads = (
       };
 };
 export const isRunEvent = (event: HeldItem): event is HeldRun => 'run' in event;
-export const isTypedAheadRun = (event: HeldItem): boolean => isRunEvent(event) && event.isTypedAhead === true;
 export const isCopyRun = (event: HeldItem): boolean => isRunEvent(event) && event.ofCopy !== undefined;
-export const isSamePlaceOfSelection = (before: PageState, after: PageState): boolean =>
-  after.mode.kind === before.mode.kind &&
-  isSameCell(after.activeCell, before.activeCell) &&
-  (after.mode.kind === 'editing' || isSameCell(after.selectionCorner, before.selectionCorner));
-export const POINTER_END_EVENT_KINDS: ReadonlySet<string> = new Set<string>(['pointerReleased', 'pointerCanceled']);
 export const isMenuChangeThatCounts = (event: PageEvent, areRowsAskedFor: boolean): boolean =>
   event.kind === 'contextBarMenuChanged' && (areRowsAskedFor || event.menu === 'sort' || (event.menu === 'conditionalFormatting' && event.isOpen));
-export const dispatchesNothing = (event: HeldItem): boolean =>
-  isRunEvent(event)
-    ? event.dispatchesNothing === true
-    : POINTER_END_EVENT_KINDS.has(event.kind) ||
-      UNASKED_EVENT_KINDS.has(event.kind) ||
-      event.kind === 'copyRefused' ||
-      event.kind === 'editOfChartAsked' ||
-      event.kind === 'chartBeingMadeTold' ||
-      (event.kind === 'placedViewActedOn' && (event.act.kind === 'leave' || event.act.kind === 'select'));
 export const cornerCellsOfArea = (reads: WorkbookReads, { sheetId, area }: Pick<AreaToCopy, 'sheetId' | 'area'>): [CellId | null, CellId | null] => [
   reads.cellIdAt(sheetId, area.topRowIndex, area.leftColumnIndex),
   reads.cellIdAt(sheetId, area.topRowIndex + area.rowCount - 1, area.leftColumnIndex + area.columnCount - 1),
@@ -2377,7 +2366,6 @@ export interface HeldRun {
   run(): void;
   ifDropped(): void;
   ofCopy?: CopyHeld;
-  isTypedAhead?: boolean;
   dispatchesNothing?: boolean;
 }
 /** What is held back: an event, or work to run. */
@@ -2389,9 +2377,9 @@ export type HowEventApplies = 'always' | 'unlessAnAnswerIsMissed' | 'onlyIfItSta
 /** The page after an event, and the effects it asks for. */
 /** Hears that the agent was asked about the selection, and whether the person was away. */
 export type AgentAskedUnderAtListener = (isAskedWithPersonAway: boolean) => void;
-/** An ask owed to the agent while keys are kept off the cells. */
+/** An ask owed to the agent while the box of the agent is awaited. */
 export interface AskOwedToAgent {
-  letKeysBack(): void;
+  endWait(): void;
   timesLeft: number;
 }
 /** The rest of an ask ahead of which rows are asked for. */
@@ -2411,13 +2399,9 @@ export interface FileAfterFormulas {
   run(): void;
   ifStoppedFirst(): void;
 }
-/** How often the keyboard had left and been pressed when an item was held. */
-export interface KeyboardStamp {
-  timesLeft: number;
-  timesPressed: number;
-}
 /** The last view drawn, and what it was drawn from. */
 export interface ViewCache {
+  isPolishOn: boolean;
   state: PageState;
   yetToGlide: ShiftOfView | null;
   drawn: PageState;
@@ -2479,7 +2463,7 @@ export interface XlsxFileToSave {
 /** How a write of an xlsx file came out. */
 export type XlsxFileOutcome = XlsxFileToSave | 'threw' | null;
 /** A csv file of a sheet. */
-export type CsvFileOfSheet = ReturnType<typeof csvFileOfSheet>;
+export type CsvFileOfSheet = ReturnType<typeof csvFileOfSheet> & { onSaved?(): void };
 /** An agent the page asks, and can stop. What it writes before it replies reaches `onWritten`, as `Written` when the page reads it. */
 export interface AgentAskedByPage<Asked, Reply, Written = unknown> {
   ask(asked: Asked, onWritten: (written: Written) => void, keepsOtherAsks?: boolean): Promise<Reply>;
@@ -2516,10 +2500,11 @@ export interface BrowserSide extends TextMeasurer {
   framesToGlideOn(): Window | null;
   keyboard: {
     timesLeft(): number;
-    timesPressed(): number;
     isHere(): boolean;
   };
-  keepKeysOffCells(onKeyPressed: () => void): () => void;
+  /** Waits for the box of the agent to open, keeping keys off the cells meanwhile; the person pressing a key ends the wait. Returns how to end it. */
+  awaitBoxOfAgentAi(onKeyPressed: () => void): () => void;
+  isPolishOn?(): boolean;
   people: {
     search(searchedFor: EffectOf<'findPeople'>['searchedFor']): Promise<EventOf<'peopleFound'>['people']>;
     profiles(userIds: EffectOf<'lookUpPeople'>['userIds']): Promise<EventOf<'peopleLookedUp'>['profiles']>;
@@ -2544,7 +2529,6 @@ export interface BrowserSide extends TextMeasurer {
   agentForFixes: AgentAskedByPage<EffectOf<'askAgentForAFix'>['asked'], EventOf<'agentRepliedWithAFix'>['reply']>;
   /** Asked for a better name of a formula column just added, only when the viewer has already let the agent be asked. */
   agentForNamesOfColumns: Pick<AgentSampler, 'askIfAllowed' | 'stop'>;
-  agentForCommands: Pick<AgentSampler, 'ask' | 'stop' | 'isAvailable'>;
   chartsAreDescribedBy: ChartDescribers;
   versionHistory: {
     versions(before: EffectOf<'readVersions'>['before']): Promise<EventOf<'versionsRead'>['read']>;
@@ -2589,7 +2573,11 @@ export interface SheetController {
   mayWhatACopyHoldsChange(): boolean;
   isCopyOrCutYetToBeMade(): boolean;
   isCopyOrCutAskedAgain(): boolean;
-  onceEventsAreFinished(run: () => void, ifDropped?: () => void, howHeld?: 'asTypedAhead'): void;
+  onceEventsAreFinished(run: () => void, ifDropped?: () => void): void;
+  /** Runs an act once events are finished, then tells whether the view changed by the time it is taken. */
+  tellIfChangedBy(act: () => void, tell: (isChanged: boolean) => void): void;
+  /** Whether something the person did is still to be taken: being dispatched or held. */
+  isActYetToBeTaken(): boolean;
   isMoreHeldBehind(run: () => void): boolean;
   onceWhatIsShownOfSelectionIsKnown(run: () => void): void;
   lookOnceEventsAreFinished(look: () => void): void;
@@ -2600,12 +2588,16 @@ export interface SheetController {
   onAgentAskedUnderAt(listener: AgentAskedUnderAtListener): () => void;
   viewOnceEntryUnderAtIsDropped(): PageView | null;
   getView(): PageView;
+  /** The page as it is drawn now (with a glide yet to go applied) and the reads it is drawn from. */
+  drawnPage(): { state: PageState; reads: ReadsWithTextMeasurer };
   whatColorPickerShows(): ColorPickerChoices;
-  canAskForCommands(): Promise<boolean>;
-  askForCommands: ReturnType<typeof makeAskForCommands>;
+  /** The edges of what is in use on the sheet on show, placed views included. */
+  widthInUse(): ReturnType<typeof placedViewEdgesOf>;
   nameFlagsByPointer(pointer: Parameters<typeof presenceFlagsAtPointer>[0]): ReturnType<typeof presenceFlagsAtPointer>;
   /** Goes to the named range or address typed in the address box. */
   goToCellsTyped(typed: string): GoToTypedResult;
+  /** Goes to the cell under a point of the grid. */
+  goToCellAtPoint(point: GridPoint): void;
   errorCountInSelection(): number | null;
   errorsToTellOfSelection(): ReturnType<typeof errorsToTellOfSelection> | null;
   cellsForChartByPage(): CellsHeldForChart | null;
@@ -2614,9 +2606,11 @@ export interface SheetController {
   whatChartCardOpensOn(): ChartCardOpening;
   startOfAreaToChart(): string | null;
   cellsForChartByAgent(): CellsForChartByAgent | null;
-  tablesForChartByAgent(): TablesForChartNearPerson | null;
+  tablesForChartByAgent(): ReturnType<typeof chartPlaceNearSelection>;
+  /** The tables near the selection once every sheet's tables are read. */
+  tablesOfEverySheetForChartByAgent(): Promise<ReturnType<typeof chartPlaceNearSelection>>;
   placeForChartWhereThePersonIs(): { cell: CellId; written: string } | null;
-  newChartOfCellsHeld(held: CellsHeldForChart): ReturnType<typeof placeChartForArea>;
+  newChartOfCellsHeld(held: CellsHeldForChart): ReturnType<typeof chartSourceWithTopLeft>;
   askForEditOfChart(asked: EventOf<'editOfChartAsked'>['asked']): Promise<ChartEditOutcome>;
   isWorkYetToReachWorkbook(): boolean;
   isWorkOnItsWayToWorkbook(): boolean;
@@ -2628,6 +2622,8 @@ export interface SheetController {
   writeXlsxFile(optionsSheetName: string, withCharts: boolean, fileTitle: string | null): Promise<XlsxFileOutcome>;
   place(): PlaceOfView | null;
   ownFilters(): PageState['ownFilters'];
+  /** Whether a table opens with a view of its own. */
+  hasDefaultViews(): boolean;
   linesOnShow(): ReturnType<typeof linesOnShowOf>;
   scrollOnShow(): ScrollOnShow | null;
   viewStore: StoreApi<SheetPublication>;

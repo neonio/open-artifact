@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import type { IncomingHttpHeaders } from 'node:http';
-import { mkdtemp, mkdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises';
+import fs, { mkdtemp, mkdir, readFile, rename, stat, writeFile, rm } from 'node:fs/promises';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, before, describe, it } from 'node:test';
@@ -281,7 +282,25 @@ describe('type server', () => {
     assert.equal(res.status, 200, 'over the 25 MB other types take');
     assert.equal(uploadLimitOf('design', false), 200 * 1024 * 1024);
     assert.equal(uploadLimitOf('design', true), 25 * 1024 * 1024, 'a cloud host keeps its own limit');
-    assert.equal(uploadLimitOf('slides', false), 25 * 1024 * 1024);
+    assert.equal(uploadLimitOf('slides', false), 32 * 1024 * 1024);
+    assert.equal(uploadLimitOf('slides', true), 25 * 1024 * 1024);
+    assert.equal(uploadLimitOf('whiteboard', false), 32 * 1024 * 1024);
+    assert.equal(uploadLimitOf('whiteboard', true), 25 * 1024 * 1024);
+  });
+
+  // A board's page sends videos up to 32 MB as they are, so the store must keep them.
+  it('stores a video between 25 and 32 MB for a whiteboard on this computer', async () => {
+    const board = (await server.open({ root: join(dir, 'Board'), type: 'whiteboard', title: 'Board' })).url;
+    const session = (await (await fetch(new URL('_api/session', board))).json()) as { uploadMaxBytes?: number };
+    assert.equal(session.uploadMaxBytes, 32 * 1024 * 1024);
+    const bytes = new Uint8Array(30 * 1024 * 1024).fill(7);
+    const res = await fetch(new URL('_api/assets?name=clip.mp4', board), { method: 'POST', headers: { 'content-type': 'video/mp4' }, body: bytes });
+    assert.equal(res.status, 200);
+    const record = (await res.json()) as { url: string; sizeBytes: number };
+    assert.equal(record.sizeBytes, bytes.length);
+    const back = await fetch(new URL(record.url, board));
+    assert.equal(back.status, 200);
+    assert.equal((await back.arrayBuffer()).byteLength, bytes.length);
   });
 
   it('stores uploads content-addressed', async () => {
@@ -301,6 +320,36 @@ describe('type server', () => {
     const past = await fetch(new URL(record.url, page), { headers: { range: 'bytes=9-' } });
     assert.equal(past.status, 416);
     assert.equal(past.headers.get('content-range'), 'bytes */3');
+  });
+
+  it('serves video seeks and metadata without reading the entire upload into memory', async ({ mock }) => {
+    const bytes = new Uint8Array(1024 * 1024).fill(15);
+    bytes.set([1, 2, 3, 4], 65534);
+    const put = await fetch(new URL('_api/assets?name=seek.mp4', page), { method: 'POST', headers: { 'content-type': 'video/mp4' }, body: bytes });
+    const { id, url } = await put.json() as { id: string; url: string };
+    const file = new URL(url, page);
+    // A 206 alone cannot tell whether the server first allocated a buffer for the entire video.
+    const reads = mock.method(fs, 'readFile');
+    syncBuiltinESMExports();
+    try {
+      const part = await fetch(file, { headers: { range: 'bytes=65534-65537' } });
+      assert.equal(part.status, 206);
+      assert.equal(part.headers.get('content-range'), `bytes 65534-65537/${bytes.length}`);
+      assert.equal(part.headers.get('content-length'), '4');
+      assert.deepEqual(new Uint8Array(await part.arrayBuffer()), bytes.slice(65534, 65538));
+      const head = await fetch(file, { method: 'HEAD' });
+      assert.equal(head.status, 200);
+      assert.equal(head.headers.get('content-length'), String(bytes.length));
+      assert.equal((await head.arrayBuffer()).byteLength, 0);
+      const past = await fetch(file, { headers: { range: `bytes=${bytes.length}-` } });
+      assert.equal(past.status, 416);
+      assert.equal(past.headers.get('content-range'), `bytes */${bytes.length}`);
+      assert.equal((await past.arrayBuffer()).byteLength, 0);
+      assert.equal(reads.mock.calls.filter(call => String(call.arguments[0]).endsWith(id + '.mp4')).length, 0, 'whole-file reads');
+    } finally {
+      reads.mock.restore();
+      syncBuiltinESMExports();
+    }
   });
 
   it('queues requests for the agent and records the view context', async () => {
@@ -333,6 +382,13 @@ describe('type server', () => {
     const action = await fetch(new URL('/__open-artifacts/actions', page), { method: 'POST', headers: { authorization: `Bearer ${secret}` }, body: '{}' });
     assert.equal(action.status, 404);
     assert.equal(((await action.json()) as { code: string }).code, 'unknown_action');
+    // A page's name (the daemon passes pages' requests on by it) never reaches these routes, secret or not.
+    const port = new URL(page).port;
+    for (const host of [`design.type.localhost:${port}`, `design.type.localhost:4801`, `art_x.frame.localhost:${port}`]) {
+      const byName = await raw(new URL('/__open-artifacts/health', page), { Host: host, authorization: `Bearer ${secret}` });
+      assert.equal(byName.status, 403, host);
+    }
+    assert.equal((await raw(new URL('/__open-artifacts/health', page), { Host: `localhost:${port}`, authorization: `Bearer ${secret}` })).status, 200);
   });
 
   it('answers /__open-artifacts/open with the protocol OpenResult', async () => {
@@ -382,13 +438,17 @@ describe('type server', () => {
         headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
-    const list = (await (await call('/__open-artifacts/actions')).json()) as { actions: { name: string }[] };
+    const list = (await (await call('/__open-artifacts/actions')).json()) as { actions: { name: string; schema: { properties: object } }[] };
     assert.deepEqual(
       list.actions.map((a) => a.name),
       ['check', 'upload', 'context', 'asking', 'snapshot', 'show', 'read', 'update', 'refresh', 'batch', 'widget', 'info', 'export', 'duplicate', 'create', 'read', 'update', 'delete', 'batch', 'export', 'import', 'upgrade'],
     );
     // upgrade is a motion film's alone.
     assert.equal((await call('/__open-artifacts/actions/upgrade', { id: 'x', root, args: { dry_run: true } })).status, 404);
+    const show = list.actions.find((a) => a.name === 'show');
+    assert.ok(show);
+    const { properties } = show.schema;
+    for (const field of ['at', 'in', 'filters', 'boards', 'area', 'done']) assert.ok(Object.hasOwn(properties, field));
     const asking = (await (await call('/__open-artifacts/actions/asking', { id: 'x', root, args: {} })).json()) as { asking: boolean };
     assert.equal(asking.asking, true);
     assert.ok(await stat(join(root, '_agent', 'asking')));
@@ -501,7 +561,7 @@ describe('type server: top-level visits, stale frames and cached editor files', 
   before(async () => {
     dir = await mkdtemp(join(tmpdir(), 'open-artifacts-type-server-frames-'));
     const assets = join(dir, 'assets');
-    for (const type of ['design', 'whiteboard']) {
+    for (const type of ['design', 'whiteboard', 'data']) {
       await mkdir(join(assets, 'editors', type, 'assets'), { recursive: true });
       await writeFile(
         join(assets, 'editors', type, 'index.html'),
@@ -599,6 +659,46 @@ describe('type server: top-level visits, stale frames and cached editor files', 
     assert.equal((await raw(framed(design, 'index.html', own), { 'sec-fetch-dest': 'iframe' })).status, 200);
     // A type without a Shell of its own here shows its page.
     assert.equal((await raw(framed(board, 'index.html', own), document)).status, 200);
+  });
+
+  it('carries dashboard locations to viewers without sharing personal filters', async () => {
+    const root = join(dir, 'Counts');
+    const { pageUrl, id } = await server.open({ root, type: 'data', title: 'Counts' });
+    const post = (route: string, args?: object) => fetch(new URL('/__open-artifacts/' + route, pageUrl), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+      body: JSON.stringify(args ? { id, root, args } : { id, lan: true }),
+    });
+    const { links } = (await (await post('share')).json()) as { links: { viewer: { url: string } } };
+    const joined = await fetch(new URL(new URL(links.viewer.url).pathname, pageUrl), {
+      method: 'POST', redirect: 'manual', headers: { ...guest, 'content-type': 'application/x-www-form-urlencoded' }, body: 'name=Em',
+    });
+    assert.equal(joined.status, 303);
+    const headers = { ...guest, cookie: joined.headers.get('set-cookie')!.split(';')[0]! };
+    const response = await fetch(new URL('_api/events?client=counts-viewer', pageUrl), { headers });
+    const reader = response.body!.getReader();
+    try {
+      await nextEvent(reader, name => name === 'agent');
+      const place = { at: ['traffic'], in: 'breakdown' };
+      const filters = { season: 'winter' };
+      const shown = await post('actions/show', { ...place, filters });
+      assert.equal(shown.status, 200);
+      const { shows } = (await shown.json()) as { shows: { n: number } };
+      assert.deepEqual(shows, { ...place, filters, n: shows.n });
+      const event = await nextEvent(reader, (name, body) => name === 'agent' && Boolean((body as { shows?: object }).shows));
+      assert.deepEqual((event.data as { shows: object }).shows, { ...place, n: shows.n });
+      const session = new URL('_api/session', pageUrl);
+      const state = async (options: RequestInit = {}) => ((await (await fetch(session, options)).json()) as { agent: { shows?: object } }).agent.shows;
+      assert.deepEqual(await state(), shows);
+      assert.deepEqual(await state({ headers }), { ...place, n: shows.n });
+      assert.equal((await post('actions/show', { filters })).status, 200);
+      assert.equal(await state({ headers }), undefined);
+      assert.equal((await post('actions/show', { at: ['card'], filters: { city: {} } })).status, 400);
+      assert.equal((await post('actions/show', { done: true })).status, 200);
+      assert.equal(await state(), undefined);
+    } finally {
+      await reader.cancel();
+    }
   });
 
   it('sends no guest to the Shell of the owner', async () => {

@@ -37,9 +37,9 @@ export function forEachNode(slide: Slide, visit: (node: SlideNode) => void): voi
   walk(slide.children);
 }
 
-/** True when any pinned child of the slide has a build. */
+/** In-flow reveals and build effects on pinned objects become static. */
 export function hasBuilds(slide: Slide): boolean {
-  return slide.children.some((child) => child.buildIn || child.buildOut);
+  return !!slide.motion?.fragments.length || slide.children.some((child) => child.buildIn || child.buildOut);
 }
 
 /** The video frames of a slide. */

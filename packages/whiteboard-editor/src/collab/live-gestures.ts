@@ -446,7 +446,7 @@ function startTelling(room: RoomCapability): () => void {
     const look = useInteraction.getState().ink;
     const current = look ? begin('ink') : null;
     if (current === null || look === null) return;
-    current.ink = { color: look.color, width: look.width, points, ...(widths !== undefined ? { widths } : {}) };
+    current.ink = { color: look.color, width: look.width, points, ...(look.brush !== undefined ? { brush: look.brush } : widths !== undefined ? { widths } : {}) };
     current.dirty = true;
     schedule();
   });
@@ -460,7 +460,7 @@ function startTelling(room: RoomCapability): () => void {
     }
     const current = begin('draft');
     if (current === null) return;
-    current.draft = { from: [draft.from.x, draft.from.y], to: [draft.to.x, draft.to.y], color: draft.color };
+    current.draft = { from: [draft.from.x, draft.from.y], to: [draft.to.x, draft.to.y], color: draft.color, ...(draft.bow !== undefined ? { bow: draft.bow } : {}), ...(draft.bowAt !== undefined ? { bowAt: draft.bowAt } : {}) };
     current.dirty = true;
     schedule();
   });

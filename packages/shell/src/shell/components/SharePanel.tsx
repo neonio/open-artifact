@@ -21,14 +21,14 @@ import { Popover as BasePopover } from '@base-ui/react/popover';
 import type { HostDestination } from '@openartifactsai/protocol';
 import { ChevronRight, Code, Download, File, FileText, Folder, Image, Presentation, Share2, TriangleAlert, Users, Video, X } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Button, IconButton, Segmented } from '@openartifactsai/ui';
-import { mayExport, roleOf } from '../../lib/cloud.ts';
+import { Button, IconButton, Segmented, toast } from '@openartifactsai/ui';
 import { formatKind, type FormatKind } from '../../lib/format.ts';
 import { t } from '../../lib/i18n.ts';
 import { sharePlaces, type SharePlace } from '../../lib/share-targets.ts';
 import { command, exportFormat, requestExports } from '../bridge.ts';
 import {
   checkWebShare,
+  cloudMayExport,
   closeWebShareConfirm,
   downloadArchive,
   publishPanelClosed,
@@ -43,11 +43,11 @@ import { useAgentName, useTitle } from '../hooks.ts';
 import { closeShareConfirm, refreshShares, refreshSitesOnce, sharesOffered, sharingPanelClosed } from '../share-actions.ts';
 import { DetailsCard, DetailsEditor, useDetailsRights } from './ShareDetails.tsx';
 import { whyText } from '../labels.ts';
-import { exportEntries, givenLink, hasExportTab, isShared, leastRole, offersArchive } from '../model.ts';
-import { useBoot, useShell } from '../store.ts';
+import { exportEntries, hasExportTab, isShared, offersArchive } from '../model.ts';
+import { exportAllowed, useBoot, useShell } from '../store.ts';
 import { CloudShareTab } from './share/CloudShareTab.tsx';
 import { LanSharing, OlderShareTab } from './share/legacy.tsx';
-import { AskBox, CopyButton, LayersContext, ROLE_NAME, type AskSpec, type Layers } from './share/parts.tsx';
+import { AskBox, CopyButton, LayersContext, type AskSpec, type Layers } from './share/parts.tsx';
 import { ShareTargets } from './share/ShareTargets.tsx';
 
 /** A coloured file tile. */
@@ -94,10 +94,14 @@ function ShareTab() {
     );
   }
   if (boot.typeServer && !boot.typeServer.sharePath) {
+    const { invite, role } = boot.typeServer;
     return <>
       <div className="mb-2 mt-[18px] text-[13px] text-fg-muted">{t(boot.typeServer.role === 'owner' ? 'onlyThisComputer' : 'inviteLinks')}</div>
       {boot.typeServer.role === 'owner' && <p className="mb-2 text-xs text-fg-muted">{t('standaloneShare')}</p>}
-      <CopyButton which="page" url={shellLink()} />
+      <CopyButton which="page" url={shellLink()} label={t('copyArtifactAddress')} />
+      {invite && role !== 'owner' && (
+        <CopyButton which={role} url={invite} label={t(role === 'viewer' ? 'copyViewerInvite' : role === 'commenter' ? 'copyCommenterInvite' : 'copyEditorInvite')} />
+      )}
     </>;
   }
   // A type server's own Shell: this network only, through its own share route.
@@ -163,8 +167,17 @@ function ExportRows() {
   const boot = useBoot();
   const entries = exportEntries(report);
   const v1 = !entries.length && !!report.exports;
-  // A cloud host: the folder's zip only for those who may export.
-  const exportable = useShell((state) => !state.boot?.cloud || mayExport(roleOf(state.boot), state.share.view?.cloud?.settings));
+  // Older editors have no preflight of their own. Check before dispatching their label command.
+  async function exportByLabel(label: string) {
+    if (boot.cloud) {
+      try {
+        if (!await cloudMayExport()) return toast.add({ title: t('exportDenied'), type: 'error' });
+      } catch {
+        return toast.add({ title: t('exportCheckFailed'), type: 'error' });
+      }
+    }
+    command({ cmd: 'export', label });
+  }
   // A declared host's own places to send an export to (never on a cloud host or a type server's own Shell).
   const destinations = useShell((state) => (state.host?.declared && !state.boot?.cloud && !standalone ? state.host.destinations : NO_DESTINATIONS));
   return (
@@ -194,7 +207,7 @@ function ExportRows() {
               disabled={item.disabled}
               reason={item.disabledReason}
               more={item.more}
-              onPick={() => command({ cmd: 'export', label: item.label })}
+              onPick={() => void exportByLabel(item.label)}
             />
           ))
         : null}
@@ -206,7 +219,7 @@ function ExportRows() {
           link.click();
         }} />
       ) : null}
-      {!standalone && exportable && offersArchive(report) ? (
+      {!standalone && offersArchive(report) ? (
         <ExportRow kind="folder" label={t('archiveLabel')} description={t('archiveDescription')} onPick={() => void downloadArchive()} />
       ) : null}
       {destinations.map((destination) => (
@@ -226,16 +239,31 @@ function ExportRows() {
 function ShareNotice() {
   const notice = useShell((state) => state.report.shareNotice);
   if (!notice) return null;
+  const action = notice.action;
   return (
     <div role="note" className="mt-3 flex gap-2.5 rounded-lg border border-line bg-surface-2 p-3 text-xs">
       <TriangleAlert className="mt-px size-3.5 shrink-0 text-danger" />
-      <p className="m-0 whitespace-pre-wrap break-words">{notice.text}</p>
+      <div className="min-w-0">
+        <p className="m-0 whitespace-pre-wrap break-words">{notice.text}</p>
+        {action ? (
+          <button
+            type="button"
+            className="mt-1.5 font-medium text-accent underline underline-offset-2"
+            onClick={() => {
+              useShell.getState().closeShare();
+              command({ cmd: 'share_notice', action: action.id });
+            }}
+          >
+            {action.label}
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 }
 
 function ExportTab() {
-  const { view, unsupported } = useShell((state) => state.share);
+  const view = useShell((state) => state.share.view);
   const store = useShell.getState();
   if (view?.cloud) {
     const cloud = view.cloud;
@@ -245,14 +273,14 @@ function ExportTab() {
           <Users className="mt-0.5 size-4 shrink-0 text-fg-muted" />
           <div className="min-w-0">
             <h3 className="m-0 text-sm font-semibold">{t('sendingTitle')}</h3>
-            <p className="mb-3 mt-1 text-fg-muted">{t('sendingBody')}</p>
+            <p className="mb-3 mt-1 text-fg-muted">{t(cloud.access === 'public' ? 'sendingBody' : 'addressHint')}</p>
             <div className="flex flex-wrap gap-2">
               {cloud.canManage ? (
                 <Button size="lg" variant="primary" icon={<Users className="size-3.5" />} onClick={() => store.setShareTab('share')}>
                   {t('invitePeople')}
                 </Button>
               ) : null}
-              <CopyButton which="cloud" url={cloud.url} />
+              <CopyButton which="cloud" url={cloud.url} label={t('copyArtifactAddress')} />
             </div>
           </div>
         </div>
@@ -260,18 +288,6 @@ function ExportTab() {
       </>
     );
   }
-  const role = view ? leastRole(view) : null;
-  // The same link as the title menu's Copy link.
-  const given = view ? givenLink(view) : null;
-  const note = view
-    ? !role
-      ? t('allLinksOff')
-      : view.lan
-        ? t('joinsAs', { role: t(ROLE_NAME[role]).toLowerCase() })
-        : t('whereOff')
-    : unsupported
-      ? t('onlyHereLink')
-      : '';
   return (
     <>
       <div className="mt-3.5 flex gap-3 rounded-[14px] bg-surface-2 p-4">
@@ -285,10 +301,9 @@ function ExportTab() {
                 {t('invitePeople')}
               </Button>
             ) : null}
-            {given ? <CopyButton which={given.which} url={given.url} /> : null}
-            {!view ? <CopyButton which="page" url={shellLink()} /> : null}
+            <CopyButton which="page" url={shellLink()} label={t('copyArtifactAddress')} />
           </div>
-          {note ? <p className="mb-0 mt-2.5 text-xs text-fg-muted">{note}</p> : null}
+          <p className="mb-0 mt-2.5 text-xs text-fg-muted">{t('onlyHereLink')}</p>
         </div>
       </div>
       <ExportRows />
@@ -402,11 +417,12 @@ export function SharePanel() {
   }, [open, local, missing]);
 
   // A v1 page's downloads, once it reports it has some (a page with `formats` lists them in its report).
-  const v1Exports = !!report.exports && !report.formats?.length;
+  const allowed = useShell(exportAllowed);
+  const v1Exports = allowed && !!report.exports && !report.formats?.length;
   useEffect(() => {
     if (open && v1Exports) void loadExports();
   }, [open, v1Exports]);
-  const exportTab = standalone ? standalone.role === 'owner' && Boolean(report.formats?.length) : hasExportTab(report);
+  const exportTab = standalone ? standalone.role === 'owner' && Boolean(report.formats?.length) : allowed && hasExportTab(report);
 
   /** Back from Edit details to the tabs (opened from the title menu, it closes the panel). */
   const leaveDetails = (saved: boolean): void => {
@@ -444,7 +460,7 @@ export function SharePanel() {
   const placeName = (place: SharePlace): string => place.name || t('siteLocal');
   const tooltip = local
     ? [t('share'), places.length ? `${t(places.length === 1 ? 'sharedPlaceOne' : 'sharedPlaces', { count: places.length })}: ${places.map(placeName).join(', ')}` : ''].filter(Boolean).join(' · ')
-    : [t('share'), shared ? t(view?.cloud ? 'sharedWithOthers' : 'sharedOnNetwork') : ''].filter(Boolean).join(' · ');
+    : [t('share'), shared ? t(boot.cloud ? 'sharedWithOthers' : 'sharedOnNetwork') : ''].filter(Boolean).join(' · ');
 
   return (
     <BasePopover.Root open={open} onOpenChange={onOpenChange}>

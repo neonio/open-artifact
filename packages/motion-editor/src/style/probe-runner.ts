@@ -12,6 +12,8 @@ import { rememberFilm, useStyle } from './store.ts';
 let runtime: string | null = null;
 let stage: StylePreviewStage | null = null;
 let running: { signature: string; cancel: () => void } | null = null;
+/** A second hidden stage, for the palette tried on the picture: the previews keep theirs. */
+let peek: StylePreviewStage | null = null;
 
 /** Gives the previews the stage runtime; the stage itself is made on the first run. */
 export function startPreviewStage(stageRuntime: string): () => void {
@@ -21,8 +23,17 @@ export function startPreviewStage(stageRuntime: string): () => void {
     running = null;
     stage?.dispose();
     stage = null;
+    peek?.dispose();
+    peek = null;
     runtime = null;
   };
+}
+
+/** The stage a palette is tried on the picture with; `null` before the page has a stage runtime. */
+export function peekStage(): StylePreviewStage | null {
+  if (runtime === null) return null;
+  peek ??= new StylePreviewStage(runtime);
+  return peek;
 }
 
 /** Starts the previews of the film under `signature`, unless they are running already; returns how to stop them. */

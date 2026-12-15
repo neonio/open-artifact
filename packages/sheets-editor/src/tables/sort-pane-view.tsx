@@ -6,6 +6,7 @@ import { Button } from '../kit/button.tsx';
 import { Icon } from '../kit/icon.tsx';
 import type { ColumnId, SortDirection } from '@openartifactsai/sheets-core';
 import * as React from 'react';
+import { useLayerFocusContext } from '../ui/repeated-key-guards.tsx';
 import { useCoarsePointer } from '../app/media-queries.ts';
 import {
   customSortMessages,
@@ -28,7 +29,8 @@ import {
   PaneSection,
   PaneRowNote,
 } from '../ui/side-pane/side-pane.tsx';
-import { whenBlurredToNothing } from '../grid/focus-left.ts';
+import { whenBlurredToNothing } from '../grid/focus-left.tsx';
+import { isAddressComposing } from '../ui/address-field.tsx';
 import { LiveAnnouncer } from '../ui/live-announcer.tsx';
 import { savingChangesText } from '../i18n/notice-labels.ts';
 import { filterForWhomLabel } from './filter-messages.ts';
@@ -56,12 +58,9 @@ export interface CustomSortPaneProps {
   pane: DrawnSortPane | null;
   timesAsked: number;
   paneRef: React.RefObject<HTMLElement | null>;
-  takesNoTyping: boolean;
   paneWidth: number;
   onPaneWidthChange: (width: number) => void;
-  onKeyDownInPane: (event: React.KeyboardEvent) => void;
-  whatHasCaretAfter: () => HTMLElement | false;
-  wasPointerPressedLast: () => boolean;
+  onKeyDownInPane: (event: React.KeyboardEvent<HTMLElement>) => void;
   onAct: ActInSortPane;
   onShut: () => void;
 }
@@ -147,7 +146,7 @@ export function SortCellsField({ cells, cellsTyped, whyNotSaidBy, onAct }: SortC
               }),
           );
       }} onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return event.stopPropagation();
+        if (isAddressComposing(event.nativeEvent)) return event.stopPropagation();
         if (event.key === 'Enter') {
           event.preventDefault();
           onAct({
@@ -185,15 +184,13 @@ export const CustomSortPane = React.memo(function ({
   pane,
   timesAsked,
   paneRef,
-  takesNoTyping,
   paneWidth,
   onPaneWidthChange,
   onKeyDownInPane,
-  whatHasCaretAfter,
-  wasPointerPressedLast,
   onAct,
   onShut,
 }: CustomSortPaneProps) {
+  let { wasPointerPressedLast } = useLayerFocusContext();
   let keyListRef = React.useRef<HTMLUListElement>(null);
   let keysThatMoveId = React.useId();
   let cellsWhyNotId = React.useId();
@@ -252,7 +249,6 @@ export const CustomSortPane = React.memo(function ({
           focusVisible: !isByPointer,
         });
     },
-    whatHasCaretAfter,
   });
   if (pane === null) return null;
   let {
@@ -263,7 +259,7 @@ export const CustomSortPane = React.memo(function ({
     columns,
   } = pane;
   let keyColumnIds = new Set(sortKeys.map(({ columnId }) => columnId));
-  return <SidePane ref={paneRef} title={customSortMessages.customSort()} takesNoTyping={takesNoTyping} width={paneWidth} onWidthChange={onPaneWidthChange} onClose={onShut} onKeyDown={onKeyDownInPane} wasPointerPressedLast={wasPointerPressedLast}><PaneSection title={customSortMessages.appliesTo()}><PaneRow label={customSortMessages.cells()}><SortCellsField cells={cells} cellsTyped={cellsTyped} whyNotSaidBy={areCellsTypedRefused ? cellsWhyNotId : null} onAct={onAct} /></PaneRow>{areCellsTypedRefused &&
+  return <SidePane ref={paneRef} title={customSortMessages.customSort()} width={paneWidth} onWidthChange={onPaneWidthChange} onClose={onShut} onKeyDown={onKeyDownInPane}><PaneSection title={customSortMessages.appliesTo()}><PaneRow label={customSortMessages.cells()}><SortCellsField cells={cells} cellsTyped={cellsTyped} whyNotSaidBy={areCellsTypedRefused ? cellsWhyNotId : null} onAct={onAct} /></PaneRow>{areCellsTypedRefused &&
             <PaneRowNote id={cellsWhyNotId} isRefusal>{customSortMessages.cellsNotFound()}</PaneRowNote>}<LiveAnnouncer words={areCellsTypedRefused && customSortMessages.cellsNotFound()} /><PaneRow label={customSortMessages.headerRow()}><Switch size="sm" checked={hasHeaderRow} onCheckedChange={(checked) =>
                 onAct({
                   kind: 'setHeaderRow',
@@ -283,7 +279,7 @@ export const CustomSortPane = React.memo(function ({
               (<SortKeyRow key={sortKey.keyId} sortKey={sortKey} index={index} columns={columns.filter(
                     ({ columnId }) => columnId === sortKey.columnId || !keyColumnIds.has(columnId),
                   )} isAlone={sortKeys.length === 1} reorder={reorder} keysThatMoveSaidBy={keysThatMoveId} onAct={onAct} onRemoved={(removedIndex) => void (focusAfterChangeRef.current = removedIndex)} />),
-            )}</ul><span id={keysThatMoveId} hidden>{customSortMessages.keysThatMove()}</span><div className="pt-1"><PaneRow><Button variant="secondary" className="w-full" disabled={!pane.canSort && !pane.isLargeEditBeingSaved} busy={pane.isLargeEditBeingSaved} busyLabel={savingChangesText()} {...{
+            )}</ul><span id={keysThatMoveId} hidden>{customSortMessages.keysThatMove()}</span><div className="pt-1"><PaneRow><Button variant="secondary" className="w-full" disabled={!pane.canSort} {...{
                     [SORT_BUTTON_ATTRIBUTE]: true,
                   }} onClick={() =>
                     onAct({

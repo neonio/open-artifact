@@ -25,7 +25,7 @@ import { randomBytes } from 'node:crypto';
 import { after, before, describe, it } from 'node:test';
 import { findChrome, launch } from './lib/browser.mjs';
 import { buildWorkers, d1, d1Cost, freePort, sqlValue, startWrangler, tokenHash, wranglerMissing, zipFolder } from './lib/cloudflare.mjs';
-import { abilities, byText, clickInFrame, clickOn, cookieOf, COMPOSER_TEXTAREA, inFrameLayer, SEND_BOX, writeNote } from './lib/host-page.mjs';
+import { abilities, byText, clickInFrame, clickOn, cookieOf, COMMENTS_BUTTON, COMPOSER_TEXTAREA, inFrameLayer, SEND_BOX, writeNote } from './lib/host-page.mjs';
 import { requestWithHost, until } from './lib/http.mjs';
 import { browserOff, removeTmp, repoRoot, tmpDir } from './lib/target.mjs';
 
@@ -248,7 +248,7 @@ describe('cloudflare: the product Worker under wrangler dev, in Chrome', { skip:
     assert.equal(await edaPage.evaluate('performance.timeOrigin'), edaLoadedAt, "Eda's page reloaded");
 
     // 9. "Send to <agent>": the owner comments with the box on; the wake is in the D1 outbox for the owner.
-    await clickOn(page, "document.querySelector('header [data-comments-button] button[aria-label=\"Comments\"]')", 'Comments');
+    await clickOn(page, COMMENTS_BUTTON, 'Comment or mark');
     assert.ok(await page.waitFor("document.querySelector('header [data-comments-button] button[aria-pressed=true]')", 15000), 'no comment mode');
     const center = await page.evaluate("(() => { const r = document.querySelector('iframe').getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2 + 120]; })()");
     await page.click(...center);

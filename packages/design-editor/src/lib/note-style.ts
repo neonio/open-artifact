@@ -5,6 +5,7 @@
  * one undo step each.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { noteFontSize, type CanvasNote, type NoteSize } from '@openartifactsai/design-core';
 
 /** Keys to write on a note; `undefined` removes one. */
@@ -15,11 +16,11 @@ export type TextKind = 'sticky' | 'title1';
 
 /** The named text sizes, smallest first. */
 export const NOTE_SIZE_PRESETS: readonly { key: Exclude<NoteSize, number>; label: string; px: number }[] = [
-  { key: 's', label: 'Small', px: 14 },
-  { key: 'm', label: 'Medium', px: 24 },
-  { key: 'l', label: 'Large', px: 40 },
-  { key: 'xl', label: 'Extra large', px: 72 },
-  { key: 'xxl', label: 'Huge', px: 120 },
+  { key: 's', label: uiText('Small'), px: 14 },
+  { key: 'm', label: uiText('Medium'), px: 24 },
+  { key: 'l', label: uiText('Large'), px: 40 },
+  { key: 'xl', label: uiText('Extra large'), px: 72 },
+  { key: 'xxl', label: uiText('Huge'), px: 120 },
 ];
 
 /** The smallest and largest size a note's text takes, px. */

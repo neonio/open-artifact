@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, describe, it } from 'node:test';
 import { type PageNode, docToPage } from '../src/sync/page.ts';
 import { Backoff, backoffDelay } from '../src/sync/backoff.ts';
-import { type SyncStatus, wordsOfOps } from '../src/sync/tab-sync.ts';
+import { type SyncStatus, textOfOps, wordsOfOps } from '../src/sync/tab-sync.ts';
 import { TabWal, type WalEntry, WAL_MAX_AGE_MS, claimPlan, memoryWalStore } from '../src/sync/wal.ts';
 import { CommentOutbox, type OutboxEntry, isNetworkError, memoryOutboxStore } from '../src/comments/outbox.ts';
 import { type DocServer, type Page, startDocServer, texts } from './harness.ts';
@@ -133,6 +133,24 @@ describe('words of dropped edits', () => {
     assert.equal(wordsOfOps(ops), 'Hello world item');
     assert.equal(wordsOfOps(ops, 8), 'Hello w…');
     assert.equal(wordsOfOps([{ op: 'format', target: {} }]), '');
+  });
+
+  it('keeps words typed a letter at a time, or split by formatting, whole; another place starts a line', () => {
+    const letter = (text: string, after: string, id: string, ids: unknown = [id]) => ({
+      op: 'insert',
+      target: { kind: 'chars', range: [after, after] },
+      side: 'after',
+      ids,
+      with: { as: 'inline', from: { kind: 'inline', content: [{ type: 'text', text }] } },
+    });
+    const ops = [
+      letter('H', 'x.1', 's.1'),
+      letter('i ', 's.1', 's.2', { from: 's.2', count: 2 }),
+      letter('there', 's.3', 's.4', { from: 's.4', count: 5 }),
+      { op: 'insert', target: { kind: 'chars', range: ['y.7', 'y.7'] }, side: 'after', with: { as: 'inline', from: { kind: 'inline', content: [{ type: 'text', text: 'bo' }, { type: 'text', text: 'ld', marks: [{ type: 'bold' }] }] } } },
+    ];
+    assert.equal(textOfOps(ops), 'Hi there\nbold');
+    assert.equal(wordsOfOps(ops), 'Hi there bold');
   });
 });
 

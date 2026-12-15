@@ -44,3 +44,14 @@ test('selected artboards, else nothing', () => {
   });
   assert.equal(designSelectionSnapshot(context({}), 0), null);
 });
+
+test('selected sections and pictures are named without sending asset bytes or private addresses', () => {
+  const snapshot = designSelectionSnapshot(context({ selectedNotes: ['area', 'photo'] }), 0, {
+    area: { x: 40, y: 0, kind: 'section', name: 'Map' },
+    photo: { x: 60, y: 80, kind: 'image', alt: 'North shore', src: 'data:image/png;base64,abcdefgh' },
+  });
+  assert.deepEqual(snapshot?.items, [
+    { id: 'area', kind: 'section', label: 'Map' },
+    { id: 'photo', kind: 'image', label: 'North shore' },
+  ]);
+});

@@ -6,8 +6,9 @@
  */
 
 import { collabAside, createCollab } from '@openartifactsai/editor-kit';
+import { maybeSession } from './session.ts';
 import { useFiles } from '../state/files.ts';
-import { canComment, startComments, useComments } from './comments.ts';
+import { canComment, startComments, systemComments, useComments } from './comments.ts';
 import { startHistory, toggleHistory, useHistory } from './history.ts';
 import { startCollabPresence } from './presence.ts';
 
@@ -28,9 +29,18 @@ export function startCollab(): void {
  * keeps its own shortcut handler ({@link runCollabShortcut}).
  */
 const collab = createCollab({
-  comments: { store: useComments, canComment },
+  comments: { store: useComments, canComment, annotate: systemComments.annotate },
   history: { store: useHistory, toggle: toggleHistory },
-  adapter: { onSurface: () => true, readOnly: () => useFiles.getState().readOnly },
+  adapter: {
+    onSurface: () => useFiles.getState().preview === null,
+    readOnly: () => useFiles.getState().readOnly,
+    requestCommentMode(on) {
+      const shell = maybeSession()?.shell;
+      if (shell) shell.requestCommentMode(on);
+      else useComments.getState().setOn(on);
+      return true;
+    },
+  },
 });
 
 /** What the Shell draws for comments and history. */
@@ -51,13 +61,5 @@ export const toggleCommentList = collab.toggleCommentList;
 /** Opens or closes the history panel (closing the comment list). */
 export const toggleHistoryPanel = collab.toggleHistoryPanel;
 
-/** Esc leaves comment mode (after dropping a draft or closing a thread). Returns whether the key was taken. */
-export function runCollabShortcut(press: { key: string }): boolean {
-  const comments = useComments.getState();
-  if (!comments.available || press.key !== 'Escape') return false;
-  if (comments.draft) comments.setDraft(null);
-  else if (comments.active) comments.setActive(null);
-  else if (comments.on) comments.setOn(false);
-  else return false;
-  return true;
-}
+/** Comment mode, dropping a draft and closing a thread share the editor shortcuts. */
+export const runCollabShortcut = collab.runShortcut;

@@ -30,7 +30,7 @@ export interface LedgerMessage {
   artifactId?: string;
   source?:
     | (WakeItemIds & {
-        requests?: ReadonlyArray<{ id: string; label?: string; userText?: string }>;
+        requests?: ReadonlyArray<{ id: string; label?: string; userText?: string; attachments?: ReadonlyArray<{ name?: unknown }> }>;
       })
     | null;
   at?: string;
@@ -255,12 +255,13 @@ export class RequestLedger {
     if (this.age(artifactId, entries)) this.save(artifactId);
     const sorted = [...entries.values()].sort((a, b) => a.at.localeCompare(b.at));
     if (options.summary) return sorted.map(({ id, kind, state, at }) => ({ id, kind, state, at }));
-    return sorted.map(({ id, kind, state, at, text, reply, repliedAt }) => ({
+    return sorted.map(({ id, kind, state, at, text, images, reply, repliedAt }) => ({
       id,
       kind,
       state,
       at,
       ...(text ? { text } : {}),
+      ...(text && images?.length ? { images } : {}),
       ...(reply ? { reply, ...(repliedAt ? { repliedAt } : {}) } : {}),
     }));
   }
@@ -302,9 +303,14 @@ export class RequestLedger {
       const items = wakeItemsOf(message);
       if (!items.length) continue;
       const askTexts = new Map<string, string>();
+      const askImages = new Map<string, string[]>();
       for (const req of Array.isArray(message.source?.requests) ? message.source.requests : []) {
         if (typeof req?.id === 'string' && req.id.startsWith('ask_') && !req.label && typeof req.userText === 'string' && req.userText.trim()) {
           askTexts.set(req.id, req.userText.trim());
+          // The names only: where the images are kept is the agent's to read, not the pages'.
+          const attached: ReadonlyArray<{ name?: unknown }> = Array.isArray(req.attachments) ? req.attachments : [];
+          const names = attached.map((a) => a?.name).filter((name): name is string => typeof name === 'string' && name !== '');
+          if (names.length) askImages.set(req.id, names);
         }
       }
       let entries = this.entries.get(artifactId);
@@ -312,14 +318,17 @@ export class RequestLedger {
       for (const item of items) {
         const known = entries.get(keyOf(item));
         const askText = item.kind === 'request' ? askTexts.get(item.id) : undefined;
+        const images = askText ? askImages.get(item.id) : undefined;
         const entry: LedgerEntry = known ?? {
           ...item,
           state,
           at: message.at ?? new Date(this.now).toISOString(),
           stateAt: '',
           ...(askText ? { text: askText } : {}),
+          ...(images ? { images } : {}),
         };
         if (known && askText && !known.text) known.text = askText;
+        if (known && images && !known.images) known.images = images;
         if (known && known.state === state && known.takenBy === by) continue;
         if (!known) {
           entries.set(keyOf(item), entry);

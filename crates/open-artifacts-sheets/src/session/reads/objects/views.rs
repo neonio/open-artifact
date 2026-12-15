@@ -6,9 +6,8 @@
 //! ISO text (`2024-01-02`, `13:45:00`, `2024-01-02T13:45:00`) when the cell's format shows it as one.
 //!
 //! An input an interactive writes tells each cell's limits (`min`, `max`, the ends it has; none for a checkbox's or a
-//! dropdown's), and each cell a reset can give a default that default (`default`) and whether the cell holds another
-//! (`isChanged`). An interactive's view tells whether it can be reset (`canBeReset`) and how many cells that changes
-//! (`countOfCellsToReset`), and whether it has defaults to save (`hasDefaultsToSave`).
+//! dropdown's). An interactive's view tells how many cells a reset would change (`countOfCellsToReset`), and whether
+//! it has defaults to save (`hasDefaultsToSave`).
 //!
 //! An input reads at most 2000 rows (`tooManyRowsInAnInput`), and its rows, written as JSON, at most 256 KiB
 //! (`inputTooLarge`); the first input of the view that reads more is refused. Charts in the file read their inputs
@@ -88,7 +87,6 @@ pub fn inputs_of_view(workbook: &Workbook, view_id: &str) -> Answer {
     if view.is_interactive() {
         let to_reset = count_to_reset(workbook, view);
         if to_reset > 0 {
-            answer["canBeReset"] = json!(true);
             answer["countOfCellsToReset"] = json!(to_reset);
         }
         if with_current_defaults(workbook, view).is_some() {
@@ -256,6 +254,7 @@ fn rows_read(workbook: &Workbook, range: &RangeOnASheet) -> Read {
             Input::DropdownOption { option_id, label } => {
                 Held::Value(Value::Text(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).as_str().into()))
             }
+            Input::DropdownOptions { options } => Held::Value(Value::Text(sheet.picked_text(options).into())),
             Input::Formula { .. } => {
                 let outcome = workbook.outcome(&sheet.id, *r, *c);
                 let number = outcome.filter(|o| matches!(o.value, Value::Number(_)));

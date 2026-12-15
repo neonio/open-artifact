@@ -12,9 +12,9 @@ function subscribe(changed: () => void): () => void {
   return () => list.removeEventListener('change', changed);
 }
 
-const roomNow = (): boolean => typeof matchMedia !== 'function' || matchMedia(QUERY).matches;
+export const laidPanelRoomNow = (): boolean => typeof matchMedia !== 'function' || matchMedia(QUERY).matches;
 
 /** Whether the window has room for a laid item's fields in the panel; without it they stay on the item's card. */
 export function useLaidPanelRoom(): boolean {
-  return useSyncExternalStore(subscribe, roomNow, () => true);
+  return useSyncExternalStore(subscribe, laidPanelRoomNow, () => true);
 }

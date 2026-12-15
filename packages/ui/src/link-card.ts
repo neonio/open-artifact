@@ -15,8 +15,6 @@ export const LINK_CARD_SHOW_MS = 300;
 export const LINK_CARD_HIDE_MS = 300;
 /** After a link opened, its card shows again only after this long (ms). */
 export const LINK_CARD_COOLDOWN_MS = 700;
-/** A card that just showed in a new place takes no clicks for this long (ms), so a click meant for what was there misses it. */
-export const LINK_CARD_SETTLE_MS = 250;
 /** How often (ms) a card that can't watch every frame checks that its link stayed put. */
 export const LINK_CARD_WATCH_MS = 150;
 /** How long "Link copied" stays (ms). */

@@ -12,11 +12,12 @@
  * {history ? <HistoryPanel history={history} viewerId={me.id} onPreview={setPreview} previewing={preview} /> : null}
  * ```
  */
+import { useControlLabels, type ControlLabels } from './control-language.ts';
 import { ArrowLeft, Eye, FileMinus, FilePen, FilePlus, History as HistoryIcon, RotateCcw, TriangleAlert, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Button, IconButton } from './button.tsx';
 import { cn } from './cn.ts';
-import { diffHunks, diffLines, diffStats, groupVersions, type DiffLine } from './history-diff.ts';
+import { dayKey, diffHunks, diffLines, diffStats, groupVersions, type DiffLine } from './history-diff.ts';
 import { EmptyState, toast } from './layout.tsx';
 import { ConfirmDialog } from './overlays.tsx';
 import { ScrollBody } from './scroll.tsx';
@@ -102,27 +103,32 @@ function defaultFormatPath(path: string): string {
   return path.replace(/^(project|db)\//, '');
 }
 
-function authorName(author: HistoryPanelAuthor, viewerId?: string): string {
-  if (author.kind === 'system') return 'Original';
-  if (author.kind === 'agent') return author.name || 'Agent';
-  if (viewerId && author.id === viewerId) return 'You';
-  return author.name || 'Someone';
+function authorName(uiText: ControlLabels['uiText'], author: HistoryPanelAuthor, viewerId?: string): string {
+  if (author.kind === 'system') return uiText('Original');
+  if (author.kind === 'agent') return author.name || uiText('Agent');
+  if (viewerId && author.id === viewerId) return uiText('You');
+  return author.name || uiText('Someone');
 }
 
-const timeFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
-const dateFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-const yearFormat = new Intl.DateTimeFormat(undefined, { year: 'numeric', month: 'short', day: 'numeric' });
-
-function dayLabel(date: Date): string {
-  const today = new Date();
-  const start = (d: Date): number => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-  const days = Math.round((start(today) - start(date)) / 86_400_000);
-  if (days === 0) return 'Today';
-  if (days === 1) return 'Yesterday';
-  return date.getFullYear() === today.getFullYear() ? dateFormat.format(date) : yearFormat.format(date);
+function historyFormats(lang?: string) {
+  return {
+    time: new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' }),
+    date: new Intl.DateTimeFormat(lang, { weekday: 'short', month: 'short', day: 'numeric' }),
+    year: new Intl.DateTimeFormat(lang, { year: 'numeric', month: 'short', day: 'numeric' }),
+  };
 }
 
-function timeRange(version: HistoryPanelVersion): string {
+function dayLabel(uiText: ControlLabels['uiText'], date: Date, formats: ReturnType<typeof historyFormats>): string {
+  const day = dayKey(date);
+  const cursor = new Date();
+  if (day === dayKey(cursor)) return uiText('Today');
+  const sameYear = date.getFullYear() === cursor.getFullYear();
+  cursor.setDate(cursor.getDate() - 1);
+  if (day === dayKey(cursor)) return uiText('Yesterday');
+  return (sameYear ? formats.date : formats.year).format(date);
+}
+
+function timeRange(version: HistoryPanelVersion, timeFormat: Intl.DateTimeFormat): string {
   const first = timeFormat.format(new Date(version.first));
   const last = timeFormat.format(new Date(version.at));
   return first === last ? last : `${first} – ${last}`;
@@ -131,11 +137,14 @@ function timeRange(version: HistoryPanelVersion): string {
 const OP_ICON = { added: FilePlus, edited: FilePen, deleted: FileMinus } as const;
 const OP_TONE = { added: 'text-success', edited: 'text-fg-muted', deleted: 'text-danger' } as const;
 
-function summary(version: HistoryPanelVersion, formatPath: (path: string) => string): string {
-  if (version.restoredFrom !== undefined) return `Restored version ${version.restoredFrom}`;
+function summary({ uiFormat }: ControlLabels, version: HistoryPanelVersion, formatPath: (path: string) => string): string {
+  if (version.restoredFrom !== undefined) return uiFormat`Restored version ${version.restoredFrom}`;
   const files = version.files;
-  if (files.length === 1) return `${files[0]!.op === 'edited' ? 'Edited' : files[0]!.op === 'added' ? 'Added' : 'Deleted'} ${formatPath(files[0]!.path)}`;
-  return `${files.length} changes`;
+  if (files.length === 1) {
+    const path = formatPath(files[0]!.path);
+    return files[0]!.op === 'edited' ? uiFormat`Edited ${path}` : files[0]!.op === 'added' ? uiFormat`Added ${path}` : uiFormat`Deleted ${path}`;
+  }
+  return uiFormat`${files.length} changes`;
 }
 
 /** What a pending restore asks for. */
@@ -168,11 +177,12 @@ function DiffRow({ line }: { line: DiffLine }) {
 
 /** A file's line diff, changed parts with three lines of context. */
 export function HistoryDiffView({ diff }: { diff: HistoryPanelDiff }) {
+  const { uiText, uiFormat } = useControlLabels();
   const lines = useMemo(() => (diff.binary || diff.tooLarge ? [] : diffLines(diff.before, diff.after)), [diff]);
   const hunks = useMemo(() => diffHunks(lines), [lines]);
-  if (diff.binary) return <p className="p-3 text-xs text-fg-muted">A binary file: no text to compare.</p>;
-  if (diff.tooLarge) return <p className="p-3 text-xs text-fg-muted">Too large to compare here.</p>;
-  if (!hunks.length) return <p className="p-3 text-xs text-fg-muted">No line changes (only whitespace at the end, or an empty file).</p>;
+  if (diff.binary) return <p className="p-3 text-xs text-fg-muted">{uiText('A binary file: no text to compare.')}</p>;
+  if (diff.tooLarge) return <p className="p-3 text-xs text-fg-muted">{uiText('Too large to compare here.')}</p>;
+  if (!hunks.length) return <p className="p-3 text-xs text-fg-muted">{uiText('No line changes (only whitespace at the end, or an empty file).')}</p>;
   const stats = diffStats(lines);
   return (
     <div className="flex flex-col gap-2 p-2">
@@ -182,7 +192,7 @@ export function HistoryDiffView({ diff }: { diff: HistoryPanelDiff }) {
       {hunks.map((hunk, index) => (
         <div key={index} className="overflow-x-auto rounded-control border border-line font-mono text-[11px] leading-[18px]">
           {hunk.skippedBefore > 0 ? (
-            <div className="border-b border-line bg-surface-2 px-2 text-fg-subtle">⋯ {hunk.skippedBefore} unchanged line{hunk.skippedBefore === 1 ? '' : 's'}</div>
+            <div className="border-b border-line bg-surface-2 px-2 text-fg-subtle">{'\u22ef '}{hunk.skippedBefore === 1 ? uiText('1 unchanged line') : uiFormat`${hunk.skippedBefore} unchanged lines`}</div>
           ) : null}
           {hunk.lines.map((line, i) => (
             <DiffRow key={i} line={line} />
@@ -197,6 +207,9 @@ export function HistoryDiffView({ diff }: { diff: HistoryPanelDiff }) {
 
 /** The version history of the open artifact. */
 export function HistoryPanel({ history, viewerId, onPreview, previewing = null, onRestored, onClose, formatPath = defaultFormatPath, className }: HistoryPanelProps) {
+  const words = useControlLabels();
+  const { uiText, uiFormat, lang } = words;
+  const formats = useMemo(() => historyFormats(lang), [lang]);
   const [listing, setListing] = useState<Awaited<ReturnType<HistoryPanelSource['list']>> | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [open, setOpen] = useState<number | null>(null);
@@ -225,12 +238,12 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
     setDiff(null);
     history.diff(file.n, file.path).then(
       (d) => live && setDiff(d),
-      (e: unknown) => live && toast.add({ title: 'Could not load the change', description: e instanceof Error ? e.message : String(e) }),
+      (e: unknown) => live && toast.add({ title: uiText('Could not load the change'), description: e instanceof Error ? e.message : String(e) }),
     );
     return () => {
       live = false;
     };
-  }, [history, file]);
+  }, [history, file, uiText]);
 
   const days = useMemo(() => groupVersions(listing?.versions ?? []), [listing]);
   const byN = useMemo(() => new Map((listing?.versions ?? []).map((v) => [v.n, v])), [listing]);
@@ -239,15 +252,15 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
     setBusy(true);
     try {
       const result = await history.restore(n, paths);
-      if (result.version === null) toast.add({ title: 'Nothing to restore', description: `Already the same as version ${n}.` });
+      if (result.version === null) toast.add({ title: uiText('Nothing to restore'), description: uiFormat`Already the same as version ${n}.` });
       else {
-        toast.add({ title: `Restored version ${n}`, description: `${result.changed.length} change${result.changed.length === 1 ? '' : 's'}.` });
+        toast.add({ title: uiFormat`Restored version ${n}`, description: result.changed.length === 1 ? uiText('1 change.') : uiFormat`${result.changed.length} changes.` });
         onRestored?.(result, n);
         if (previewing !== null) onPreview?.(null);
       }
       await reload();
     } catch (e) {
-      toast.add({ title: 'Could not restore', description: e instanceof Error ? e.message : String(e) });
+      toast.add({ title: uiText('Could not restore'), description: e instanceof Error ? e.message : String(e) });
     } finally {
       setBusy(false);
     }
@@ -255,9 +268,9 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
 
   const header = (title: ReactNode, back?: () => void) => (
     <div className="flex h-10 shrink-0 items-center gap-1 border-b border-line px-2">
-      {back ? <IconButton label="Back" size="sm" icon={<ArrowLeft className="size-4" />} onClick={back} /> : null}
+      {back ? <IconButton label={uiText('Back')} icon={<ArrowLeft className="size-4" />} onClick={back} /> : null}
       <div className="min-w-0 flex-1 truncate px-1 text-[13px] font-semibold text-fg">{title}</div>
-      {onClose ? <IconButton label="Close" size="sm" icon={<X className="size-4" />} onClick={onClose} /> : null}
+      {onClose ? <IconButton label={uiText('Close')} icon={<X className="size-4" />} onClick={onClose} /> : null}
     </div>
   );
 
@@ -265,13 +278,13 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
     <ConfirmDialog
       open
       onOpenChange={(next) => !next && setPending(null)}
-      title={pending.paths ? `Restore ${formatPath(pending.paths[0]!)}?` : `Restore version ${pending.n}?`}
+      title={pending.paths ? uiFormat`Restore ${formatPath(pending.paths[0]!)}?` : uiFormat`Restore version ${pending.n}?`}
       description={
         pending.paths
-          ? `It goes back to how version ${pending.n} left it. The current content stays in the history.`
-          : `Every file goes back to how version ${pending.n} left it. The current files stay in the history, so this can be undone.`
+          ? uiFormat`It goes back to how version ${pending.n} left it. The current content stays in the history.`
+          : uiFormat`Every file goes back to how version ${pending.n} left it. The current files stay in the history, so this can be undone.`
       }
-      confirmLabel="Restore"
+      confirmLabel={uiText('Restore')}
       onConfirm={() => {
         const request = pending;
         setPending(null);
@@ -288,17 +301,17 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
         {header(formatPath(file.path), () => setFile(null))}
         <div className="flex shrink-0 items-center gap-2 border-b border-line px-3 py-2 text-xs text-fg-muted">
           <span className="min-w-0 flex-1 truncate">
-            Version {file.n}
-            {version ? ` · ${authorName(version.author, viewerId)} · ${timeRange(version)}` : ''}
+            {uiFormat`Version ${file.n}`}
+            {version ? ` \u00b7 ${authorName(uiText, version.author, viewerId)} \u00b7 ${timeRange(version, formats.time)}` : ''}
           </span>
           {listing?.canRestore && !version?.current ? (
             <Button size="sm" disabled={busy} icon={<RotateCcw className="size-3.5" />} onClick={() => setPending({ n: file.n, paths: [file.path] })}>
-              Restore file
+              {uiText('Restore file')}
             </Button>
           ) : null}
         </div>
-        <ScrollBody className="min-h-0 flex-1 overflow-auto" label="Changes">
-          {diff ? <HistoryDiffView diff={diff} /> : <p className="p-3 text-xs text-fg-subtle">Loading…</p>}
+        <ScrollBody className="min-h-0 flex-1 overflow-auto" label={uiText('Changes')}>
+          {diff ? <HistoryDiffView diff={diff} /> : <p className="p-3 text-xs text-fg-subtle">{uiText('Loading\u2026')}</p>}
         </ScrollBody>
         {confirm}
       </div>
@@ -307,7 +320,7 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
 
   return (
     <div className={cn('flex h-full min-h-0 flex-col bg-surface', className)}>
-      {header('Version history')}
+      {header(uiText('Version history'))}
       {listing?.notices.length ? (
         <div className="flex shrink-0 flex-col gap-1 border-b border-line p-2">
           {listing.notices.map((notice) => (
@@ -315,20 +328,19 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
               <TriangleAlert className="mt-0.5 size-3.5 shrink-0 text-warning" />
               <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div>
-                  <span className="font-medium">{authorName(notice.author, viewerId)}</span> changed{' '}
-                  <span className="font-medium">{formatPath(notice.path)}</span> right after you, undoing part of your change.
+                  {uiFormat`${authorName(uiText, notice.author, viewerId)} changed ${formatPath(notice.path)} right after you, undoing part of your change.`}
                 </div>
                 <div className="flex gap-1">
                   {listing.canRestore ? (
                     <Button size="sm" variant="primary" disabled={busy} onClick={() => void restore({ n: notice.lost.n, paths: [notice.path] })}>
-                      Bring mine back
+                      {uiText('Bring mine back')}
                     </Button>
                   ) : null}
                   <Button size="sm" variant="ghost" onClick={() => setFile({ n: notice.n, path: notice.path })}>
-                    See change
+                    {uiText('See change')}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => void history.dismissNotice(notice.id).then(reload)}>
-                    Dismiss
+                    {uiText('Dismiss')}
                   </Button>
                 </div>
               </div>
@@ -336,22 +348,22 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
           ))}
         </div>
       ) : null}
-      <ScrollBody className="min-h-0 flex-1 overflow-auto" label="Versions">
+      <ScrollBody className="min-h-0 flex-1 overflow-auto" label={uiText('Versions')}>
         {error ? (
-          <EmptyState title="History unavailable">{error}</EmptyState>
+          <EmptyState title={uiText('History unavailable')}>{error}</EmptyState>
         ) : !listing ? (
-          <p className="p-3 text-xs text-fg-subtle">Loading…</p>
+          <p className="p-3 text-xs text-fg-subtle">{uiText('Loading\u2026')}</p>
         ) : !listing.versions.length ? (
-          <EmptyState icon={<HistoryIcon className="size-6" />} title="No versions yet">
-            Changes show up here as they are saved.
+          <EmptyState icon={<HistoryIcon className="size-6" />} title={uiText('No versions yet')}>
+            {uiText('Changes show up here as they are saved.')}
           </EmptyState>
         ) : (
           days.map((day) => (
             <section key={day.key} className="pb-1">
-              <h3 className="sticky top-0 z-[1] bg-surface px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle">{dayLabel(day.date)}</h3>
+              <h3 className="sticky top-0 z-[1] bg-surface px-3 pb-1 pt-3 text-[11px] font-semibold uppercase tracking-wide text-fg-subtle">{dayLabel(uiText, day.date, formats)}</h3>
               {day.runs.map((run) => (
                 <div key={run.versions[0]!.n} className="mx-2 mb-1">
-                  <div className="px-1 pb-0.5 pt-1 text-xs font-medium text-fg">{authorName(run.author, viewerId)}</div>
+                  <div className="px-1 pb-0.5 pt-1 text-xs font-medium text-fg">{authorName(uiText, run.author, viewerId)}</div>
                   {run.versions.map((version) => {
                     const expanded = open === version.n;
                     const isPreview = previewing === version.n;
@@ -366,16 +378,16 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
                           className="flex w-full min-w-0 items-center gap-2 rounded-control px-2 py-1.5 text-left text-xs hover:bg-hover"
                           onClick={() => setOpen(expanded ? null : version.n)}
                         >
-                          <span className="w-12 shrink-0 text-fg-subtle">{timeFormat.format(new Date(version.at))}</span>
-                          <span className="min-w-0 flex-1 truncate text-fg">{summary(version, formatPath)}</span>
-                          {version.overwrote?.length ? <TriangleAlert className="size-3 shrink-0 text-warning" aria-label="Undid a recent change" /> : null}
-                          {version.current ? <span className="shrink-0 rounded bg-accent-soft px-1.5 text-[10px] font-medium text-accent">Current</span> : null}
-                          {isPreview ? <span className="shrink-0 text-[10px] font-medium text-accent">Previewing</span> : null}
+                          <span className="w-12 shrink-0 text-fg-subtle">{formats.time.format(new Date(version.at))}</span>
+                          <span className="min-w-0 flex-1 truncate text-fg">{summary(words, version, formatPath)}</span>
+                          {version.overwrote?.length ? <TriangleAlert className="size-3 shrink-0 text-warning" aria-label={uiText('Undid a recent change')} /> : null}
+                          {version.current ? <span className="shrink-0 rounded bg-accent-soft px-1.5 text-[10px] font-medium text-accent">{uiText('Current')}</span> : null}
+                          {isPreview ? <span className="shrink-0 text-[10px] font-medium text-accent">{uiText('Previewing')}</span> : null}
                         </button>
                         {expanded ? (
                           <div className="flex flex-col gap-1 px-2 pb-2">
                             <div className="text-[11px] text-fg-subtle">
-                              Version {version.n} · {timeRange(version)}
+                              {uiFormat`Version ${version.n}`} {'\xb7'} {timeRange(version, formats.time)}
                             </div>
                             <ul className="flex flex-col">
                               {version.files.map((change) => {
@@ -386,15 +398,15 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
                                       type="button"
                                       className="flex min-w-0 flex-1 items-center gap-1.5 rounded-control px-1 py-1 text-left text-xs hover:bg-hover"
                                       onClick={() => setFile({ n: version.n, path: change.path })}
-                                      title="Show what changed"
+                                      title={uiText('Show what changed')}
                                     >
                                       <Icon className={cn('size-3.5 shrink-0', OP_TONE[change.op])} />
                                       <span className="min-w-0 flex-1 truncate text-fg">{formatPath(change.path)}</span>
-                                      <span className="shrink-0 text-[10px] text-fg-subtle">{change.op}</span>
+                                      <span className="shrink-0 text-[10px] text-fg-subtle">{uiText(change.op)}</span>
                                     </button>
                                     {listing.canRestore && !version.current ? (
                                       <IconButton
-                                        label={`Restore ${formatPath(change.path)} from this version`}
+                                        label={uiFormat`Restore ${formatPath(change.path)} from this version`}
                                         size="sm"
                                         className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                                         icon={<RotateCcw className="size-3.5" />}
@@ -408,19 +420,18 @@ export function HistoryPanel({ history, viewerId, onPreview, previewing = null, 
                             </ul>
                             {version.overwrote?.length ? (
                               <div className="text-[11px] text-warning">
-                                Undid part of{' '}
-                                {version.overwrote.map((o) => `${authorName(o.author, viewerId)}’s change to ${formatPath(o.path)}`).join(', ')}.
+                                {version.overwrote.map((o) => uiFormat`Undid part of ${authorName(uiText, o.author, viewerId)}\u2019s change to ${formatPath(o.path)}.`).join(' ')}
                               </div>
                             ) : null}
                             <div className="flex flex-wrap gap-1 pt-1">
                               {onPreview && !version.current ? (
                                 <Button size="sm" icon={<Eye className="size-3.5" />} onClick={() => onPreview(isPreview ? null : version.n)}>
-                                  {isPreview ? 'Stop preview' : 'Preview'}
+                                  {isPreview ? uiText('Stop preview') : uiText('Preview')}
                                 </Button>
                               ) : null}
                               {listing.canRestore && !version.current ? (
                                 <Button size="sm" disabled={busy} icon={<RotateCcw className="size-3.5" />} onClick={() => setPending({ n: version.n })}>
-                                  Restore this version
+                                  {uiText('Restore this version')}
                                 </Button>
                               ) : null}
                             </div>

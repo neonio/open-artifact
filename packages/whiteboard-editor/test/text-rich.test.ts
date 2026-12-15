@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ARROW_TEXT_TRANSFORM, TEXT_PROFILES, type TextProfile } from '@openartifactsai/whiteboard-core';
+import { ARROW_TEXT_TRANSFORM, TEXT_PROFILES, pastedFormattedText, type TextProfile } from '@openartifactsai/whiteboard-core';
 import {
   buildEditorNodes,
   editorBlocks,
@@ -20,7 +20,9 @@ import {
   plainCopyText,
   serializeEditorText,
   serializeNoteMarkdown,
+  setListLines,
   storedTextCost,
+  textListChoice,
   toggleBulletLines,
   visibleLinkHref,
   type RichNode,
@@ -75,6 +77,55 @@ function surface(text: string, profile: TextProfile): FakeNode {
 function roundTrip(text: string, profile: TextProfile = TEXT_PROFILES.note): string {
   return serializeEditorText(surface(text, profile), profile);
 }
+
+test('struck and underlined words survive a trip through the editor', () => {
+  for (const text of ['a ~~b~~ c', '<u>under</u> line', '~~<u>both</u>~~ and <u>one</u>', '~~**bold**~~ and <u>*it*</u>', '~~`code`~~ <u>[x](https://x.dev)</u>', '- ~~done~~\n- <u>next</u>'])
+    assert.equal(roundTrip(text), text, text);
+  assert.equal(roundTrip('**~~a~~**'), '~~**a**~~');
+  assert.equal(roundTrip('*<u>it</u>*'), '<u>*it*</u>');
+  assert.equal(roundTrip('~~a~~', TEXT_PROFILES.label), '~~a~~');
+});
+
+test('the editor draws struck words in <s> around <u>, and inside code and link chips', () => {
+  const [line] = buildEditorNodes(editorBlocks('~~<u>a</u>~~ [x](https://x.dev)', TEXT_PROFILES.note), make);
+  assert.equal(line?.childNodes[0]?.nodeName, 'S');
+  assert.equal(line?.childNodes[0]?.childNodes[0]?.nodeName, 'U');
+  const [chipLine] = buildEditorNodes(editorBlocks('<u>[x](https://x.dev)</u>', TEXT_PROFILES.note), make);
+  assert.equal(chipLine?.childNodes[0]?.nodeName, 'A');
+  assert.equal(chipLine?.childNodes[0]?.childNodes[0]?.nodeName, 'U');
+});
+
+test('underlines and strikes from pasted or browser-made markup are written as marks', () => {
+  const styled = (style: string, words: string): FakeNode => make.element('span', { style }, [make.text(words)]);
+  const root = el(
+    'div',
+    el('div', el('u', 'a'), ' ', el('strike', 'b'), ' ', el('del', 'c'), ' ', styled('text-decoration: underline', 'd'), ' ', styled('text-decoration: line-through', 'e')),
+    el('div', make.element('u', { style: 'font-weight: bold' }, [make.text('f')])),
+  );
+  assert.equal(serializeNoteMarkdown(root, { lineMarks: true }), '<u>a</u> ~~b~~ ~~c~~ <u>d</u> ~~e~~\n<u>**f**</u>');
+  assert.equal(serializeNoteMarkdown(root), 'a b c d e\n**f**');
+});
+
+test('a link\'s own underline style is not a mark, but an underline inside it is', () => {
+  const link = (child: FakeNode): FakeNode => make.element('a', { contenteditable: 'false', 'data-href': 'https://x.dev', style: 'text-decoration: underline' }, [child]);
+  assert.equal(serializeNoteMarkdown(el('div', el('div', link(make.text('x')))), { lineMarks: true }), '[x](https://x.dev)');
+  assert.equal(serializeNoteMarkdown(el('div', el('div', link(el('u', 'x')))), { lineMarks: true }), '<u>[x](https://x.dev)</u>');
+});
+
+test('a mark leaves the spaces at the ends of what it marks', () => {
+  assert.equal(serializeNoteMarkdown(el('div', el('div', 'a', el('u', ' b '), 'c')), { lineMarks: true }), 'a <u>b</u> c');
+  assert.equal(serializeNoteMarkdown(el('div', el('div', el('s', 'a'), el('s', ' '), el('s', 'b'))), { lineMarks: true }), '~~a b~~');
+});
+
+test('typed tildes and tags stay as typed, kept apart by joiners', () => {
+  const stored = serializeEditorText(el('div', el('div', 'see ~~this~~ and <u>that</u>')), TEXT_PROFILES.note);
+  assert.equal(stored, 'see ~J~this~J~ and <Ju>that<J/u>'.replaceAll('J', '\u200c'));
+  assert.equal(roundTrip(stored), stored);
+  assert.deepEqual(
+    editorBlocks(stored, TEXT_PROFILES.note).flatMap((block) => (block.kind === 'p' ? block.tokens : [])),
+    [{ kind: 'text', text: 'see ~~this~~ and <u>that</u>' }],
+  );
+});
 
 test('stored text survives a trip through the editor', () => {
   for (const text of [
@@ -165,12 +216,35 @@ test('list shortcuts', () => {
   assert.equal(listShortcutStart('- '), 1);
 });
 
-test('the bullets button on a whole text', () => {
+test('the bullets shortcut on a whole text', () => {
   assert.equal(toggleBulletLines('a\n\n  b'), '- a\n\n- b');
   assert.equal(toggleBulletLines('- a\n  1. b\nc'), '- a\n  - b\n- c');
   assert.equal(toggleBulletLines('- a\n  - b'), 'a\nb');
   assert.equal(toggleBulletLines('[x](https://x.example)'), '- [x](https://x.example)');
   assert.equal(toggleBulletLines(''), '');
+});
+
+test('the list picker ignores blank lines and checks nested items for a mixed list', () => {
+  assert.equal(textListChoice(''), 'none');
+  assert.equal(textListChoice('\\- literal\nwords'), 'none');
+  assert.equal(textListChoice('- first\n\n• second\n  * nested'), 'ul');
+  assert.equal(textListChoice('3. first\n  1. nested\n4. second'), 'ol');
+  assert.equal(textListChoice('- first\n  1. nested'), null);
+  assert.equal(textListChoice('heading\n- first'), null);
+});
+
+test('whole-list choices preserve chips, marks, nesting and blank lines', () => {
+  const mixed = '**first**\n- [link](https://example.com)\n  - `code`\n  - next\n- last\n  - nested\n\nend';
+  const numbered = '1. **first**\n2. [link](https://example.com)\n  1. `code`\n  2. next\n3. last\n  1. nested\n\n4. end';
+  const bullets = '- **first**\n- [link](https://example.com)\n  - `code`\n  - next\n- last\n  - nested\n\n- end';
+  const plain = '**first**\n[link](https://example.com)\n`code`\nnext\nlast\nnested\n\nend';
+  assert.equal(setListLines(mixed, 'ol'), numbered);
+  assert.equal(setListLines(numbered, 'ul'), bullets);
+  assert.equal(setListLines(bullets, 'ul'), bullets);
+  assert.equal(setListLines(bullets, 'none'), plain);
+  assert.equal(setListLines('7. first\n- second', 'ol'), '7. first\n8. second');
+  assert.equal(setListLines('- - literal\n1. 3. also literal', 'none'), '\\- literal\n3\\. also literal');
+  for (const text of [numbered, bullets, plain]) assert.equal(roundTrip(text), text);
 });
 
 test('typed arrows are drawn in two undo steps', () => {
@@ -245,7 +319,33 @@ test('web links typed into the link field', () => {
   assert.equal(normalizeTextLinkUrl('https://user:pw@example.com'), null);
   assert.equal(normalizeTextLinkUrl('https://example.com.'), null);
   assert.equal(normalizeTextLinkUrl('two words'), null);
+  // Text that cannot be an address is not given https://.
+  assert.equal(normalizeTextLinkUrl('hello'), null);
+  assert.equal(normalizeTextLinkUrl('me@example.com'), null);
+  assert.equal(normalizeTextLinkUrl('mailto@x.com/path'), null);
+  assert.equal(normalizeTextLinkUrl('localhost:3000'), 'https://localhost:3000');
+  assert.equal(normalizeTextLinkUrl('intranet/wiki'), 'https://intranet/wiki');
+  assert.equal(normalizeTextLinkUrl('docs.example.com/a?b'), 'https://docs.example.com/a?b');
+  // A section of the board still links as one.
+  assert.equal(normalizeTextLinkUrl('#element=n1'), '#element=n1');
   assert.equal(normalizeTextLinkUrl(''), null);
   assert.equal(normalizeTextLinkUrl(`https://example.com/${'a'.repeat(2048)}`), null);
   assert.equal(visibleLinkHref('https://a‮b'), 'https://a\uFFFDb');
+});
+
+test('a list pasted from another app nests as it did there, as deep as lists go', () => {
+  const html = '<ul><li>a<ul><li>b<ul><li>c<ul><li>d<ul><li>e<ul><li>f</li></ul></li></ul></li></ul></li></ul></li></ul></li></ul>';
+  const stored = pastedFormattedText('a\nb\nc\nd\ne\nf', html) ?? '';
+  const depths: string[] = [];
+  const walk = (list: { items: { tokens: { text: string }[]; lists: unknown[] }[] }, depth: number): void => {
+    for (const item of list.items) {
+      depths.push(`${depth}:${item.tokens.map((token) => token.text).join('')}`);
+      for (const inner of item.lists) walk(inner as typeof list, depth + 1);
+    }
+  };
+  const [list] = editorBlocks(stored, TEXT_PROFILES.note);
+  assert.equal(list?.kind, 'ul');
+  if (list?.kind === 'ul') walk(list, 0);
+  // Lists nest five levels deep; deeper items stay at the deepest.
+  assert.deepEqual(depths, ['0:a', '1:b', '2:c', '3:d', '4:e', '4:f']);
 });

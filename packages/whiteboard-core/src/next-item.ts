@@ -8,9 +8,10 @@
  * Pure geometry: the editor decides when to offer and draws the offer.
  */
 
+import { containmentAnchor } from './attachments.ts';
 import { setArrowEnd } from './edits.ts';
-import { elementBounds, elementLayoutBox, measuredArrowGeometry, type Box, type ElementMeasures, type ElementsById } from './geometry.ts';
-import type { ArrowElement, ArrowSide, BoardElement, ElementType, NoteElement, ShapeElement } from './schema.ts';
+import { containerTitleBandHeight, elementBounds, elementLayoutBox, measuredArrowGeometry, pointInBox, type Box, type ElementMeasures, type ElementsById } from './geometry.ts';
+import { MAX_ELEMENT_SIZE, isElementLocked, type ArrowElement, type ArrowSide, type BoardElement, type ElementId, type ElementType, type NoteElement, type ShapeElement } from './schema.ts';
 
 /** Gap between an item and the next one placed beside it, by type. */
 export const NEXT_ITEM_GAP = { note: 24, shape: 48 } as const;
@@ -42,9 +43,8 @@ export function boxesNearlyTouch(a: Box, b: Box): boolean {
   );
 }
 
-/** Where `template` goes beside `box` on `side`, `gap` away, lined up with `fromBox` across that direction. */
-function spotBeside(fromBox: Box, box: Box, template: NextItem, side: ArrowSide): Box {
-  const gap = NEXT_ITEM_GAP[template.type];
+/** Where `template` goes beside `box` on `side`, `gap` away (its kind's {@link NEXT_ITEM_GAP} unless given), lined up with `fromBox` across that direction. */
+function spotBeside(fromBox: Box, box: Box, template: NextItem, side: ArrowSide, gap: number = NEXT_ITEM_GAP[template.type]): Box {
   const align = template.type === 'shape' ? 0.5 : 0;
   return {
     x: side === 'right' ? box.x + box.w + gap : side === 'left' ? box.x - template.w - gap : fromBox.x + (fromBox.w - template.w) * align,
@@ -68,15 +68,16 @@ function nextItemObstacles(fromBox: Box, elements: readonly BoardElement[], meas
  * anything in the way: each time the spot would touch an item, it moves on
  * past that item, away from `from`. A shape is centered on `from` across
  * that direction, a note aligned with its top (or left) edge. Items `from`
- * sits centered inside (its frames) are not in the way.
+ * sits centered inside (its frames) are not in the way. `gap` overrides
+ * the kind's {@link NEXT_ITEM_GAP}.
  */
-export function placeNextItemBeside<T extends NextItem>(from: BoardElement, template: T, elements: readonly BoardElement[], measures?: ElementMeasures, side: ArrowSide = 'right'): T {
+export function placeNextItemBeside<T extends NextItem>(from: BoardElement, template: T, elements: readonly BoardElement[], measures?: ElementMeasures, side: ArrowSide = 'right', gap?: number): T {
   const fromBox = elementBounds(from, measures) ?? { x: 0, y: 0, w: 0, h: 0 };
   const obstacles = nextItemObstacles(fromBox, elements, measures);
-  let spot = spotBeside(fromBox, fromBox, template, side);
+  let spot = spotBeside(fromBox, fromBox, template, side, gap);
   // Each step moves strictly away from `from`, so this ends after at most one step per obstacle.
   for (let blocked = obstacles.find((box) => boxesNearlyTouch(spot, box)); blocked; blocked = obstacles.find((box) => boxesNearlyTouch(spot, box))) {
-    spot = spotBeside(fromBox, blocked, template, side);
+    spot = spotBeside(fromBox, blocked, template, side, gap);
   }
   return { ...template, x: spot.x, y: spot.y };
 }
@@ -84,17 +85,98 @@ export function placeNextItemBeside<T extends NextItem>(from: BoardElement, temp
 /**
  * Where the item a click on `from`'s `side` dot adds goes: right beside
  * `from` on that side when the spot is clear, else right below `from`, else
- * nowhere (`undefined`). It never steps past items in the way.
+ * nowhere (`undefined`). It never steps past items in the way. `gap`
+ * overrides the kind's {@link NEXT_ITEM_GAP}.
  */
-export function placeNextItemAtSide<T extends NextItem>(from: BoardElement, template: T, side: ArrowSide, elements: readonly BoardElement[], measures?: ElementMeasures): T | undefined {
+export function placeNextItemAtSide<T extends NextItem>(from: BoardElement, template: T, side: ArrowSide, elements: readonly BoardElement[], measures?: ElementMeasures, gap?: number): T | undefined {
   const fromBox = elementBounds(from, measures);
   if (!fromBox) return undefined;
   const obstacles = nextItemObstacles(fromBox, elements, measures);
   for (const toward of side === 'bottom' ? (['bottom'] as const) : [side, 'bottom' as const]) {
-    const spot = spotBeside(fromBox, fromBox, template, toward);
+    const spot = spotBeside(fromBox, fromBox, template, toward, gap);
     if (!obstacles.some((box) => boxesNearlyTouch(spot, box))) return { ...template, x: spot.x, y: spot.y };
   }
   return undefined;
+}
+
+/** A next item placed in a section, with the height the section grows to for it, if it must. */
+export interface NextItemInSection<T extends NextItem> {
+  item: T;
+  grows?: { id: ElementId; h: number };
+}
+
+/** The spot beside `from` on `side` when nothing is in the way, else `undefined`. */
+function clearSpotBeside<T extends NextItem>(from: BoardElement, template: T, side: ArrowSide, elements: readonly BoardElement[], measures: ElementMeasures | undefined, gap: number | undefined): T | undefined {
+  const fromBox = elementBounds(from, measures);
+  if (!fromBox) return undefined;
+  const spot = spotBeside(fromBox, fromBox, template, side, gap);
+  return nextItemObstacles(fromBox, elements, measures).some((box) => boxesNearlyTouch(spot, box)) ? undefined : { ...template, x: spot.x, y: spot.y };
+}
+
+/** Whether point `at` lies in `box` (edges included). */
+function holds(box: Box, at: { x: number; y: number }): boolean {
+  return pointInBox(box, at.x, at.y);
+}
+
+/**
+ * Where the next item after `from` goes when `from` is in a section (the
+ * smallest one around its middle): beside it on the right if that stays in
+ * the section; else starting a new row, below the leftmost item of its kind
+ * on its row (or below `from`). A row that runs past the section's bottom
+ * makes the section grow down to hold it, unless that would take in
+ * something else, run into another section, the section is locked, or it
+ * would grow too tall. `undefined` when `from` is in no section; `null`
+ * when it is in one but the item has no room.
+ */
+export function placeNextItemInSection<T extends NextItem>(
+  from: BoardElement,
+  template: T,
+  elements: readonly BoardElement[],
+  measures?: ElementMeasures,
+  gap?: number,
+): NextItemInSection<T> | null | undefined {
+  const layout = (element: BoardElement): Box | undefined => elementLayoutBox(element, measures);
+  const fromBox = layout(from);
+  if (!fromBox) return undefined;
+  const middle = containmentAnchor(from, fromBox);
+  const around = elements.flatMap((element) => {
+    const box = element.type === 'container' ? layout(element) : undefined;
+    return box !== undefined && holds(box, middle) ? [{ element, box }] : [];
+  });
+  const smallest = around.sort((a, b) => a.box.w * a.box.h - b.box.w * b.box.h)[0];
+  if (smallest === undefined) return undefined;
+  const { element: section, box: area } = smallest;
+  const right = clearSpotBeside(from, template, 'right', elements, measures, gap);
+  if (right !== undefined && right.x + right.w <= area.x + area.w) return { item: right };
+  // On the row: the middles are less than half the taller one's height apart.
+  const middleY = (box: Box): number => box.y + box.h / 2;
+  const sameRow = (box: Box): boolean => 2 * Math.abs(middleY(box) - middleY(fromBox)) < Math.max(box.h, fromBox.h);
+  const rowStart =
+    elements
+      .flatMap((element) => {
+        const box = element.type === from.type ? layout(element) : undefined;
+        return box !== undefined && holds(area, containmentAnchor(element, box)) && sameRow(box) ? [{ element, box }] : [];
+      })
+      .sort((a, b) => a.box.x - b.box.x)[0]?.element ?? from;
+  const below = clearSpotBeside(rowStart, template, 'bottom', elements, measures, gap) ?? clearSpotBeside(from, template, 'bottom', elements, measures, gap);
+  if (below === undefined) return null;
+  if (below.y + below.h <= area.y + area.h) return { item: below };
+  const height = below.y + below.h + NEXT_ITEM_GAP.note - area.y;
+  const strip: Box = { x: area.x, y: area.y + area.h, w: area.w, h: height - area.h };
+  const inTheWay = elements.some((element) => {
+    if (element.id === section.id || element.type === 'arrow') return false;
+    const box = elementBounds(element, measures);
+    if (!box) return false;
+    if (element.type !== 'container') {
+      const anchor = containmentAnchor(element, box);
+      return !holds(area, anchor) && holds(strip, anchor);
+    }
+    // A section around this one must stay around it; any other must keep clear of the strip and its title.
+    if (holds(box, area) && holds(box, { x: area.x + area.w, y: area.y + area.h })) return strip.y + strip.h > box.y + box.h;
+    return box.x < area.x + area.w && area.x < box.x + box.w && box.y + box.h > strip.y && box.y - containerTitleBandHeight < strip.y + strip.h;
+  });
+  if (inTheWay || isElementLocked(section) || height > MAX_ELEMENT_SIZE) return null;
+  return { item: below, grows: { id: section.id, h: height } };
 }
 
 /** Items that take the room a side dot needs: notes, shapes, sections and stickers. */

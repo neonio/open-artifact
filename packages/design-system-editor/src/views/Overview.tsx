@@ -4,6 +4,7 @@
  * editable in place.
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { Bot, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { MAX_SECTIONS, parseCardMarker } from '@openartifactsai/design-system-core';
@@ -17,6 +18,7 @@ import { REQUESTS } from '../services/agent.ts';
 import { editText } from '../services/edit.ts';
 import { useFocusProps } from './common.tsx';
 import { CommentBadge } from '../components/Comments.tsx';
+import { serializeAnchor } from '../lib/comment-anchors.ts';
 
 /** Width the cover is designed at. */
 const COVER_WIDTH = 960;
@@ -25,7 +27,7 @@ function Cover() {
   const preview = useFiles((s) => s.texts[`components/${COVER}/preview.html`]);
   const height = (typeof preview === 'string' ? parseCardMarker(preview)?.height : undefined) ?? 400;
   return (
-    <div className="group relative mb-10 overflow-hidden rounded-xl border border-line">
+    <div data-comment-item={serializeAnchor({ kind: 'cover', name: 'Cover' })} className="group relative mb-10 overflow-hidden rounded-xl border border-line">
       <PreviewFrame component={COVER} designWidth={COVER_WIDTH} height={height} eager />
       <div className="absolute right-3 top-3 opacity-0 transition-opacity group-hover:opacity-100">
         <Button
@@ -36,7 +38,7 @@ function Cover() {
             useView.getState().openComposer(REQUESTS.cover);
           }}
         >
-          Change cover
+          {uiText('Change cover')}
         </Button>
       </div>
     </div>
@@ -59,7 +61,7 @@ function AddSection() {
     const name = title.trim();
     if (!name) return;
     if (model.sections.length >= MAX_SECTIONS) {
-      toast.add({ title: `A design system has at most ${MAX_SECTIONS} sections besides the README.` });
+      toast.add({ title: uiFormat`A design system has at most ${MAX_SECTIONS} sections besides the README.` });
       return;
     }
     const path = sectionPath(name, new Set(model.files.keys()));
@@ -71,23 +73,23 @@ function AddSection() {
   return (
     <>
       <Button icon={<Plus className="size-3.5" />} onClick={() => setOpen(true)}>
-        Add section
+        {uiText('Add section')}
       </Button>
       <Dialog
         open={open}
         onOpenChange={setOpen}
-        title="Add a section"
-        description="A Markdown page of the brand book, such as Voice, Layout or Imagery."
+        title={uiText('Add a section')}
+        description={uiText('A Markdown page of the brand book, such as Voice, Layout or Imagery.')}
         footer={
           <>
-            <Button onClick={() => setOpen(false)}>Cancel</Button>
+            <Button onClick={() => setOpen(false)}>{uiText('Cancel')}</Button>
             <Button variant="primary" onClick={create} disabled={!title.trim()}>
-              Add
+              {uiText('Add')}
             </Button>
           </>
         }
       >
-        <TextInput autoFocus placeholder="Title" value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && !isComposingKey(event.nativeEvent) && create()} />
+        <TextInput autoFocus placeholder={uiText('Title')} value={title} onChange={(event) => setTitle(event.target.value)} onKeyDown={(event) => event.key === 'Enter' && !isComposingKey(event.nativeEvent) && create()} />
       </Dialog>
     </>
   );
@@ -118,7 +120,7 @@ export function Overview() {
           source={model.files.get(readmePath) ?? ''}
           from={readmePath}
           readOnly={readOnly}
-          placeholder="No README yet. It holds the rules for using this system: which tokens to use where, and why."
+          placeholder={uiText('No README yet. It holds the rules for using this system: which tokens to use where, and why.')}
           onCommit={(text) => editText(readmePath, text, readmePath)}
         />
       </section>

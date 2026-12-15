@@ -1,24 +1,25 @@
 /** What the design-system card says and shows about a dashboard's look. Pure. */
 
+import { uiText } from '../i18n/locale.ts';
 import { isGenericFontFamily, type DashboardLook, type LookTheme, type LookTone } from '@openartifactsai/data-core';
 
-export const DESIGN_SYSTEM_HEADING = 'Design system';
-export const CUSTOM_LOOK_LABEL = 'Custom look';
-export const DEFAULT_LOOK_LABEL = 'Default look';
-export const CHANGE_DESIGN_SYSTEM_TEXT = 'Change';
-export const CHANGE_DESIGN_SYSTEM_LABEL = 'Change design system';
-export const ADJUSTED_LOOK_LABEL = 'Adjusted';
+export const DESIGN_SYSTEM_HEADING = uiText('Design system');
+export const CUSTOM_LOOK_LABEL = uiText('Custom look');
+export const DEFAULT_LOOK_LABEL = uiText('Default look');
+export const CHANGE_DESIGN_SYSTEM_TEXT = uiText('Change');
+export const CHANGE_DESIGN_SYSTEM_LABEL = uiText('Change design system');
+export const ADJUSTED_LOOK_LABEL = uiText('Adjusted');
 /** The sample text on the card's stamp. */
 export const LOOK_SAMPLE = 'Aa';
 
-export const DESIGN_SYSTEM_REFERENCE_PATH = 'reference/design-system.md';
 /** Sent to the agent when the person presses Change. */
-export const DESIGN_SYSTEM_REQUEST = `Change the design system of this dashboard. Read ${DESIGN_SYSTEM_REFERENCE_PATH} first.`;
+export const DESIGN_SYSTEM_REQUEST = 'Change the design system of this dashboard.';
 /** The selection sent with {@link DESIGN_SYSTEM_REQUEST}. */
 export const DESIGN_SYSTEM_SELECTION = {
-  label: CHANGE_DESIGN_SYSTEM_LABEL,
+  label: 'Change design system',
   chip: { about: 'system' },
-  text: `From the dashboard’s Design page, to change its design system. See ${DESIGN_SYSTEM_REFERENCE_PATH}.`,
+  text: '',
+  writeTo: null,
 } as const;
 /** How long Change stays busy when the agent does not start, ms. */
 export const DESIGN_SYSTEM_ASK_MS = 8000;

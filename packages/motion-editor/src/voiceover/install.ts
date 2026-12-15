@@ -4,6 +4,7 @@
  * Captions need nothing here: the stage draws them.
  */
 
+import { videoFlags } from '../host/flags.ts';
 import { createElement } from 'react';
 import { filmEngine } from '../engine/engine-context.ts';
 import { installFlash } from '../flash/install.ts';
@@ -77,7 +78,7 @@ export function installVoiceover(): () => void {
     useFilm.subscribe((state, previous) => {
       if (state.hasScript !== previous.hasScript && !state.hasScript) useVoiceover.getState().setLines(null, false);
     }),
-    laneWhileLines(),
+    ...(videoFlags().voiceover && videoFlags().timelineRows ? [laneWhileLines()] : []),
     settleWhenAgentDone(),
     installFlash(),
   ];

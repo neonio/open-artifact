@@ -25,6 +25,11 @@ import { queueEdit, IF_QUEUED_DEFAULTS } from '../model/edit-effects.ts';
 import { areaRefBetween } from '../model/workbook.ts';
 import { NUMBER_OPERAND_FIELDS, numberConditionOperand } from '../format/conditional/editor-view.ts';
 import { columnLetters } from '../model/a1-references.ts';
+import { keyOfCellPlace, EM_DASH, type InteractiveInputsWaiting } from '../grid/entry-hints.ts';
+import type { ChartOfView } from '../charts/placed-views.ts';
+import { CHART_CODE_WITH_PLACES_CACHE } from './chart-code-cache.ts';
+import type { InputRow } from '../model/workbook.ts';
+import type { CellReadByAnInput } from '@openartifactsai/sheets-core';
 import type { ReadsWithTextMeasurer } from '../state/controller.ts';
 /** A table's area and how many of its rows are its header. */
 export interface TableHeaderArea {
@@ -770,6 +775,40 @@ export function columnGripsOfTables(view: PageState, reads: ReadsWithTextMeasure
     ).flat();
   });
 }
+
+/** A chart's code with the cells of its inputs still awaited from their tables shown as a dash, kept while the same cells wait. */
+export function chartCodeWithPlaces(chart: ChartOfView, { places, placesAsText }: Pick<InteractiveInputsWaiting, 'places' | 'placesAsText'>): ChartOfView {
+  if (chart.kind !== 'code' || places.size === 0) return chart;
+  let cached = CHART_CODE_WITH_PLACES_CACHE.get(chart);
+  if (cached?.asText === placesAsText) return cached.code;
+  let inputs = Object.entries(chart.inputs).map(([inputName, rows]): [string, InputRow[]] => [
+      inputName,
+      rows.map((row: InputRow, rowInInput: number) =>
+        row.map((cell: CellReadByAnInput, columnInInput: number): CellAwaitedByAnInput =>
+          places.has(keyOfCellPlace(inputName, rowInInput, columnInInput))
+            ? {
+                ...cell,
+                text: EM_DASH,
+                isAwaited: !0,
+              }
+            : cell,
+        ),
+      ),
+    ]),
+    code: ChartOfView = {
+      ...chart,
+      inputs: Object.fromEntries(inputs),
+    };
+  return (
+    CHART_CODE_WITH_PLACES_CACHE.set(chart, {
+      asText: placesAsText,
+      code,
+    }),
+    code
+  );
+}
+/** A cell an input reads, marked when its table is still awaited. */
+type CellAwaitedByAnInput = CellReadByAnInput & { isAwaited?: true };
 export const columnsFreeToMoveCache = new WeakMap<WorkbookReads, Map<string, ColumnsOutsideArea>>();
 export const dataGoesOnBelowCache = new WeakMap<ColumnsOutsideArea, DataGoesOnBelowCached>();
 /** A table right above whose last shown row has two cells or more over these columns. */

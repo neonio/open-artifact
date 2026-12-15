@@ -17,11 +17,16 @@ import {
   ARTIFACT_ADDRESS_PREFIX,
   artifactAddressOfUrl,
   artifactAddressParts,
+  boardPageAnchor,
   elementAnchor,
   elementAnchorId,
+  boardPageAnchorId,
+  groupAnchor,
   linkedElementId,
+  linkedPageId,
   normalizeLinkHref,
   type ElementId,
+  type PageId,
 } from '@openartifactsai/whiteboard-core';
 
 export { ARTIFACT_ADDRESS_PREFIX };
@@ -54,6 +59,17 @@ export function boardLinkElement(href: string, here: string | undefined = thisBo
 }
 
 /**
+ * The page of this board a link opens: `#page-<id>`, or this board's own
+ * address (or page URL) at `#page-<id>`. `undefined` for links elsewhere.
+ */
+export function boardLinkPage(href: string, here: string | undefined = thisBoardId()): PageId | undefined {
+  const text = href.trim();
+  const linked = linkedPageId(text, here);
+  if (linked !== undefined || here === undefined) return linked;
+  return linkedPageId(artifactAddressOfUrl(text, [artifactOrigin()]) ?? '', here);
+}
+
+/**
  * The stored form of a link typed or pasted as a page URL of the Shell:
  * this board's page at an element becomes `#element=<id>`, another
  * artifact's page its artifact address. Anything else as it is.
@@ -63,7 +79,9 @@ export function storedLinkOf(text: string, here: string | undefined = thisBoardI
   const address = origin ? artifactAddressOfUrl(text, [origin]) : undefined;
   if (address === undefined) return text;
   const linked = linkedElementId(address, here);
-  return linked === undefined ? address : elementAnchor(linked);
+  if (linked !== undefined) return elementAnchor(linked);
+  const page = linkedPageId(address, here);
+  return page === undefined ? address : boardPageAnchor(page);
 }
 
 /**
@@ -76,9 +94,11 @@ export function boardLinkTarget(href: string, shellOrigin?: string | null, pageO
   const normalized = normalizeLinkHref(href);
   if (normalized === undefined) return undefined;
   const anchored = elementAnchorId(normalized);
-  if (anchored !== undefined) {
+  const page = boardPageAnchorId(normalized);
+  if (anchored !== undefined || page !== undefined) {
+    const place = anchored !== undefined ? elementAnchor(anchored) : boardPageAnchor(page!);
     const origin = shellOrigin ?? maybeSession()?.shell?.origin;
-    return here !== undefined && origin ? `${origin}/a/${encodeURIComponent(here)}${elementAnchor(anchored)}` : elementAnchor(anchored);
+    return here !== undefined && origin ? `${origin}/a/${encodeURIComponent(here)}${place}` : place;
   }
   const parts = artifactAddressParts(normalized);
   if (parts === undefined) return /^https?:\/\//i.test(normalized) ? normalized : undefined;
@@ -93,6 +113,28 @@ export function elementPageUrl(id: ElementId): string {
   const target = boardLinkTarget(elementAnchor(id)) ?? elementAnchor(id);
   if (!target.startsWith('#') || typeof location === 'undefined') return target;
   return location.href.replace(/#.*$/, '') + target;
+}
+
+/**
+ * The URL that opens this board at page `id`: its page in the Shell, else
+ * this page with `#page-<id>`.
+ */
+export function boardPageUrl(id: PageId): string {
+  const here = thisBoardId();
+  const origin = maybeSession()?.shell?.origin;
+  if (here !== undefined && origin) return `${origin}/a/${encodeURIComponent(here)}${boardPageAnchor(id)}`;
+  return (typeof location === 'undefined' ? '' : location.href.replace(/#.*$/, '')) + boardPageAnchor(id);
+}
+
+/**
+ * The URL that shows group `group` of this board: its address in the Shell,
+ * else this page with `#group=<id>`.
+ */
+export function groupPageUrl(group: string): string {
+  const here = thisBoardId();
+  const origin = maybeSession()?.shell?.origin;
+  if (here !== undefined && origin) return `${origin}/a/${encodeURIComponent(here)}${groupAnchor(group)}`;
+  return (typeof location === 'undefined' ? '' : location.href.replace(/#.*$/, '')) + groupAnchor(group);
 }
 
 /** The text shown for a link's address: the host and path of a web link, else the address. */

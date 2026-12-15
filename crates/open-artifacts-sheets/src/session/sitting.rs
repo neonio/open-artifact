@@ -1,7 +1,7 @@
 //! Sittings: the presses of a person at an interactive, taken back and made again as they made them.
 //!
-//! - `writeFromInteractive` and `resetInteractive` may say what made them (`madeBy`: a `sitting`, any text, and a
-//!   `press`, a whole number below 2^32; null is the same as left out, anything else in it is unreadable). Their edits
+//! - `writeFromInteractive` may say what made it (`madeBy`: a `sitting`, any text, and a
+//!   `press`, a whole number below 2^32; null is the same as left out, anything else in it is unreadable). Its edits
 //!   are queued with the sitting as their action (`actionId`), and so are the edits that take back or make again a
 //!   step of a sitting, whatever asks for it. A sitting writes any cell of its input's range, saved or not.
 //! - An edit of a sitting whose press is the last step's (the same sitting and press) is folded into that step;
@@ -10,13 +10,13 @@
 //!   there (to the last that sets them), the step's way back kept; otherwise its edits are added to the step. The
 //!   step keeps the name of its first edit.
 //! - `writeFromInteractive` without `madeBy` is no step at all: the history is as it was, what was taken back can
-//!   still be made again, and a press goes on folding into its step. `resetInteractive` without it is a step as any
-//!   edit is.
+//!   still be made again, and a press goes on folding into its step.
 //! - `queueReversalInASitting {opId, sitting, reversal}`: `undoOfAPress` takes back the last step when it is of the
 //!   sitting, as `queueNextUndo` does; `redo` makes the last step taken back again when it is of the sitting;
 //!   `undoOfAll` takes back the last steps of the sitting, one after the other, as one step (each folded into the one
 //!   before it, the last two first; with the first's name and the last one's press), taken back and made again as
-//!   one from then on. Otherwise there is nothing to reverse.
+//!   one from then on. Otherwise there is nothing to reverse. An op id in use is told only after that, the
+//!   steps of an `undoOfAll` folded all the same.
 //! - Of the steps kept (100), when one more is made, the first is left out, unless the second is of its sitting:
 //!   then the two are one step, folded.
 
@@ -50,7 +50,8 @@ pub enum Reversal {
 pub enum Kept {
     /// As a step of its own.
     Step,
-    /// Not at all: an interactive's write that no sitting made.
+    /// Not at all: an interactive's write that no sitting made, or a cell table declared (the steps
+    /// that could be made again stay so).
     Not,
     /// In its sitting's step.
     Made(MadeBy),
@@ -59,11 +60,11 @@ pub enum Kept {
 impl Kept {
     pub fn of(edit: &edits::Edit) -> Kept {
         match edit {
-            edits::Edit::Interactive(interactive::Edit::WriteFromInteractive { made_by: None, .. }) => Kept::Not,
-            edits::Edit::Interactive(
-                interactive::Edit::WriteFromInteractive { made_by: Some(made_by), .. }
-                | interactive::Edit::ResetInteractive { made_by: Some(made_by), .. },
-            ) => Kept::Made(made_by.clone()),
+            edits::Edit::Interactive(interactive::Edit::WriteFromInteractive { made_by: None, .. })
+            | edits::Edit::Tables(edits::tables::Edit::DeclareCellTable { .. }) => Kept::Not,
+            edits::Edit::Interactive(interactive::Edit::WriteFromInteractive { made_by: Some(made_by), .. }) => {
+                Kept::Made(made_by.clone())
+            }
             _ => Kept::Step,
         }
     }
@@ -167,9 +168,8 @@ impl WorkbookSession {
         if self.stop.is_some() {
             return refused("syncStopped");
         }
-        if self.is_op_id_in_use(&op_id) {
-            return refused("opIdInUse");
-        }
+        // An op id in use is refused only once the steps are folded (`queue_next_reverse`), and only when
+        // there is something to reverse.
         let stack = match reversal {
             Reversal::Redo => Stack::Redo,
             Reversal::UndoOfAPress | Reversal::UndoOfAll => Stack::Undo,

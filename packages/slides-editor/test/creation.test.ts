@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
-import { CREATION_TIPS, nextTipDelay, plannedIds, tipIndexAt, tipText, turnAnnouncement } from '../src/services/creation-plan.ts';
+import { CREATION_TIPS, plannedIds, turnAnnouncement, workingLine, workingText } from '../src/services/creation-plan.ts';
 
 describe('planned slides', () => {
   it('lists outline ids with no file, once, in outline order', () => {
@@ -14,20 +14,26 @@ describe('planned slides', () => {
   });
 });
 
-describe('tip rotation', () => {
-  const timing = { tipInitialDelay: 3000, tipRotation: 5000 };
-  it('shows the writing line first, then rotates', () => {
-    assert.equal(tipIndexAt(0, timing), -1);
-    assert.equal(tipIndexAt(2999, timing), -1);
-    assert.equal(tipIndexAt(3000, timing), 0);
-    assert.equal(tipIndexAt(7999, timing), 0);
-    assert.equal(tipIndexAt(8000, timing), 1);
+describe('working status lines', () => {
+  const timing = { tipInitialDelay: 3000, tipRotation: 5000, lateAfter: 480_000 };
+  it('shows the label, the usual time, each tip once, then the usual time until it is late', () => {
+    assert.deepEqual(workingLine(0, 2, timing), { line: 'label', forMs: 3000 });
+    assert.deepEqual(workingLine(3000, 2, timing), { line: 'usual', forMs: 5000 });
+    assert.deepEqual(workingLine(9500, 2, timing), { line: 0, forMs: 3500 });
+    assert.deepEqual(workingLine(13_000, 2, timing), { line: 1, forMs: 5000 });
+    assert.deepEqual(workingLine(18_000, 2, timing), { line: 'usual', forMs: 462_000 });
+    assert.equal(workingLine(480_000, 2, timing).line, 'late');
   });
 
-  it('waits until the next tip is due', () => {
-    assert.equal(nextTipDelay(1000, timing), 2000);
-    assert.equal(nextTipDelay(3000, timing), 5000);
-    assert.equal(nextTipDelay(9500, timing), 3500);
+  it('skips the tips with reduced motion', () => {
+    assert.deepEqual(workingLine(9500, 0, timing), { line: 'usual', forMs: 470_500 });
+  });
+
+  it('words each line', () => {
+    assert.equal(workingText('label', 'Agent'), 'Agent is working…');
+    assert.equal(workingText('usual', 'Agent'), 'Usually a few minutes');
+    assert.equal(workingText('late', 'Agent'), 'Taking longer than usual');
+    assert.equal(workingText(0, 'Agent'), CREATION_TIPS[0]);
   });
 });
 

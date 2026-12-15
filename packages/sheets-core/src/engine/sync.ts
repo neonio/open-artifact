@@ -4,10 +4,9 @@
  * streamed in, the workbook loaded page by page), with the history reads the
  * server makes. Reads (`reads.ts`) are taken by every session.
  *
- * A session is direct until its first request of syncing (any but `load`,
- * `apply`, `undo`, `replay`, the reads, the history reads and a table file's
- * lines or loss); from then on it syncs, and those four are refused
- * (`syncInUse`).
+ * A session is direct until its first request of syncing (any but `apply`,
+ * `undo`, `replay`, the reads, the history reads and a table file's lines or
+ * loss); from then on it syncs, and those three are refused (`syncInUse`).
  */
 
 import type { CellAt, ColumnId, IdRun, PlaceChanged, RowId, SheetId } from './ids.ts';
@@ -21,17 +20,7 @@ import type { Fault, Refused, StopReason } from './refusals.ts';
 // A direct session
 // ---------------------------------------------------------------------------
 
-/** Operations loaded as the workbook's start: nothing they delete is kept to undelete. */
-export interface LoadRequest {
-  kind: 'load';
-  ops: Op[];
-}
-
-export interface LoadedAnswer {
-  kind: 'loaded';
-}
-
-/** Operations applied to the workbook. */
+/** Operations applied to the workbook (a sheet's removal taken back by its undeletion). */
 export interface ApplyRequest {
   kind: 'apply';
   ops: Op[];
@@ -364,7 +353,7 @@ export interface StepGivenUpAnswer {
 
 export type QueueReverseAnswer = StepReversedAnswer | NothingToReverseAnswer | StepGivenUpAnswer | Refused;
 
-/** The edits `editsThatTakeBackAllSince` or `editsThatUndo` answered, queued as one step. */
+/** The edits `editsThatRestore` or `editsThatUndo` answered, queued as one step. */
 export interface QueueEditsThatTakeBackRequest {
   kind: 'queueEditsThatTakeBack';
   opId: string;
@@ -408,28 +397,41 @@ export interface ReceivePersonRequest {
 }
 
 // ---------------------------------------------------------------------------
-// History reads (a direct session at the newest revision)
+// History reads (any session for a take-back; a direct one at the newest revision for a history)
 // ---------------------------------------------------------------------------
 
-/** An edit as the server keeps it: its operations, and the reverse applying them answered. */
-export interface KeptEdit {
-  ops: Op[];
-  reverse: Op[];
+/**
+ * The edits that take the workbook back to a revision (from 1), worked out from
+ * the whole log: every edit as recorded (exactly `{v, base, ops}`), one for each
+ * revision from 1, in order. An edit not readable as recorded refuses as `replay`
+ * does, one that does not apply with its refusal; a revision not in the log:
+ * `unknownRevision`. Restoring the last revision is no edits.
+ */
+export interface EditsThatRestoreRequest {
+  kind: 'editsThatRestore';
+  revision: number;
+  edits: RecordedEdit[];
 }
 
-/** The edits that take back every edit since a revision (given in order). */
-export interface EditsThatTakeBackAllSinceRequest {
-  kind: 'editsThatTakeBackAllSince';
-  edits: KeptEdit[];
-}
-
-/** The edits that take back the edits picked (given in revision order). */
+/**
+ * The edits that take back the edits of some revisions (in any order, none
+ * twice), worked out from the whole log as `editsThatRestore` is. Each is taken
+ * back as `undo` would, the last first: `changedSince` when what it did is no
+ * longer so, `notAReverse` when its reverse is none.
+ */
 export interface EditsThatUndoRequest {
   kind: 'editsThatUndo';
-  edits: KeptEdit[];
+  revisions: number[];
+  edits: RecordedEdit[];
 }
 
-/** The edits to queue (`queueEditsThatTakeBack`), built on the revision now. */
+/**
+ * The edits to queue (`queueEditsThatTakeBack`), built on the revision now:
+ * the operations that take the workbook now to the one asked for, in edits of
+ * at most 64 operations and 120 KiB, at most 512 (`tooMuchToTakeBack`).
+ * What cannot be worked out, or would leave no sheet, a sheet without rows
+ * or columns, or two sheets of one name: `reverseNotAccepted`.
+ */
 export interface EditsThatTakeBackAnswer {
   kind: 'editsThatTakeBack';
   edits: RecordedEdit[];
@@ -482,7 +484,6 @@ export interface HistoryOfARowAnswer {
 
 /** Each kind of session request, with what it takes and the answer it gets (refusals aside, where not listed). */
 export interface SessionKinds extends ReadKinds, PackedReadKinds {
-  load: { request: LoadRequest; answer: LoadedAnswer };
   apply: { request: ApplyRequest; answer: AppliedAnswer };
   undo: { request: UndoRequest; answer: AppliedAnswer };
   replay: { request: ReplayRequest; answer: AppliedAnswer };
@@ -499,7 +500,7 @@ export interface SessionKinds extends ReadKinds, PackedReadKinds {
   queueNextRedo: { request: QueueNextRedoRequest; answer: QueueReverseAnswer };
   queueReversalInASitting: { request: QueueReversalInASittingRequest; answer: QueueReverseAnswer };
   queueEditsThatTakeBack: { request: QueueEditsThatTakeBackRequest; answer: QueueEditsThatTakeBackAnswer };
-  editsThatTakeBackAllSince: { request: EditsThatTakeBackAllSinceRequest; answer: EditsThatTakeBackAnswer };
+  editsThatRestore: { request: EditsThatRestoreRequest; answer: EditsThatTakeBackAnswer };
   editsThatUndo: { request: EditsThatUndoRequest; answer: EditsThatTakeBackAnswer };
   historyOfACell: { request: HistoryOfACellRequest; answer: HistoryOfACellAnswer };
   historyOfARow: { request: HistoryOfARowRequest; answer: HistoryOfARowAnswer };

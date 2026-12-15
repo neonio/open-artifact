@@ -130,7 +130,7 @@ export function convertTextsToNumbers(state: PageState, reads: WorkbookReads): P
       );
     },
   );
-  if (runs.length >= reads.mostEditsInAStep())
+  if (runs.length >= reads.limits.mostEditsInAStep)
     return withNoEffects({
       ...state,
       notice: TOO_LARGE_TO_CONVERT_NOTICE,

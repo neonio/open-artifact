@@ -26,7 +26,7 @@ export interface ScrollbarThumb {
   way: number;
 }
 export interface GridScrollbarsProps {
-  grid: Pick<GridOfPage, 'body' | 'scroll' | 'isMoreToTheRight'>;
+  grid: Pick<GridOfPage, 'body' | 'scroll' | 'isMoreToTheRight' | 'widthUnderSideCard'>;
   store: Pick<SheetController, 'getView' | 'dispatch'>;
   zoom: number;
 }
@@ -43,7 +43,7 @@ export function gridScrollbarThumb({ by, most, from, to, room }: ScrollAlongAxis
   };
 }
 export function GridScrollbars({
-  grid: { body, scroll, isMoreToTheRight },
+  grid: { body, scroll, isMoreToTheRight, widthUnderSideCard },
   store,
   zoom,
 }: GridScrollbarsProps) {
@@ -73,7 +73,7 @@ export function GridScrollbars({
     return <OverlayScrollbarThumb along={axis === 'rows' ? 'y' : 'x'} isShown={areShown || (axis === 'columns' && isMoreToTheRight)} isForFingersToo={false} style={axis === 'rows'
           ? {
               width,
-              right: inset,
+              right: (inset ?? 0) + widthUnderSideCard,
               top: body.top + thumb.start,
               height: thumb.length,
             }

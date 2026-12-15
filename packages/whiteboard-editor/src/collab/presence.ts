@@ -7,15 +7,16 @@
  * so every key shares one throttled sender.
  */
 
-import { followViewArea } from '@openartifactsai/whiteboard-core';
+import { FIRST_PAGE_ID, followViewArea } from '@openartifactsai/whiteboard-core';
 import type { Peer } from '@openartifactsai/runtime';
 import { screenToBoard, type Point } from '../lib/camera.ts';
 import { maybeSession } from '../services/session.ts';
+import { useBoard } from '../state/board.ts';
 import { useCamera } from '../state/camera.ts';
 import { usePresence } from '../state/presence.ts';
 import { useSelection } from '../state/selection.ts';
 import { MAX_PEER_SELECTION, parsePeers, toBoardPeer, useCollabPeers } from './peers.ts';
-import { createPresenceSender, type PresencePatch, type PresenceSender } from './presence-sender.ts';
+import { createPresenceSender, type PresencePatch, type PresenceSender } from '@openartifactsai/editor-kit';
 
 let sender: PresenceSender | null = null;
 
@@ -45,6 +46,7 @@ function viewKeys(): PresencePatch {
     camera: { x: Math.round(camera.x * 10) / 10, y: Math.round(camera.y * 10) / 10, zoom: Math.round(camera.zoom * 1000) / 1000 },
     viewport: { w: Math.round(width), h: Math.round(height) },
     view: followViewArea(camera, { w: width, h: height, top: insets.top, bottom: insets.bottom }),
+    page: useBoard.getState().page === FIRST_PAGE_ID ? null : useBoard.getState().page,
   };
 }
 
@@ -80,6 +82,9 @@ export function startPresence(): () => void {
     if (state.camera !== previous.camera || state.width !== previous.width || state.height !== previous.height || state.insets !== previous.insets) own.send(viewKeys());
     if (state.pointer !== previous.pointer || state.camera !== previous.camera) sendPointer();
   });
+  const offPage = useBoard.subscribe((state, previous) => {
+    if (state.page !== previous.page) own.send(viewKeys());
+  });
   const offSelection = useSelection.subscribe((state, previous) => {
     if (state.ids !== previous.ids) own.send({ selection: state.ids.slice(0, MAX_PEER_SELECTION) });
   });
@@ -110,6 +115,7 @@ export function startPresence(): () => void {
   return () => {
     stopped = true;
     offCamera();
+    offPage();
     offSelection();
     offPeers();
     document.removeEventListener('visibilitychange', onVisibility);

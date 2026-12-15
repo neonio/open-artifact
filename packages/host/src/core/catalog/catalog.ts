@@ -18,6 +18,7 @@ import {
   FOLDER_ERRORS,
   FOLDER_LIMITS,
   MOVE_REFUSAL_ERRORS,
+  OpenArtifactsError,
   folderLevel,
   folderName,
   isRequestSettled,
@@ -57,7 +58,6 @@ import type {
 } from '../types.ts';
 import {
   GUEST_LINK_COLUMNS,
-  SHARED_HERE,
   SUBTREE_IDS,
   bumpSubtree,
   chainCte,
@@ -83,6 +83,7 @@ import {
   type ListedFolder,
 } from './folders.ts';
 import { migrate } from './schema.ts';
+import { artifactSharing, folderSharing, type SharingPolicy } from './sharing.ts';
 
 export * from './folders.ts';
 
@@ -174,6 +175,10 @@ interface ArtifactDbRow {
   type: string;
   type_release: string | null;
   title: string;
+  title_version: number;
+  title_source: string | null;
+  title_pending: string | null;
+  title_until: string | null;
   owner_user: string;
   workspace_id: string | null;
   general_access: string;
@@ -299,6 +304,9 @@ const toArtifact = (r: ArtifactDbRow): ArtifactRow => ({
   type: r.type,
   typeRelease: r.type_release,
   title: r.title,
+  ...(r.title_version ? { titleVersion: Number(r.title_version) } : {}),
+  ...(r.title_source ? { titleSource: r.title_source } : {}),
+  ...(r.title_pending && r.title_until ? { titlePending: { title: r.title_pending, until: r.title_until } } : {}),
   ownerUser: r.owner_user,
   workspaceId: r.workspace_id,
   generalAccess: (['restricted', 'link', 'public'].includes(r.general_access) ? r.general_access : 'restricted') as GeneralAccess,
@@ -717,6 +725,8 @@ export class Catalog {
     type: string;
     typeRelease?: string | null;
     title: string;
+    /** A hand-named page imported from a linked computer. */
+    titleSource?: string;
     ownerUser: string;
     workspaceId?: string | null;
     generalAccess?: GeneralAccess;
@@ -726,7 +736,7 @@ export class Catalog {
     if (!ARTIFACT_ID.test(id)) throw httpError('invalid_argument', `Not an artifact id: ${id}`);
     const now = this.#iso();
     await this.driver.run(
-      'INSERT INTO artifacts (id, type, type_release, title, owner_user, workspace_id, general_access, settings_json, grants_version, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)',
+      'INSERT INTO artifacts (id, type, type_release, title, owner_user, workspace_id, general_access, settings_json, grants_version, created_at, updated_at, title_source, title_version) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)',
       [
         id,
         input.type,
@@ -738,6 +748,8 @@ export class Catalog {
         JSON.stringify({ ...DEFAULT_ARTIFACT_SETTINGS, ...input.settings }),
         now,
         now,
+        input.titleSource ?? null,
+        input.titleSource !== undefined ? 1 : 0,
       ],
     );
     return (await this.getArtifact(id))!;
@@ -777,6 +789,16 @@ export class Catalog {
     return new Map(rows.map((row) => [row.id, toArtifact(row)]));
   }
 
+  /** The linked computer sees only the person's own live artifacts. Include sharing in the same read if requested. */
+  async listOwnedArtifacts(owner: string, policy?: SharingPolicy): Promise<Array<Pick<ArtifactRow, 'id' | 'type' | 'title'> & { shared?: boolean }>> {
+    const shared = policy && artifactSharing(policy);
+    const rows = await this.driver.all<{ id: string; type: string; title: string; oa_shared: number | null }>(
+      `SELECT id, type, title, ${shared?.sql ?? 'NULL'} AS oa_shared FROM artifacts WHERE owner_user = ? AND trashed_at IS NULL ORDER BY updated_at DESC, id`,
+      [...(shared?.params ?? []), owner],
+    );
+    return rows.map(({ oa_shared, ...row }) => (oa_shared === null ? row : { ...row, shared: Number(oa_shared) === 1 }));
+  }
+
   /**
    * The artifacts a user sees in their library: the ones they own plus the
    * ones an unexpired user, verified-email, domain or group grant shares with
@@ -805,7 +827,7 @@ export class Catalog {
 
   /**
    * {@link listArtifactsFor} with what working out the person's role on each needs, in a fixed number of queries
-   * (five, however many artifacts and folders): the rows (each with whether it has any grant, for the Library's
+   * (five, however many artifacts and folders): the rows (each with its effective sharing, for the Library's
    * "shared" flag, and the folder it is in); the grants that name this person, on artifacts and on folders; their
    * link-guest rows, on artifacts and on folders, each with the link it names; their pins; and the folders they may
    * have a role in (with every folder inside one). Shares and links of artifacts and of folders come back from one
@@ -814,25 +836,27 @@ export class Catalog {
    */
   async listArtifactsWithAccess(
     user: GrantSubjectQuery,
-    options: { trashed?: boolean } = {},
+    options: { trashed?: boolean; sharing?: SharingPolicy } = {},
   ): Promise<{
-    rows: Array<ArtifactRow & { hasGrants: boolean; folderId: string | null }>;
+    rows: Array<ArtifactRow & { shared: boolean; folderId: string | null }>;
     grants: GrantRecord[];
     guests: GuestRecord[];
     links: LinkRecord[];
     pins: Set<string>;
     folders: FolderFacts & { folders: ListedFolder[] };
   }> {
-    const now = this.#iso();
+    const now = options.sharing?.at ?? this.#iso();
     const match = grantMatch(user, now);
     const reach = reachCte(user, now);
-    const hasGrants = 'EXISTS (SELECT 1 FROM grants g WHERE g.artifact_id = artifacts.id) AS oa_has_grants';
-    type Row = ArtifactDbRow & { oa_has_grants: number; folder_id: string | null };
+    const policy = options.sharing ?? { config: { linkMaxRole: 'editor', publicAccess: true }, at: now };
+    const shared = artifactSharing(policy);
+    const folder = folderSharing(policy);
+    type Row = ArtifactDbRow & { oa_shared: number; folder_id: string | null };
     const rows = options.trashed
-      ? await this.driver.all<Row>(`SELECT artifacts.*, ${hasGrants} FROM artifacts WHERE owner_user = ? AND trashed_at IS NOT NULL ORDER BY trashed_at DESC`, [user.id])
+      ? await this.driver.all<Row>(`SELECT artifacts.*, ${shared.sql} AS oa_shared FROM artifacts WHERE owner_user = ? AND trashed_at IS NOT NULL ORDER BY trashed_at DESC`, [...shared.params, user.id])
       : await this.driver.all<Row>(
-          `WITH RECURSIVE ${reach.sql} SELECT artifacts.*, ${hasGrants} FROM artifacts WHERE trashed_at IS NULL AND (owner_user = ? OR id IN (SELECT artifact_id FROM grants WHERE ${match.where}) OR id IN (SELECT artifact_id FROM guests WHERE user_id = ?) OR folder_id IN (SELECT id FROM oa_reach)) ORDER BY updated_at DESC, id`,
-          [...reach.params, user.id, ...match.params, user.id],
+          `WITH RECURSIVE ${reach.sql} SELECT artifacts.*, ${shared.sql} AS oa_shared FROM artifacts WHERE trashed_at IS NULL AND (owner_user = ? OR id IN (SELECT artifact_id FROM grants WHERE ${match.where}) OR id IN (SELECT artifact_id FROM guests WHERE user_id = ?) OR folder_id IN (SELECT id FROM oa_reach)) ORDER BY updated_at DESC, id`,
+          [...reach.params, ...shared.params, user.id, ...match.params, user.id],
         );
     const folderMatch = folderGrantMatch(user, now);
     type SharedGrantRow = GrantRow & { oa_on: 'artifact' | 'folder' };
@@ -847,7 +871,7 @@ export class Catalog {
         [user.id, user.id],
       ),
       this.pinnedBy(user.id),
-      this.driver.all<FolderDbRow & { oa_shared: number }>(`WITH RECURSIVE ${reach.sql} SELECT folders.*, ${SHARED_HERE} FROM folders WHERE id IN (SELECT id FROM oa_reach) ORDER BY created_at, id`, reach.params),
+      this.driver.all<FolderDbRow & { oa_shared: number }>(`WITH RECURSIVE ${reach.sql} SELECT folders.*, ${folder.sql} AS oa_shared FROM folders WHERE id IN (SELECT id FROM oa_reach) ORDER BY created_at, id`, [...reach.params, ...folder.params]),
     ]);
     const artifactGuests = guests.filter((row) => row.oa_on === 'artifact');
     const folderGuests = guests.filter((row) => row.oa_on === 'folder');
@@ -859,7 +883,7 @@ export class Catalog {
     }
     const opened = guestsAndLinks(folderGuests.map((row) => ({ link_id: row.link_id, folder_id: row.artifact_id, user_id: row.user_id!, joined_at: row.joined_at, l_folder: row.l_target, l_role: row.l_role, l_enabled: row.l_enabled, l_created_at: row.l_created_at })));
     return {
-      rows: rows.map((row) => ({ ...toArtifact(row), hasGrants: Number(row.oa_has_grants) === 1, folderId: row.folder_id ?? null })),
+      rows: rows.map((row) => ({ ...toArtifact(row), shared: Number(row.oa_shared) === 1, folderId: row.folder_id ?? null })),
       grants: grants.filter((row) => row.oa_on === 'artifact').map(toGrant),
       guests: artifactGuests.map(toGuest),
       links: [...links.values()],
@@ -873,14 +897,126 @@ export class Catalog {
     };
   }
 
+  /** The same sharing flag as in the library, for one artifact. */
+  async artifactShared(id: string, policy: SharingPolicy): Promise<boolean> {
+    const shared = artifactSharing(policy);
+    const row = await this.driver.get<{ shared: number }>(`SELECT ${shared.sql} AS shared FROM artifacts WHERE id = ?`, [...shared.params, id]);
+    return Number(row?.shared) === 1;
+  }
+
+  /** Which folders in a chain are shared in their own right, including shares to people other than the asker. */
+  async sharedFolders(ids: readonly string[], policy: SharingPolicy, artifactId?: string): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const shared = folderSharing(policy, !!artifactId);
+    const join = artifactId ? 'JOIN artifacts ON artifacts.id = ?' : '';
+    const rows = await this.driver.all<{ id: string }>(
+      `SELECT folders.id FROM folders ${join} WHERE folders.id IN (SELECT value FROM json_each(?)) AND ${shared.sql}`,
+      [...(artifactId ? [artifactId] : []), JSON.stringify(ids), ...shared.params],
+    );
+    return new Set(rows.map((row) => row.id));
+  }
+
   /** Records an edit: `updated_at` now, and the title and type release when given. */
   async touchArtifact(id: string, patch: { title?: string; typeRelease?: string | null } = {}): Promise<ArtifactRow | undefined> {
     const sets = ['updated_at = ?'];
     const params: SqlValue[] = [this.#iso()];
-    if (patch.title !== undefined) sets.push('title = ?'), params.push(patch.title);
+    if (patch.title !== undefined) {
+      sets.push('title = ?', 'title_version = title_version + 1', 'title_source = NULL', 'title_pending = NULL', 'title_until = NULL');
+      params.push(patch.title);
+    }
     if (patch.typeRelease !== undefined) sets.push('type_release = ?'), params.push(patch.typeRelease);
     await this.driver.run(`UPDATE artifacts SET ${sets.join(', ')} WHERE id = ?`, [...params, id]);
     return this.getArtifact(id);
+  }
+
+  /**
+   * Reserve a title change in the shared catalog. Separate Workers can try to rename the same artifact and a
+   * content notification can arrive before the write returns. Only the holder of this revision may commit it.
+   * After an interruption another request can take over the reservation, never an old callback.
+   */
+  async renameArtifact(
+    artifact: ArtifactRow,
+    title: string,
+    save: () => Promise<{ title: string; path?: string; source?: string }>,
+    read?: () => Promise<string | undefined>,
+  ): Promise<{ title: string; path?: string }> {
+    const version = artifact.titleVersion ?? 0;
+    const conflict = () => httpError('conflict', 'The title changed or a rename is in progress. Refresh and try again.', { status: 409 });
+    const reserved = await this.driver.run(
+      `UPDATE artifacts SET title_version = title_version + 1, title_pending = ?, title_until = ?
+       WHERE id = ? AND title_version = ? AND grants_version = ? AND trashed_at IS NULL AND (title_until IS NULL OR title_until <= ?)`,
+      [title, this.#iso(60_000), artifact.id, version, artifact.grantsVersion, this.#iso()],
+    );
+    if (!reserved.changes) throw conflict();
+    let saved;
+    try {
+      saved = await save();
+    } catch (error) {
+      await this.driver.run('UPDATE artifacts SET title_pending = NULL, title_until = NULL WHERE id = ? AND title_version = ?', [artifact.id, version + 1]);
+      if (read && error instanceof OpenArtifactsError && error.code === 'conflict') {
+        // The edit that prevented the rename may have notified us while the name was reserved.
+        const current = await this.getArtifact(artifact.id);
+        if (current) await this.touchContent(current, read);
+      }
+      throw error;
+    }
+    // A failed database write leaves the pending title in place. A subsequent content report can confirm a
+    // successful file write; a retry after expiry re-reads the latest file, never writes a previous snapshot.
+    const result = await this.driver.run(
+      `UPDATE artifacts SET title = ?, title_source = ?, title_version = title_version + 1, title_pending = NULL, title_until = NULL, updated_at = ?
+       WHERE id = ? AND title_version = ? AND title_pending = ?`,
+      [saved.title, saved.source ?? null, this.#iso(), artifact.id, version + 1, title],
+    );
+    if (!result.changes) throw conflict();
+    // An editor could save another title between the file write and the catalog commit. Its notification
+    // could not change a reserved name. Read the file again with the newly committed version as the guard.
+    if (read) {
+      const committed = { ...artifact, title: saved.title, titleVersion: version + 2, titlePending: undefined, titleSource: saved.source };
+      const next = await this.touchContent(committed, read, undefined, true);
+      if (next) saved.title = next;
+    }
+    return { title: saved.title, ...(saved.path ? { path: saved.path } : {}) };
+  }
+
+  /**
+   * An edit arrived from a page, Link or MCP. Once a name has been set, a callback's copy may be stale. Compare
+   * with what is stored now and, for hand-named pages, with what the source said at the rename. A lost race
+   * still counts as an edit, but must not publish the discarded title.
+   */
+  async touchContent(
+    artifact: ArtifactRow,
+    read: () => Promise<string | undefined>,
+    report?: { title?: string; proposed: boolean },
+    reconcile = false,
+  ): Promise<string | undefined> {
+    const reported = report?.title?.trim().slice(0, 200);
+    // An editor's explicit frame proposal is a manual title too. HTML discovery has no author.
+    if (reported && report?.proposed) {
+      const saved = await this.renameArtifact(artifact, reported, async () => ({ title: reported, source: (await read())?.trim().slice(0, 200) }), read);
+      return saved.title;
+    }
+    // A notification can have been waiting since before a concurrent rename. Retry a lost version check
+    // once from the current file. Never repeat the notification's old hint.
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const pending = artifact.titlePending;
+      const version = artifact.titleVersion ?? 0;
+      const hint = !attempt && !version ? reported : undefined;
+      if (!pending || pending.until <= this.#iso()) {
+        const declared = hint || (await read())?.trim().slice(0, 200);
+        if (!declared || declared === artifact.titleSource || (declared === artifact.title && !artifact.titleSource && !pending)) break;
+        const result = await this.driver.run(
+          `UPDATE artifacts SET title = ?, title_version = title_version + 1, title_source = NULL, title_pending = NULL, title_until = NULL, updated_at = ?
+           WHERE id = ? AND title_version = ? AND trashed_at IS NULL`,
+          [declared, this.#iso(), artifact.id, version],
+        );
+        if (result.changes) return declared === artifact.title ? undefined : declared;
+      }
+      const current = await this.getArtifact(artifact.id);
+      if (!current || current.trashedAt || current.titleVersion === artifact.titleVersion && !!current.titlePending === !!pending) break;
+      artifact = current;
+    }
+    if (!reconcile) await this.driver.run('UPDATE artifacts SET updated_at = ? WHERE id = ?', [this.#iso(), artifact.id]);
+    return undefined;
   }
 
   /** Moves an artifact to the trash (only its owner and admins may open it there); false when missing or already there. */
@@ -1214,12 +1350,13 @@ export class Catalog {
    * folder inside one; each with whether it is shared by itself), the folder shares that name them, the folder links
    * they opened with those links, and their folder pins.
    */
-  async listFoldersWithAccess(user: GrantSubjectQuery): Promise<FolderFacts & { folders: ListedFolder[]; pins: Set<string> }> {
-    const now = this.#iso();
+  async listFoldersWithAccess(user: GrantSubjectQuery, policy: SharingPolicy = { config: { linkMaxRole: 'editor', publicAccess: true }, at: this.#iso() }): Promise<FolderFacts & { folders: ListedFolder[]; pins: Set<string> }> {
+    const now = policy.at;
+    const shared = folderSharing(policy);
     const reach = reachCte(user, now);
     const match = folderGrantMatch(user, now);
     const [folders, grants, opened, pins] = await Promise.all([
-      this.driver.all<FolderDbRow & { oa_shared: number }>(`WITH RECURSIVE ${reach.sql} SELECT folders.*, ${SHARED_HERE} FROM folders WHERE id IN (SELECT id FROM oa_reach) ORDER BY created_at, id`, reach.params),
+      this.driver.all<FolderDbRow & { oa_shared: number }>(`WITH RECURSIVE ${reach.sql} SELECT folders.*, ${shared.sql} AS oa_shared FROM folders WHERE id IN (SELECT id FROM oa_reach) ORDER BY created_at, id`, [...reach.params, ...shared.params]),
       this.driver.all<FolderGrantRow>(`SELECT * FROM folder_grants WHERE ${match.where} ORDER BY created_at, subject_kind, subject`, match.params),
       this.driver.all<FolderGuestLinkRow>(`SELECT ${GUEST_LINK_COLUMNS} FROM folder_guests fg LEFT JOIN folder_links fl ON fl.id = fg.link_id WHERE fg.user_id = ? ORDER BY fg.joined_at, fg.link_id`, [user.id]),
       this.folderPinsOf(user.id),
@@ -1928,6 +2065,24 @@ export class Catalog {
         params: [artifactId, item.kind, item.id, now, now, outboxId],
       })),
     );
+  }
+
+  /** A Page may send the same thread again. Match the receipt to the particular wake that carried it. */
+  async pageThreadReceipts(artifactId: string, ids: string[]): Promise<Map<string, { operation: string | null; state: RequestState; at: string }>> {
+    const receipts = new Map<string, { operation: string | null; state: RequestState; at: string }>();
+    if (!ids.length) return receipts;
+    const rows = await this.driver.all<{ request_id: string; state: RequestState; payload_json: string; created_at: string }>(
+      `SELECT r.request_id, r.state, o.payload_json, o.created_at FROM request_states r
+       JOIN outbox o ON o.id = r.outbox_id AND o.artifact_id = r.artifact_id
+       WHERE r.artifact_id = ? AND r.kind = 'thread' AND r.request_id IN (SELECT value FROM json_each(?))`,
+      [artifactId, JSON.stringify(ids)],
+    );
+    for (const row of rows) {
+      const payload = parseJson<{ threads?: { id: string; operation?: string }[] }>(row.payload_json, {});
+      const sent = payload.threads?.find((t) => t.id === row.request_id);
+      if (sent) receipts.set(row.request_id, { operation: sent.operation ?? null, state: row.state, at: row.created_at });
+    }
+    return receipts;
   }
 
   /**

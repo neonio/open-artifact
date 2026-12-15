@@ -161,7 +161,9 @@ along with the change. A change of words alone installs nothing.
    match `[A-Za-z0-9_-]{1,64}`, or a path read from the index or a listing that holds `..`, `\` or a
    leading `/`, is never used in a path you write: stop and say so. Keep slide ids stable, and every
    element `id`, `src`, `data-video…`, `data-crop` and `data-group` as it is: people's crops, groups and
-   links key on them.
+   links key on them. With a different image or poster, clear `data-crop`, `data-video-still`, `data-alt`
+   and `data-alt-kept`. Replace the description too, unless it describes a video whose still alone changed.
+   Follow `revising.md` if you have no reliable description of the new picture.
    - **Add a slide**: write its new file, and place its id in `order`.
    - **Remove a slide**: delete its file, and take its id out of `order` (a `cover` or section `start`
      that named it moves to the next slide's id). Read the slide again just before deleting it: if
@@ -173,9 +175,8 @@ along with the change. A change of words alone installs nothing.
      made meanwhile would otherwise be undone.
 3. **Check**: `open-artifacts check <root>` until it reports no errors (the Artifact tool: `call` `check`).
 
-**Do not verify beyond `open-artifacts check` unless asked**, during or after: written is done. No reading your
-files back, re-measuring layout, rendering, screenshots or headless browsers, no installs. If you think
-you need one, ask first and wait.
+Show the saved deck. For visual or timing changes, use the review steps under Creating in `SKILL.md`.
+A check of the files cannot tell you, for example, whether a label covers a plotted point.
 
 A deck changes its slides, speaker notes, typefaces, title and order only through these files. To the
 person, this is their deck being saved: name the slides you are changing ("slide 3, Pricing"), never

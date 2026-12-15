@@ -1,3 +1,4 @@
+import { stageElement } from '../stage-size.ts';
 import { eo, lerp, seg } from './math.ts';
 import type { Ease } from './math.ts';
 
@@ -30,15 +31,33 @@ const MOST_DIGITS = 15;
 const inThrees = (parts: readonly string[]): boolean =>
   parts.length > 1 && (parts[0] ?? '').length <= 3 && !(parts[0] ?? '').startsWith('0') && parts.slice(1).every((part) => part.length === 3);
 
-/** How a run of digits and separators reads: its whole digits, thousands separator, decimal mark and decimals; null when it is no one number. */
-function readRun(run: string): { whole: string; group: string; mark: string; decimals: string } | null {
+/** The language the film sets on its stage, if any. */
+const filmLanguage = (): string | null => (typeof document === 'undefined' ? null : (stageElement()?.getAttribute('lang') ?? null));
+
+/** Whether a language writes one and a half as "1,5". False for no language, or one the browser has no data for, which would write in the viewer's own. */
+export function writesCommaDecimals(lang: string | null | undefined): boolean {
+  if (!lang) return false;
+  try {
+    return Intl.NumberFormat.supportedLocalesOf(lang).length > 0 && (1.5).toLocaleString(lang) === '1,5';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * How a run of digits and separators reads: its whole digits, thousands separator, decimal mark and decimals; null
+ * when it is no one number. A lone "." before exactly three digits is a decimal mark ("3.142"), unless the film's
+ * language writes decimals with a comma, where "1.200" is twelve hundred.
+ */
+function readRun(run: string, commaDecimals: boolean): { whole: string; group: string; mark: string; decimals: string } | null {
   const parts = run.split(SPLIT);
   const marks = [...run].filter((char) => SEPARATORS.includes(char));
   if (marks.length === 0) return { whole: run, group: '', mark: '', decimals: '' };
   const last = marks[marks.length - 1] ?? '';
   const decimalMark = last === '.' || last === ',';
   // "3.142" and "0,125": one mark that cannot be a thousands separator is a decimal mark.
-  if (marks.length === 1 && decimalMark && (last === '.' || !inThrees(parts))) return { whole: parts[0] ?? '', group: '', mark: last, decimals: parts[1] ?? '' };
+  const grouped = inThrees(parts);
+  if (marks.length === 1 && decimalMark && (last === '.' ? !(commaDecimals && grouped) : !grouped)) return { whole: parts[0] ?? '', group: '', mark: last, decimals: parts[1] ?? '' };
   if (marks.every((char) => char === last) && inThrees(parts)) return { whole: parts.join(''), group: last, mark: '', decimals: '' };
   const groups = marks.slice(0, -1);
   const group = groups[0] ?? '';
@@ -51,11 +70,11 @@ function readRun(run: string): { whole: string; group: string; mark: string; dec
  * The figure in `text`, or null where there is none to count: no number or more than one, one joined to a word (Q3,
  * B2B), a label (Top 10), an ordinal (1st), more than fifteen digits, or a year standing alone (2026) unless `years`.
  */
-export function readFigure(text: string, years = false): Figure | null {
+export function readFigure(text: string, years = false, commaDecimals = false): Figure | null {
   const runs = [...text.matchAll(RUN)];
   const found = runs[0];
   if (runs.length !== 1 || found === undefined) return null;
-  const read = readRun(found[0]);
+  const read = readRun(found[0], commaDecimals);
   if (read === null || read.whole.length + read.decimals.length > MOST_DIGITS) return null;
   let before = text.slice(0, found.index);
   const after = text.slice(found.index + found[0].length);
@@ -116,7 +135,7 @@ export function count(el: Element, t: number, t0: number, t1: number, options: C
   const leaves = el.children.length === 0;
   let kept = counted.get(el);
   if (kept === undefined || (now !== kept.text && now !== kept.shown)) {
-    kept = { text: now, figure: leaves ? readFigure(now, options.from !== undefined && options.from !== null) : null, shown: now };
+    kept = { text: now, figure: leaves ? readFigure(now, options.from !== undefined && options.from !== null, writesCommaDecimals(filmLanguage())) : null, shown: now };
     counted.set(el, kept);
   }
   const { figure } = kept;

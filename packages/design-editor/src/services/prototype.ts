@@ -1,5 +1,5 @@
 /**
- * Prototype view (the View control's "Prototype"): the canvas shows one
+ * Prototype view (Play): the canvas shows one
  * screen, hides every other artboard and note, and fits the screen. The
  * screen plays while the properties panel is closed; opening the panel edits
  * it. Canvas goes back to the whole page, at the camera it had.
@@ -16,9 +16,15 @@ import { MIN_ZOOM, NO_SELECTION, useView, type Camera, type Selection } from '..
 import { prototypeScreens, screenCamera, screenOnPage, screenView, shownOnCanvas, startScreen, type ScreenGroup } from '../lib/prototype-screens.ts';
 import { selectedBoardsOf } from '../lib/selection.ts';
 import { pendingFit, viewportSize, zoomToFit } from './viewport.ts';
+import { commitTextEdit } from './text-commit.ts';
+import { commitNoteTyping } from './note-typing.ts';
+import { boardApi } from './frames.ts';
 
 /** The camera the canvas had when Prototype view started, and on which page. */
 let canvasCamera: { page: string | null; camera: Camera } | null = null;
+
+/** Where this run of the prototype started, and the screens its links have shown since. */
+let trail: { start: string; reached: Set<string> } | null = null;
 
 /** The screens of the design as it is now. */
 export function screensNow(): ScreenGroup[] {
@@ -57,11 +63,19 @@ function keptFor(selection: Selection, file: string): Selection {
   return selection.kind === 'objects' && selection.notes.length === 0 && selection.boards.length === 1 && selection.boards[0] === file ? selection : NO_SELECTION;
 }
 
-/** Shows an artboard as the screen, turning to its page; starts Prototype view when it is off. */
-export function openScreen(file: string, keepSelection = false): void {
+/**
+ * Shows an artboard as the screen, turning to its page; starts Prototype view
+ * when it is off. A screen reached `byLink` from the one playing continues
+ * the run; any other starts a new one there.
+ */
+export function openScreen(file: string, keepSelection = false, byLink = false): void {
   const { canvas } = useDocument.getState();
   const entry = canvas.boards[file];
   if (!entry || entry.frameless) return;
+  if (!commitTextEdit()) return;
+  commitNoteTyping();
+  if (byLink && trail) trail.reached.add(file);
+  else trail = { start: file, reached: new Set() };
   let view = useView.getState();
   if (view.mode === 'focused') {
     useView.setState({ screenBehind: null });
@@ -78,11 +92,18 @@ export function openScreen(file: string, keepSelection = false): void {
   fitScreen();
 }
 
-/** Starts Prototype view on a selected screen, the last one shown, or the page's first. */
+function focusPlayControl(label: 'back' | 'play'): void {
+  requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-play-control="${label}"]`)?.focus({ preventScroll: true }));
+}
+
 export function enterPrototype(): void {
   const view = useView.getState();
-  const file = startScreen(screensNow(), selectedBoardsOf(view.selection), view.lastScreen, view.page);
-  if (file) openScreen(file, true);
+  if (view.screen) return;
+  const { canvas } = useDocument.getState();
+  const file = startScreen(screensNow(), selectedBoardsOf(view.selection), view.lastScreen, view.page, canvas.boards, view.playing);
+  if (!file) return;
+  openScreen(file);
+  focusPlayControl('back');
 }
 
 /**
@@ -94,6 +115,7 @@ export function exitPrototype(keepCamera?: boolean): void {
   const view = useView.getState();
   useView.setState({ screenBehind: null });
   if (!view.screen) return;
+  trail = null;
   const keep = keepCamera ?? view.selection.kind !== 'none';
   view.setScreen(null);
   const before = canvasCamera;
@@ -103,10 +125,11 @@ export function exitPrototype(keepCamera?: boolean): void {
   else zoomToFit();
 }
 
-/** Canvas or Prototype, from the View control. */
-export function setCanvasView(next: 'canvas' | 'prototype'): void {
-  if (next === 'prototype') enterPrototype();
-  else exitPrototype();
+export function backToCanvas(): void {
+  if (!commitTextEdit()) return;
+  commitNoteTyping();
+  exitPrototype();
+  focusPlayControl('play');
 }
 
 /** Fill (the screen takes the whole canvas while it plays) or Fit (its own size, scaled down to fit). */
@@ -125,8 +148,38 @@ export function screenFills(state: { screen: { fit: boolean } | null; playing: s
 /** A link to `file` from a playing screen: shows it as the screen. Returns false when Prototype view is off. */
 export function followScreenLink(file: string): boolean {
   if (!useView.getState().screen) return false;
-  openScreen(file);
+  openScreen(file, false, true);
   return true;
+}
+
+/** The screen this run of the prototype started on, while Prototype view is on. */
+function startOfRun(): string | null {
+  const screen = useView.getState().screen;
+  if (!screen) return null;
+  return trail && useDocument.getState().canvas.boards[trail.start] ? trail.start : screen.file;
+}
+
+/** Whether Prototype view shows a prototype that Reset prototype can start over. */
+export function canResetPrototype(state: { screen: { file: string } | null }, boards: Canvas['boards']): boolean {
+  if (!state.screen) return false;
+  return [trail?.start, state.screen.file].some((file) => {
+    const entry = file ? boards[file] : undefined;
+    return entry?.is_interactive === true && entry.frameless !== true;
+  });
+}
+
+/**
+ * Reset prototype: the screens of this run (where it started and every one a
+ * link showed since) start over from their first state, and the start comes
+ * back as the screen.
+ */
+export function resetPrototype(): void {
+  const view = useView.getState();
+  const start = startOfRun();
+  if (!view.screen || !start) return;
+  const current = view.screen.file;
+  for (const file of new Set([start, ...(trail?.reached ?? []), current])) boardApi(file)?.restart();
+  if (current !== start) openScreen(start);
 }
 
 let stopped: (() => void) | null = null;

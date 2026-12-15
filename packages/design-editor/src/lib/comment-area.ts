@@ -1,4 +1,5 @@
 /** Geometry and agent descriptions for comments dragged over the Design canvas. */
+import { uiFormat } from '../i18n/locale.ts';
 import { unionRect, type BoardEntry, type CanvasNote, type Rect } from '@openartifactsai/design-core';
 
 type Point = { x: number; y: number };
@@ -80,7 +81,7 @@ export function noteAreaPlace(box: Rect, frame: Rect, note: CanvasNote, corner: 
 export function coveredNote(area: AreaAnchor, notes: { id: string; note: CanvasNote; rect: Rect }[], overBoards: boolean) {
   const center = centerOf(area);
   const candidates = notes.flatMap(({ id, note, rect }) => {
-    if (note.kind === 'arrow' || note.kind === 'line' || rect.w <= 0 || rect.h <= 0) return [];
+    if (note.kind === 'section' || note.kind === 'arrow' || note.kind === 'line' || rect.w <= 0 || rect.h <= 0) return [];
     const angle = note.rotate ?? 0;
     const bounds = turnedBounds(rect, rect, angle);
     const clip = intersection(area, bounds);
@@ -137,5 +138,5 @@ export function describeArea(groups: AreaContents[]): string {
     const detail = parts.join('; ');
     if (encoder.encode(detail).length <= 512) return detail;
   }
-  return `Area across ${groups.length} artboards`;
+  return uiFormat`Area across ${groups.length} artboards`;
 }

@@ -238,8 +238,13 @@ export class ArchiveTooLarge extends Error {
   readonly code = 'TOO_LARGE';
 }
 
+/** Upper bound including both copies of every name and the central directory. */
+function archiveBound(entries: ArchiveEntry[]): number {
+  return entries.reduce((sum, entry) => sum + entry.size + 2 * (46 + Buffer.byteLength(entry.name)), 22);
+}
+
 /** The files to zip, sorted by path. `skip`: absolute paths to leave out too (the zip itself, written inside the folder). */
-export async function archiveEntries(root: string, skip: string[] = []): Promise<ArchiveEntry[]> {
+export async function archiveEntries(root: string, skip: string[] = [], omitted?: (path: string) => void): Promise<ArchiveEntry[]> {
   const top = resolve(root);
   const folder = basename(top) || 'artifact';
   const skipped = new Set(skip.map((file) => resolve(file)));
@@ -249,25 +254,26 @@ export async function archiveEntries(root: string, skip: string[] = []): Promise
     try {
       names = await readdir(dir, { withFileTypes: true });
     } catch (error) {
-      if (rel && (error as NodeJS.ErrnoException).code === 'ENOENT') return; // removed meanwhile
+      if (rel && (error as NodeJS.ErrnoException).code === 'ENOENT') { omitted?.(rel); return; }
       throw error;
     }
     for (const dirent of names.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
       const name = dirent.name;
       const inner = rel ? `${rel}/${name}` : name;
-      if (!keepsStep(rel, name, inner)) continue;
+      if (!keepsStep(rel, name, inner)) { omitted?.(inner); continue; }
       const file = join(dir, name);
       if (skipped.has(file)) continue;
       if (dirent.isDirectory()) await walk(file, inner);
       else if (dirent.isFile()) {
         const info = await stat(file).catch(() => null);
         if (info?.isFile()) entries.push({ name: `${folder}/${inner}`, file, size: info.size, mode: info.mode & 0o777, mtime: info.mtime });
-      }
+        else omitted?.(inner);
+      } else omitted?.(inner);
     }
   };
   await walk(top, '');
   if (entries.length > MAX_ENTRIES) throw new ArchiveTooLarge(`The folder holds ${entries.length} files, more than a zip holds (${MAX_ENTRIES}); copy the folder itself instead.`);
-  const bound = entries.reduce((sum, entry) => sum + entry.size + 2 * (46 + Buffer.byteLength(entry.name)), 22);
+  const bound = archiveBound(entries);
   if (bound > MAX_BYTES) throw new ArchiveTooLarge(`The folder holds ${(bound / 2 ** 30).toFixed(1)} GiB, more than a zip holds (4 GiB); copy the folder itself instead.`);
   return entries;
 }
@@ -437,7 +443,7 @@ export function attachmentHeader(name: string): string {
  * the files only, so a folder over plain zip's limits answers 413 before
  * anything is zipped. A connection that closes stops the zipping.
  */
-export async function sendArchive(req: IncomingMessage, res: ServerResponse, root: string): Promise<void> {
+export async function sendArchive(req: IncomingMessage, res: ServerResponse, root: string, options: { summary?: boolean } = {}): Promise<void> {
   const method = req.method ?? 'GET';
   req.resume();
   if (method !== 'GET' && method !== 'HEAD') {
@@ -445,8 +451,11 @@ export async function sendArchive(req: IncomingMessage, res: ServerResponse, roo
     return;
   }
   let entries: ArchiveEntry[];
+  let skipped = 0;
   try {
-    entries = await archiveEntries(root);
+    entries = await archiveEntries(root, [], options.summary ? (path) => {
+      if (path.startsWith('project/')) skipped++;
+    } : undefined);
   } catch (error) {
     if (error instanceof ArchiveTooLarge) {
       const body = JSON.stringify({ code: 'too_large', message: error.message });
@@ -455,6 +464,9 @@ export async function sendArchive(req: IncomingMessage, res: ServerResponse, roo
     }
     throw error;
   }
+  // No paths in response metadata. Count project omissions, excluding the
+  // machine's internal state and temporary files outside the project.
+  if (options.summary) res.setHeader('X-Open-Artifacts-Zip', `${entries.length},${archiveBound(entries)},${skipped}`);
   res.writeHead(200, { 'content-type': 'application/zip', 'content-disposition': attachmentHeader(archiveFileName(root)), 'cache-control': 'no-store' });
   if (method === 'HEAD') {
     res.end();

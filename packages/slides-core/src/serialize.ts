@@ -10,6 +10,7 @@
  */
 
 import { escapeAttribute } from '@openartifactsai/dc/html';
+import { targetValue } from './connectors.ts';
 import { formatItemMargin, formatStyle } from './css/properties.ts';
 import type {
   BuildSpec,
@@ -27,7 +28,8 @@ import type {
   TextBlock,
 } from './model.ts';
 import { SOURCE_MARK } from './limits.ts';
-import { normalizeRuns } from './text.ts';
+import { WORDS_LOOK_PROPERTIES } from './model.ts';
+import { linkPhrases, normalizeRuns } from './text.ts';
 
 /** Escapes text content; keeps spaces the HTML parser would collapse. */
 function escapeText(text: string): string {
@@ -49,7 +51,7 @@ function protectSpaces(html: string, atStart: boolean, atEnd: boolean): string {
   return out;
 }
 
-/** Wraps escaped text in the tags of its marks (`a` outermost, `u` innermost). */
+/** Wraps escaped words in the tags for their type. Links can span several runs. */
 function wrapMarks(html: string, marks: Marks | undefined, gradientText: boolean): string {
   if (!marks) return html;
   let out = html;
@@ -62,30 +64,36 @@ function wrapMarks(html: string, marks: Marks | undefined, gradientText: boolean
     // Inside gradient-clipped text a colored run must repaint its own fill.
     if (gradientText) span.push('-webkit-text-fill-color:currentcolor');
   }
+  if (marks.look) {
+    const look = WORDS_LOOK_PROPERTIES.filter((property) => marks.look?.[property]).map((property) => `${property}:${marks.look![property]}`).join(';');
+    out = `<span data-words${look ? ` style="${escapeAttribute(look)}"` : ''}>${out}</span>`;
+  }
   if (marks.regular && !marks.b) span.push('font-weight:400');
   if (span.length) out = `<span style="${span.join(';')}">${out}</span>`;
-  if (marks.href) out = `<a href="${escapeAttribute(marks.href)}">${out}</a>`;
   return out;
+}
+
+/** One anchor per contiguous address, for both slide files and editable HTML. */
+export function linkedHtml(runs: readonly Run[], inline: (run: Run, index: number) => string): string {
+  let index = 0;
+  return linkPhrases(runs).map(({ href, runs }) => {
+    const html = runs.map(run => inline(run, index++)).join('');
+    return href ? `<a href="${escapeAttribute(href)}">${html}</a>` : html;
+  }).join('');
 }
 
 /** Rich text → inline HTML (`\n` → `<br>`). */
 export function serializeRuns(runs: readonly Run[], gradientText = false): string {
-  // Split runs into lines so that edge spaces of each line can be protected.
-  const lines: Run[][] = [[]];
-  for (const run of normalizeRuns(runs)) {
-    const parts = run.text.split('\n');
-    parts.forEach((part, i) => {
-      if (i > 0) lines.push([]);
-      if (part) lines[lines.length - 1]!.push({ text: part, marks: run.marks });
-    });
-  }
-  return lines
-    .map((line) =>
-      line
-        .map((run, i) => wrapMarks(protectSpaces(escapeText(run.text), i === 0, i === line.length - 1), run.marks, gradientText))
-        .join(''),
-    )
-    .join('<br>');
+  const clean = normalizeRuns(runs);
+  return linkedHtml(clean, (run, index) => {
+    const lines = run.text.split('\n');
+    return lines.map((line, part) => {
+      if (!line) return '';
+      const start = part > 0 || index === 0 || clean[index - 1]!.text.endsWith('\n');
+      const end = part < lines.length - 1 || index === clean.length - 1 || clean[index + 1]!.text.startsWith('\n');
+      return wrapMarks(protectSpaces(escapeText(line), start, end), run.marks, gradientText);
+    }).join('<br>');
+  });
 }
 
 /** ` style="…"` or nothing. */
@@ -155,7 +163,7 @@ class Writer {
   slide(slide: Slide): string {
     this.line(
       0,
-      `<section${attr('id', slide.id)}${attr('data-section', slide.section)}${attr('data-transition', slide.transition)}${attr('hidden', slide.hidden)}${attr('data-flat', slide.flat)}${styleAttr(slide.style)}>`,
+      `<section${attr('id', slide.id)}${attr('lang', slide.lang)}${attr('dir', slide.dir)}${attr('data-section', slide.section)}${attr('data-transition', slide.transition)}${attr('hidden', slide.hidden)}${attr('data-flat', slide.flat)}${styleAttr(slide.style)}>`,
     );
     for (const child of slide.children) this.node(child, 1);
     if (slide.notes.trim()) {
@@ -171,18 +179,18 @@ class Writer {
   node(node: SlideNode, depth: number): void {
     switch (node.kind) {
       case 'text':
-        this.line(depth, `<${node.tag}${this.common(node)}${styleAttr(node.style)}>${serializeRuns(node.runs, isGradientText(node.style))}</${node.tag}>`);
+        this.line(depth, `<${node.tag}${this.common(node)}${attr('lang', node.lang)}${attr('dir', node.dir)}${styleAttr(node.style)}>${serializeRuns(node.runs, isGradientText(node.style))}</${node.tag}>`);
         return;
       case 'list':
-        this.list(node, depth, `${this.common(node)}${attr('start', node.start)}${attr('reversed', node.reversed)}${styleAttr(node.style)}`);
+        this.list(node, depth, `${this.common(node)}${attr('lang', node.lang)}${attr('start', node.start)}${attr('reversed', node.reversed)}${styleAttr(node.style)}`);
         return;
       case 'textbox':
-        this.line(depth, `<div${this.common(node)} data-text${node.indent !== undefined ? `="${node.indent}"` : ''}${styleAttr(node.style)}>`);
+        this.line(depth, `<div${this.common(node)} data-text${node.indent !== undefined ? `="${node.indent}"` : ''}${attr('lang', node.lang)}${attr('dir', node.dir)}${styleAttr(node.style)}>`);
         for (const block of node.blocks) this.block(block, depth + 1, isGradientText(node.style));
         this.line(depth, '</div>');
         return;
       case 'box': {
-        const open = `<div${this.common(node)}${attr('data-group', node.group)}${styleAttr(node.style)}>`;
+        const open = `<div${this.common(node)}${attr('data-group', node.group)}${attr('data-artifact', node.artifact?.href)}${attr('data-live', node.artifact?.live)}${attr('data-card-size', node.artifact?.size?.join(' '))}${styleAttr(node.style)}>`;
         if (node.children.length === 0) {
           this.line(depth, `${open}</div>`);
           return;
@@ -199,14 +207,26 @@ class Writer {
         this.table(node, depth);
         return;
       case 'svg': {
-        const extra = `${this.common(node)}${styleAttr(node.style)}`;
+        const extra = this.common(node) + svgDescription(node) + styleAttr(node.style);
         const markup = node.markup.replace(/^<svg\b/i, (m) => m + extra);
         for (const [i, text] of markup.split('\n').entries()) this.lines.push(i === 0 ? '  '.repeat(depth) + text : text);
         return;
       }
-      case 'shape':
-        this.line(depth, `<x-shape${attr('kind', node.shape)}${this.common(node)}${styleAttr(node.style)}></x-shape>`);
+      case 'shape': {
+        const start = `<x-shape${attr('kind', node.shape)}${this.common(node)}${styleAttr(node.style)}>`;
+        if (!node.label) this.line(depth, start + '</x-shape>');
+        else {
+          this.line(depth, start);
+          const label = node.label;
+          const ink = label.style.color ? '' : ' data-ink';
+          const attrs = attr('lang', label.lang) + styleAttr(label.style) + ink;
+          if (label.kind === 'text') {
+            this.line(depth + 1, `<${label.tag}${attr('dir', label.dir)}${attrs}>${serializeRuns(label.runs)}</${label.tag}>`);
+          } else this.list(label, depth + 1, attrs + attr('start', label.start) + attr('reversed', label.reversed));
+          this.line(depth, '</x-shape>');
+        }
         return;
+      }
       case 'icon':
         this.line(depth, `<x-icon${attr('name', node.name)}${this.common(node)}${styleAttr(node.style)}></x-icon>`);
         return;
@@ -230,7 +250,7 @@ class Writer {
   }
 
   list(node: ListNode, depth: number, attrs: string, gradientText = isGradientText(node.style)): void {
-    this.line(depth, `<${node.tag}${attrs}>`);
+    this.line(depth, `<${node.tag}${attrs}${attr('data-marker-color', node.markerColors?.[0])}>`);
     this.items(node, 0, 0, depth + 1, gradientText);
     this.line(depth, `</${node.tag}>`);
   }
@@ -243,17 +263,19 @@ class Writer {
    */
   private items(node: ListNode, start: number, level: number, depth: number, gradientText: boolean): number {
     const levelOf = (i: number): number => node.items[i]?.level ?? 0;
-    const spaced = node.itemMargin ? ` style="margin:${formatItemMargin(node.itemMargin)}"` : '';
     let i = start;
     while (i < node.items.length && levelOf(i) >= level) {
       const item = node.items[i]!;
       const own = levelOf(i);
+      const gap = node.levelMargins?.[own] ?? node.itemMargin;
+      const spaced = gap && (gap.top || gap.bottom) ? ` style="margin:${formatItemMargin(gap)}"` : '';
       const open = `<li${own > level ? attr('data-indent', own - level) : ''}${spaced}>${serializeRuns(item.runs, gradientText)}`;
       if (i + 1 < node.items.length && levelOf(i + 1) > own) {
         this.line(depth, open);
-        this.line(depth + 1, `<${node.tag}${styleAttr(node.levels?.[own + 1] ?? {})}>`);
+        const tag = node.levelTags?.[own + 1] ?? node.tag;
+        this.line(depth + 1, `<${tag}${styleAttr(node.levels?.[own + 1] ?? {})}${attr('data-marker-color', node.markerColors?.[own + 1])}>`);
         i = this.items(node, i + 1, own + 1, depth + 2, gradientText);
-        this.line(depth + 1, `</${node.tag}>`);
+        this.line(depth + 1, `</${tag}>`);
         this.line(depth, '</li>');
       } else {
         this.line(depth, `${open}</li>`);
@@ -274,8 +296,20 @@ class Writer {
 }
 
 /** The media attributes of an `<img>`. */
+function decoration(kept: string | undefined): string {
+  return attr('data-alt', 'decorative') + attr('data-alt-kept', kept);
+}
+
+export function svgDescription(node: Extract<SlideNode, { kind: 'svg' }>, render = false): string {
+  if (node.decorative) return render ? ' aria-hidden="true"' : decoration(node.altKept);
+  if (node.alt) return attr('aria-label', node.alt);
+  return !render && node.missingAlt ? attr('data-alt', 'none') : '';
+}
+
 function imageAttrs(node: ImageNode): string {
-  let out = attr('src', node.src) + attr('alt', node.alt);
+  const decorative = node.decorative && !node.video;
+  let out = attr('src', node.src) + attr('alt', decorative ? '' : node.alt);
+  if (decorative) out += decoration(node.altKept);
   if (node.crop) out += attr('data-crop', `${round(node.crop.zoom)} ${round(node.crop.x)}% ${round(node.crop.y)}%`);
   const video = node.video;
   if (video) {
@@ -298,6 +332,8 @@ function connectorAttrs(node: ConnectorNode): string {
   let out = '';
   if (node.points) {
     out += attr('x1', coord(node.points.x1)) + attr('y1', coord(node.points.y1)) + attr('x2', coord(node.points.x2)) + attr('y2', coord(node.points.y2));
+    if (node.startTarget) out += attr('from', targetValue(node.startTarget));
+    if (node.endTarget) out += attr('to', targetValue(node.endTarget));
   } else if (node.from && node.from !== 'tl') out += attr('from', node.from);
   const { headStart, headEnd } = node;
   if (headStart === 'none' && headEnd === 'filled') {
@@ -310,6 +346,8 @@ function connectorAttrs(node: ConnectorNode): string {
     if (headEnd !== 'none') out += attr('head-end', headEnd);
   }
   if (node.route !== 'straight') out += attr('route', node.route);
+  else if (node.bend) out += attr('bend', `${node.bend.along} ${node.bend.across}`);
+  if (node.wasLine) out += attr('was', 'line');
   return out;
 }
 

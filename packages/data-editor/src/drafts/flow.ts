@@ -370,7 +370,7 @@ export async function remixDraft(form: string): Promise<void> {
   const handed = await sendPageRequest({
     title: `Remix as a ${remixFormName(form)}`,
     request: remixPrompt(form, draftId),
-    selection: remixSelection(form, draftId),
+    selection: remixSelection(form),
   });
   if (!handed) {
     update({ asked: false });

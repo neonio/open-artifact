@@ -2,7 +2,7 @@ import type { DecimalSignName, SheetId, StoredFormula } from '@openartifactsai/s
 import { isNonNullObject } from '../utils/objects.ts';
 import { upperCaseAsciiLetters, tokenizeFormulaWithReferences } from './tokenizer.ts';
 import { A1_CELL_PATTERN, normalizeA1Reference, parseA1AreaAsSeen, columnLetters } from '../model/a1-references.ts';
-import { splitConditionalFormatBrief, taggedJson } from '../format/conditional/agent-prompts.ts';
+import { splitConditionalFormatBrief, taggedJson, conditionalFormatsAsAgentIsToldOf } from '../format/conditional/agent-prompts.ts';
 import type { AgentPrompt } from '../format/conditional/agent-prompts.ts';
 import { isFunctionCallAt } from './agent-answer-checks.ts';
 import { areaOfReference } from '../model/reference-areas.ts';
@@ -149,11 +149,10 @@ export function isBesideARecord(cellAddress: string, told: string): boolean {
     });
 }
 export function readToldOfSheetAt(reads: WorkbookReads, cellId: CellId): Record<PropertyKey, unknown> | null {
-  let told = reads.conditionalFormatsAsAgentIsTold(cellId, cellId);
-  let knownOfTheSheet = told === null ? null : (splitConditionalFormatBrief(told)?.knownOfTheSheet ?? null);
+  let told = conditionalFormatsAsAgentIsToldOf(reads,cellId, cellId), knownOfTheSheet = told === null ? null : (splitConditionalFormatBrief(told)?.knownOfTheSheet ?? null);
   return parseJsonObject(
     knownOfTheSheet?.split(`
-`)[1],
+  `)[1],
   );
 }
 export function describeFormulaForAgent(reads: WorkbookReads, sheetId: SheetId, formula: StoredFormula): FormulaToldToAgent {

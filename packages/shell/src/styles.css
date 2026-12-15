@@ -7,3 +7,28 @@ body,
   height: 100%;
   margin: 0;
 }
+
+/* The library's move dialogs, opened from an artifact. */
+.oa-shell-move {
+  --oa-page-bg: var(--open-artifacts-surface);
+  --oa-page-text-primary: var(--open-artifacts-fg);
+  --oa-page-text-secondary: var(--open-artifacts-fg-muted);
+  --oa-page-text-tertiary: var(--open-artifacts-fg-muted);
+  --oa-page-text-caption: var(--open-artifacts-fg-subtle);
+  --oa-page-border: var(--open-artifacts-line);
+  --oa-page-accent: var(--open-artifacts-accent);
+  --oa-page-hover-bg: var(--open-artifacts-hover);
+  --oa-page-danger: var(--open-artifacts-danger);
+  color: var(--oa-page-text-primary);
+  font-size: 14px;
+  line-height: 1.6;
+}
+
+.oa-shell-move .oa-dialog {
+  max-height: 100%;
+  overflow: auto;
+}
+
+.oa-shell-move .oa-dialog-actions {
+  flex-wrap: wrap;
+}

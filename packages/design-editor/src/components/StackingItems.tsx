@@ -4,6 +4,7 @@
  * end is disabled and says so.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { isApplePlatform } from '@openartifactsai/editor-kit';
 import { ChromeMenuItem } from '@openartifactsai/editor-kit/react';
 import { stackSelection, stackRoom } from '../services/commands.ts';
@@ -13,18 +14,18 @@ const ORDERS: readonly StackOrder[] = ['forward', 'front', 'backward', 'back'];
 
 /** Names for layers that overlap (notes, positioned elements). */
 const STACKED = new Map<StackOrder, string>([
-  ['forward', 'Bring forward'],
-  ['front', 'Bring to front'],
-  ['backward', 'Send backward'],
-  ['back', 'Send to back'],
+  ['forward', uiText('Bring forward')],
+  ['front', uiText('Bring to front')],
+  ['backward', uiText('Send backward')],
+  ['back', uiText('Send to back')],
 ]);
 
 /** Names for elements in the flow, where the stack is the reading order. */
 const IN_FLOW = new Map<StackOrder, string>([
-  ['forward', 'Move later'],
-  ['front', 'Move to last'],
-  ['backward', 'Move earlier'],
-  ['back', 'Move to first'],
+  ['forward', uiText('Move later')],
+  ['front', uiText('Move to last')],
+  ['backward', uiText('Move earlier')],
+  ['back', uiText('Move to first')],
 ]);
 
 /** One step takes ⌘ (Ctrl); the bracket alone goes all the way. */

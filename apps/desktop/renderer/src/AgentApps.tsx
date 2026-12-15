@@ -379,7 +379,7 @@ function AppRow({
         app.notes.length > 0 && (
           <div className="agents-notes">
             {app.notes.map((note, i) => (
-              <SettingsNote key={i} tone={note.code.startsWith('broken') || note.code === 'cli-not-found' ? 'warning' : 'info'} data-testid="agent-note" data-code={note.code}>
+              <SettingsNote key={i} tone={note.code.startsWith('broken') || note.code === 'cli-not-found' || note.code === 'opencode-needs-v2' ? 'warning' : 'info'} data-testid="agent-note" data-code={note.code}>
                 {agentSay(t, note)}
               </SettingsNote>
             ))}

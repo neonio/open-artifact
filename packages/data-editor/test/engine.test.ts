@@ -82,6 +82,57 @@ function engineWith(mcp: McpCapability, options: DataEngineOptions = {}): DataEn
 /* ------------------------------------------------------------------ tests */
 
 describe('data engine', () => {
+  it('keeps the published page\u2019s choices when visiting drafts and history without lending them to either', () => {
+    const engine = engineWith(createFakeMcp(() => rowsAnswer([])).mcp);
+    const page = content({}, { params: { season: 'all' } });
+    const current = () => ({ ...engine.params() });
+    engine.setContent(page);
+    engine.setParams({ group: 'bridges' });
+    engine.showFilters({ season: 'spring' });
+    assert.deepEqual(current(), { season: 'spring', group: 'bridges' });
+    engine.setContent(page, 'draft');
+    assert.deepEqual(current(), { season: 'all' });
+    engine.showFilters({ season: 'winter' });
+    engine.setParams({ day: 'Sunday' });
+    engine.setContent(content({}, { params: { season: 'summer' } }), 'draft');
+    assert.deepEqual(current(), { season: 'summer', day: 'Sunday' });
+    engine.setContent(page, 'version');
+    assert.deepEqual(current(), { season: 'all' });
+    engine.setParams({ day: 'Friday' });
+    engine.setContent(page, 'live');
+    assert.deepEqual(current(), { season: 'spring', group: 'bridges' });
+    engine.setContent(page, 'draft');
+    assert.deepEqual(current(), { season: 'all' });
+    engine.dispose();
+  });
+
+  it('resolves preview filters against every reader, including queries added after the request', async () => {
+    const fake = createFakeMcp(() => rowsAnswer([{ n: 1 }]));
+    const engine = engineWith(fake.mcp);
+    const orders = call('orders', { region: '{{region}}' }, { rules: { region: { enum: ['North', 'South'] } } });
+    const tickets = call('tickets', { value: '{{region}}' });
+    const stored = { params: { region: 'North', season: 'June' } };
+    engine.setContent(content({ orders }, stored));
+    engine.read('orders');
+    await engine.settled();
+    engine.showFilters({ region: 'South', season: 'May', labels: ['hello', 'a\u200bb'] });
+    await engine.settled();
+    assert.deepEqual({ ...engine.params() }, { region: 'South', season: 'May' });
+    assert.deepEqual(fake.calls.at(-1)?.args, { region: 'South' });
+    assert.deepEqual({ ...engine.store.getState().overrides }, {});
+    engine.setContent(content({ orders, tickets }, stored));
+    engine.read('tickets');
+    await engine.settled();
+    assert.deepEqual({ ...engine.params() }, { region: 'North', season: 'May' });
+    assert.deepEqual(fake.calls.find(c => c.tool === 'tickets')?.args, { value: 'North' });
+    engine.setParams({ season: 'March' });
+    engine.setContent(content({ orders }, stored));
+    assert.deepEqual({ ...engine.params() }, { region: 'South', season: 'March' });
+    engine.resetParams();
+    assert.deepEqual({ ...engine.params() }, stored.params);
+    engine.dispose();
+  });
+
   it('loads a source the page reads and copies its rows', async () => {
     const fake = createFakeMcp(() => rowsAnswer([{ region: 'North', revenue: 10 }]));
     const engine = engineWith(fake.mcp);

@@ -6,7 +6,7 @@
  */
 
 import { FILM_SCRIPT_PATH, MODULES_COLLECTION, NARRATION_MODULE, scanStringLiterals, splitModule, storeBytes, MAX_DOC_BYTES } from '@openartifactsai/motion-core';
-import type { FilmModule } from '@openartifactsai/motion-core';
+import type { FilmModule, LaidItem } from '@openartifactsai/motion-core';
 
 export interface NarrationFilm {
   script: string;
@@ -191,10 +191,14 @@ export function narrationAtFor(film: NarrationFilm, audio: string): string | nul
   return code === null ? null : lineAtCode(code, audio);
 }
 
-/** The takes whose lines the page can move: none unless the code has exactly as many lines as are played. */
-export function movableTakes(film: NarrationFilm, lines: readonly { audio: string }[]): Set<string> {
+/**
+ * The takes whose lines the page can move: none unless the code has exactly as many lines as are played, or more
+ * once a laid video remembers a scene that was split off (its lines may be in the code still).
+ */
+export function movableTakes(film: NarrationFilm, lines: readonly { audio: string }[], laid: readonly LaidItem[] = []): Set<string> {
   const code = findNarrationCode(film);
-  if (code === null || code.lines.length !== lines.length) return new Set();
+  const extra = laid.some((item) => item.was !== undefined);
+  if (code === null || !(code.lines.length === lines.length || (extra && code.lines.length > lines.length))) return new Set();
   return new Set(lines.filter((line) => lineAtCode(code, line.audio) !== null).map((line) => line.audio));
 }
 

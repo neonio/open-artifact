@@ -2,8 +2,8 @@
 # unit tests). Some tests read what the build wrote (`dist/server/`, the editors, the Shell, the frame-host), so the
 # build comes first.
 #
-# Node 24, the version the release workflows use, on Ubuntu; ci-windows.yml runs the same steps on Windows. End-to-end
-# tests (`npm run e2e`) need Chrome and are not run here.
+# Both platforms use Node 24. Ubuntu also stages the npm packages to check declaration emit before a release.
+# End-to-end tests (`npm run e2e`) need Chrome and are not run here.
 name: Check
 
 on:
@@ -38,3 +38,8 @@ jobs:
       - run: npm run build
 
       - run: npm run check
+
+      - name: Build the skill and stage npm packages
+        run: |
+          node scripts/build-skill.mjs
+          node scripts/build-npm.mjs

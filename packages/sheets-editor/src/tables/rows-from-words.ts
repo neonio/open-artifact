@@ -11,8 +11,8 @@ import { cleanTextForAgent, isPromptDataTooLong } from '../agent/prompt-text.ts'
 import { taggedJson } from '../format/conditional/agent-prompts.ts';
 import { isNonNullObject } from '../utils/objects.ts';
 import { filterOfEntries } from './filter-model.ts';
-import type { Asked, CellCondition, Comparison, DecimalSignName, NumberOperand, SortDirection, ValueAskedFor } from '@openartifactsai/sheets-core';
-import type { LimitsOfConditionalFormats } from '../model/workbook.ts';
+import type { Asked, CellCondition, Comparison, DecimalSignName, NamedViewContents, NumberOperand, SheetId, SortDirection, ValueAskedFor } from '@openartifactsai/sheets-core';
+import type { LimitsOfConditionalFormats, WorkbookReads } from '../model/workbook.ts';
 import type { SerialRangeCondition } from '../model/date-serials.ts';
 import type { AgentPrompt } from '../format/conditional/agent-prompts.ts';
 import type { ColumnHolds, RowsAskColumnTold } from '../state/initial-state.ts';
@@ -520,3 +520,22 @@ export const meetsConditionAsked = (condition: CellCondition | null): ConditionA
 export const isSortDirection = (value: unknown): value is SortDirection => value === 'ascending' || value === 'descending';
 export const isNotAFilterOrSortAnswer = (answer: unknown): boolean =>
   isNonNullObject(answer) && hasExactlyKeys(answer, 'cannot') && answer.cannot === 'notAFilterOrSort';
+
+/** A named view a table opens with, and the sheet it is on. */
+export interface NamedViewOpeningTable extends NamedViewContents {
+  sheetId: SheetId;
+}
+/** The named views the tables of the workbook open with. */
+export const namedViewsOpeningTables = (reads: Pick<WorkbookReads, 'listSheets' | 'namedViewsIn'>): NamedViewOpeningTable[] =>
+  reads.listSheets().flatMap(({ sheetId }) =>
+    reads.namedViewsIn(sheetId).flatMap((namedView) =>
+      namedView.opensItsTable === !0
+        ? Object.assign(
+            {
+              sheetId,
+            },
+            namedView,
+          )
+        : [],
+    ),
+  );

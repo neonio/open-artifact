@@ -12,3 +12,14 @@ export function followFrameMotion(win: Window, root: HTMLElement): () => void {
   motionQuery.addEventListener('change', markRoot);
   return () => motionQuery.removeEventListener('change', markRoot);
 }
+
+/** Whether the element takes typed text: a text area, an editable element, or an input of a text kind. */
+export function isTextInputElement(element: Element): boolean {
+  return (
+    element.tagName === 'TEXTAREA' ||
+    (element instanceof HTMLElement && element.isContentEditable) ||
+    (element instanceof HTMLInputElement && !NON_TEXT_INPUT_TYPES.test(element.type))
+  );
+}
+
+export const NON_TEXT_INPUT_TYPES = /^(range|checkbox|radio|button|submit|reset|color|file|image)$/;

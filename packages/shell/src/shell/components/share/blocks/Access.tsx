@@ -84,10 +84,10 @@ export function SiteAccess({ current, choices, onPick, signedIn = false }: {
 }
 
 /** The block: its label and one of the two above. */
-export function AccessBlock({ children }: { children: ReactNode }) {
+export function AccessBlock({ children, direct }: { children: ReactNode; direct?: boolean }) {
   return (
     <section data-share-block="access">
-      <Label>{t('generalAccess')}</Label>
+      <Label>{t(direct ? 'directAccess' : 'generalAccess')}</Label>
       {children}
     </section>
   );

@@ -1,5 +1,5 @@
 import { create } from 'zustand';
-import { MAIN_FILM_VIEW, VERSION_SETTINGS, mostVersions, readFilmVersions, type FilmVersions, type FilmView, type FilmShapeId } from '@openartifactsai/motion-core';
+import { MAIN_FILM_VIEW, VERSION_SETTINGS, mostVersions, readFilmVersions, versionPlace, type FilmVersions, type FilmView, type RatioShape } from '@openartifactsai/motion-core';
 
 export interface VersionsState {
   /** The version and aspect ratio on show. */
@@ -9,8 +9,8 @@ export interface VersionsState {
   versions: FilmVersions;
   /** How many versions the film may have, the first counted. */
   most: number;
-  /** Shapes asked of the agent and not yet listed by the film. */
-  waiting: readonly FilmShapeId[];
+  /** Aspect ratios asked of the agent and not yet listed by the film. */
+  waiting: readonly RatioShape[];
 }
 
 export const EMPTY_VERSIONS: FilmVersions = readFilmVersions(new Map());
@@ -23,11 +23,10 @@ export const useVersions = create<VersionsState>()(() => ({
   waiting: [],
 }));
 
-/** The name a version goes by: its own, else `Version <n>` by its place in the strip (the first is `Original`). */
+/** The name a version goes by: its own, else `Version <n>` by its place (the first is `Original` unless renamed). */
 export function versionLabel(versions: FilmVersions, id: string | null, original: string, numbered: (n: number) => string): string {
-  if (id === null) return original;
-  const at = versions.records.findIndex((known) => known.id === id);
-  if (at < 0) return numbered(1);
-  const name = versions.records[at]!.name;
-  return name !== '' ? name : numbered(at + 2);
+  if (id === null) return versions.first?.name || original;
+  const record = versions.records.find((known) => known.id === id);
+  if (record === undefined) return numbered(1);
+  return record.name !== '' ? record.name : numbered(versionPlace(versions, id));
 }

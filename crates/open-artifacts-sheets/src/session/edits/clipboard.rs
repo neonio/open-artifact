@@ -1,7 +1,6 @@
 //! Copied cells pasted, cells moved, and cells filled from others.
 //!
-//! Kinds: pasteCopiedCells, pasteValuesOfCopiedCells, pasteCellsOfAnotherProgram, pasteValuesOfCells, moveCells,
-//! fillCells.
+//! Kinds: pasteCopiedCells, pasteValuesOfCopiedCells, pasteCellsOfAnotherProgram, moveCells, fillCells.
 //!
 //! `pasteCopiedCells` pastes a copy the page took with `readCellsToCopy` (`copiedCellsAsText`, `copied_cells.rs`)
 //! into the cells selected, from their top left:
@@ -21,7 +20,7 @@
 //!   the copy did (`typing::formula::moved`). A dropdown's option stays one when the sheet has a dropdown with it
 //!   (whose label it takes), else it is its label as text.
 //! - The formats of the cells pasted over are taken away, then the copy's are set, a dropdown's only where the
-//!   sheet has that dropdown; colors (fills, fonts') only when they are pasted (`copiedColors`).
+//!   sheet has that dropdown, colors (fills, fonts') and all.
 //! - A paste, a move or a fill that leaves more cells of dropdowns holding none of their options than there were
 //!   refuses once its operations are applied (`cellOfDropdownHoldsNoOption`, `edits::options_kept`).
 //! - Formulas pasted with many words of their own are shown to the person first, as typed ones are
@@ -36,8 +35,6 @@
 //!   formats and no other format. Without values (`notWritten`), or with values not of the copy, the copy is not
 //!   read.
 //! - `pasteCellsOfAnotherProgram` pastes cells another program put on the clipboard (`clipboard/another_program.rs`).
-//! - `pasteValuesOfCells` copies cells and pastes their values at once, from a cell's top left, on any sheet: the
-//!   empty rows and columns at the end of their sheet too. The formulas waiting for `calculate` are worked out first.
 //! - `moveCells` moves a block of cells (one block: `rowNotNamedInTheWay` for rows out of view in it) to a cell's
 //!   top left, on any sheet, growing it as a paste does: what they hold, their formats (those of the cells landed on
 //!   taken away), and the tables all on the block (deleted, moved to another sheet). Formulas anywhere naming cells
@@ -64,13 +61,13 @@ use crate::ids::{self, split_id, Axis, Bases, IdRun, LineId};
 use crate::locale::{self, Locale};
 use crate::number_format::{names, Kind, NumberFormat};
 use crate::session::place::Place;
-use crate::session::reads::clipboard::{copied, copied_formats, spilled_values, value_input, CellsBetween};
+use crate::session::reads::clipboard::{copied_formats, spilled_values, value_input};
 use crate::typing::{formula, unseen, were_shown, TextThatNoCellShows};
 use crate::workbook::grid::CellForm;
 use crate::workbook::formats::{read_format, sorted_runs, write_format, Leaf};
 use crate::workbook::layout::{written, CellIds};
 use crate::workbook::load::{CellToSet, CellsToFormat, Op};
-use crate::workbook::objects::{shown_cell_table, CellTable, CellTableToSet, RowsOfACellTable};
+use crate::workbook::objects::{shown_cell_table, CellTable, CellTableToSet, PickedOption, RowsOfACellTable};
 use crate::workbook::{rich, Input, Sheet, Workbook};
 
 mod another_program;
@@ -94,7 +91,6 @@ pub enum Edit {
     PasteCopiedCells(PasteCopiedCells),
     PasteValuesOfCopiedCells(PasteValuesOfCopiedCells),
     PasteCellsOfAnotherProgram(PasteCellsOfAnotherProgram),
-    PasteValuesOfCells(PasteValuesOfCells),
     MoveCells(MoveCells),
     FillCells(FillCells),
 }
@@ -109,20 +105,11 @@ pub struct Selected {
     other_column: String,
 }
 
-/// Whether a copy's colors (of fills and fonts) are pasted, or are not yet.
-#[derive(Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum CopiedColors {
-    ArePasted,
-    AreNotPastedYet,
-}
-
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct PasteCopiedCells {
     selected: Selected,
     copied_cells_as_text: String,
-    copied_colors: CopiedColors,
     /// The rows a copy may land in when rows out of view are in its way.
     #[serde(default)]
     may_land_in: Option<Vec<IdRun>>,
@@ -170,12 +157,6 @@ impl Edit {
         }
     }
 
-    /// Whether the edit pastes the values cells have now (`pasteValuesOfCells`): formulas waiting for `calculate` are
-    /// worked out first.
-    pub fn measures_values(&self) -> bool {
-        matches!(self, Edit::PasteValuesOfCells(_))
-    }
-
     /// Whether the edit copies cells of the sheet as they are (a fill, a move): it reads the cells arrays fill.
     pub fn copies_cells(&self) -> bool {
         matches!(self, Edit::FillCells(_) | Edit::MoveCells(_))
@@ -193,15 +174,6 @@ impl Values {
             }
         })
     }
-}
-
-/// The values of cells copied and pasted at once, from a cell's top left (on any sheet).
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct PasteValuesOfCells {
-    cells: CellsBetween,
-    to_sheet_id: String,
-    to_top_left: CellIds,
 }
 
 /// Cells selected moved, with what they hold and their formats, to a cell's top left (on any sheet).
@@ -268,7 +240,6 @@ pub fn read(edit: &Json) -> Option<Edit> {
             let edit = PasteCellsOfAnotherProgram::deserialize(&fields).ok()?;
             edit.reads().then_some(Edit::PasteCellsOfAnotherProgram(edit))
         }
-        "pasteValuesOfCells" => Some(Edit::PasteValuesOfCells(PasteValuesOfCells::deserialize(&fields).ok()?)),
         "moveCells" => {
             let edit = MoveCells::deserialize(&fields).ok()?;
             let reads = runs_read(&edit.cells.rows) && edit.may_land_in.as_deref().is_none_or(runs_read);
@@ -290,7 +261,8 @@ pub fn read(edit: &Json) -> Option<Edit> {
 pub fn make(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, Refused> {
     let made = match edit {
         Edit::PasteCopiedCells(edit) => {
-            let how = What::Cells { colors: edit.copied_colors == CopiedColors::ArePasted };
+            // Colors and all.
+            let how = What::Cells { colors: true };
             let copy = CopiedCells::read(&edit.copied_cells_as_text);
             paste(workbook, &edit.selected, edit.may_land_in.as_deref(), copy, how, None, context)
         }
@@ -304,26 +276,6 @@ pub fn make(workbook: &Workbook, edit: Edit, context: &Context) -> Result<Made, 
             let (copy, looks) = edit.copy(locale).unzip();
             let how = What::Cells { colors: true };
             paste(workbook, &edit.selected, edit.may_land_in.as_deref(), copy, how, looks.as_ref(), context)
-        }
-        Edit::PasteValuesOfCells(edit) => {
-            // The cell pasted from is looked for first, then the cells copied.
-            let s = workbook.sheet_index(&edit.to_sheet_id).ok_or(Refused::Because("unknownSheet"))?;
-            let sheet = &workbook.sheets[s];
-            let line = |id: &str, axis: &Axis, refusal| {
-                workbook.bases.parse(id).filter(|&l| axis.position(l).is_some()).ok_or(Refused::Because(refusal))
-            };
-            let row = line(&edit.to_top_left.r, &sheet.rows, "unknownRow")?;
-            line(&edit.to_top_left.c, &sheet.columns, "unknownColumn")?;
-            // The cells are copied whole: the empty rows and columns at the end of their sheet are pasted too.
-            let copied = copied(workbook, &edit.cells, &[], true).map_err(Refused::Because)?;
-            let copy = copied.copy.and_then(|copy| values_copy(copy, copied.values));
-            let selected = Selected {
-                sheet_id: edit.to_sheet_id,
-                rows: vec![IdRun { base: workbook.bases.name(row.base).to_owned(), first: row.n, count: 1 }],
-                one_column: edit.to_top_left.c.clone(),
-                other_column: edit.to_top_left.c,
-            };
-            paste(workbook, &selected, None, copy, What::Values, None, context)
         }
         Edit::MoveCells(edit) => move_cells(workbook, &edit, context),
         Edit::FillCells(edit) => fill_cells(workbook, &edit, context),
@@ -827,6 +779,9 @@ fn move_cells(workbook: &Workbook, edit: &MoveCells, context: &Context) -> Resul
             Input::DropdownOption { option_id, label } => {
                 let option = CopiedInput::DropdownOption { option_id: option_id.clone(), label: label.clone() };
                 pasted_input(&grown, t, &option, 0, 0)?
+            }
+            Input::DropdownOptions { options } => {
+                pasted_input(&grown, t, &CopiedInput::DropdownOptions { options: options.clone() }, 0, 0)?
             }
             input => input.clone(),
         };
@@ -1778,6 +1733,7 @@ fn weight(input: &Input) -> usize {
         Input::Number { .. } | Input::Boolean { .. } => 0,
         Input::Text { value } => value.len(),
         Input::DropdownOption { label, .. } => label.len(),
+        Input::DropdownOptions { options } => options.iter().map(|o| o.label.len()).sum(),
         Input::Formula { formula } => {
             let references: usize =
                 formula.references.iter().map(|r| if matches!(r, Reference::Cell { .. }) { 164 } else { 256 }).sum();
@@ -1822,7 +1778,7 @@ fn covered_cells(workbook: &Workbook, sheet: &Sheet) -> HashSet<(usize, usize)> 
 /// Whether a copied cell control is pasted: a checkbox is, a dropdown when the sheet has it.
 fn control_kept(sheet: &Sheet, control: &Json) -> bool {
     match control["dropdownId"].as_str() {
-        Some(id) => sheet.dropdowns.values().any(|(dropdown_id, _)| dropdown_id == id),
+        Some(id) => sheet.dropdowns.values().any(|(dropdown_id, ..)| dropdown_id == id),
         None => true,
     }
 }
@@ -1836,6 +1792,7 @@ fn pasted_input(workbook: &Workbook, s: usize, input: &CopiedInput, rows: i64, c
         CopiedInput::Boolean { value } => Input::Boolean { value: *value },
         CopiedInput::Formula { text } => Input::Formula { formula: moved_formula(workbook, s, text, rows, columns)? },
         CopiedInput::DropdownOption { option_id, label } => option_pasted(&workbook.sheets[s], option_id, label)?,
+        CopiedInput::DropdownOptions { options } => options_pasted(&workbook.sheets[s], options)?,
         CopiedInput::User { .. } | CopiedInput::Users { .. } | CopiedInput::RichText { .. } => people_or_looks(input),
         CopiedInput::FormulaByOffsets { .. } => unreachable!("a formula by offsets lands on its cell"),
     })
@@ -1855,6 +1812,20 @@ fn option_pasted(sheet: &Sheet, option_id: &str, label: &str) -> Result<Input, R
     })
 }
 
+/// What several options pasted or filled give a cell: when the sheet has all of them, those options in the
+/// order of its dropdowns with their labels there (each id well formed); else the text they read as.
+fn options_pasted(sheet: &Sheet, options: &[PickedOption]) -> Result<Input, Refused> {
+    let picked = sheet.picked_in_order(options);
+    if !picked.iter().all(|p| p.option.is_some()) {
+        return Ok(Input::Text { value: sheet.picked_text(options) });
+    }
+    if !picked.iter().all(|p| is_option_id(p.option_id)) {
+        return Err(Refused::Because("idNotWellFormed"));
+    }
+    let options = picked.iter().map(|p| PickedOption { option_id: p.option_id.to_owned(), label: p.label.to_owned() });
+    Ok(Input::DropdownOptions { options: options.collect() })
+}
+
 /// What a copied value gives the cell it is pasted on (a position of the sheet, or past its end): a text one of the
 /// options of the cell's dropdown reads as (by its label in any case, as it is or trimmed) is that option.
 fn pasted_value(sheet: &Sheet, (r, c): (usize, usize), input: &CopiedInput) -> Result<Input, Refused> {
@@ -1863,7 +1834,18 @@ fn pasted_value(sheet: &Sheet, (r, c): (usize, usize), input: &CopiedInput) -> R
         CopiedInput::Boolean { value } => Input::Boolean { value: *value },
         CopiedInput::Text { value } => {
             let place = sheet.rows.line(r).zip(sheet.columns.line(c));
-            let options = place.and_then(|place| crate::typing::dropdown_of(sheet, place));
+            // A dropdown that allows several takes the options the text names between commas.
+            let given = place.and_then(|place| crate::typing::dropdown_given(sheet, place));
+            if let Some((options, true)) = given {
+                return Ok(match crate::workbook::objects::options_named(options, true, value) {
+                    Some(input) if !crate::typing::option_ids(&input).all(is_option_id) => {
+                        return Err(Refused::Because("idNotWellFormed"))
+                    }
+                    Some(input) => input,
+                    None => Input::Text { value: value.clone() },
+                });
+            }
+            let options = given.map(|(options, _)| options);
             let text = value.to_lowercase();
             let option = options.and_then(|options| {
                 let by = |t: &str| options.iter().find(|o| o.label.to_lowercase() == t);

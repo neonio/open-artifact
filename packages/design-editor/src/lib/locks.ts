@@ -13,6 +13,7 @@
  * Copies never carry a lock.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import { applySplices, attributeValue, parseStyle, parseTemplate, resolveElement, serializeStyle, setAttribute, type HtmlElement, type Splice, type StylePatch, type TemplateModel } from '@openartifactsai/dc';
 import type { Address, BoardOp } from './ops.ts';
 
@@ -20,13 +21,13 @@ import type { Address, BoardOp } from './ops.ts';
 export const LOCK_ATTRIBUTE = 'data-locked';
 
 /** Toast when an edit is refused because something is locked. */
-export const LOCKED_MESSAGE = 'Locked: unlock first.';
+export const LOCKED_MESSAGE = uiText('Locked: unlock first.');
 /** Why a control is disabled because the selection is locked. */
-export const LOCKED_REASON = 'Locked: unlock first';
+export const LOCKED_REASON = uiText('Locked: unlock first');
 /** Toast when nothing selected can be locked. */
-export const UNLOCKABLE_MESSAGE = 'This can’t be locked.';
+export const UNLOCKABLE_MESSAGE = uiText('This can\u2019t be locked.');
 /** Why Lock is disabled when nothing selected can be locked. */
-export const UNLOCKABLE_REASON = 'This can’t be locked';
+export const UNLOCKABLE_REASON = uiText('This can\u2019t be locked');
 
 /**
  * Why Delete is disabled by locks, or `null`. Canvas objects (artboards,

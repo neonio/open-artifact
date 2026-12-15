@@ -109,6 +109,15 @@ export function supportsEncoderAttempt(plan: EncoderCheck, options: Partial<Enco
 export interface EncoderMemory {
   preferred: EncoderAttempt;
   softwareOnRetry: boolean;
+  /** The last video was made again because it came out short; the next one is not. */
+  redidShort?: boolean;
+  /** The last try, in software, made the last video: the next one starts with it. */
+  keptSoftware?: boolean;
+  /** An encoder once stopped part way in view: a quality Baseline set-up is tried strictly from then on. */
+  pastStuck?: boolean;
 }
+
+/** The set-up a stopped encoder is followed by once more, and which then makes its frames strictly. */
+export const isQualityBaseline = (attempt: EncoderAttempt): boolean => attempt.baseline === true && attempt.latencyMode === 'quality';
 
 export const newEncoderMemory = (): EncoderMemory => ({ preferred: FIRST_ATTEMPT, softwareOnRetry: false });

@@ -43,6 +43,7 @@ export const FONT_PANEL_WORDS = {
   original: 'Original',
   builtinGroup: 'Built-in',
   googleGroup: 'Google Fonts',
+  allGroup: 'All fonts',
   rows: {
     head: 'Headline',
     text: 'Text',
@@ -58,6 +59,23 @@ export const FONT_PANEL_WORDS = {
   glyphFallbackRestore: 'Some letters in this video aren’t in its fonts, so it now shows in system fonts. Change the word back to get them back.',
   googleFamilyLimit: (most: number): string =>
     `This video already uses ${most} Google Fonts families, the most it can load. Pick a built-in font, or a Google font that isn’t greyed out.`,
+} as const;
+
+/** A line's Font, under Text styles. */
+export const LINE_FONT_WORDS = {
+  label: 'Font',
+  original: 'Original',
+  inAnimation: 'In this animation',
+  allFonts: 'All fonts',
+  slots: { display: 'Headline', sans: 'Sans-serif', serif: 'Serif', mono: 'Monospace' } satisfies Record<FontSlot, string>,
+  pickLimit: (most: number): string =>
+    `This animation already has as many fonts picked for single lines of text as it allows (${most}). To use this one, set every line in one of those fonts back to Original, or use “Reset all changes” in Properties.`,
+  familiesFull: (most: number): string => `This animation already uses ${most} Google Fonts families, the most it can load. Pick a font that isn’t greyed out.`,
+  couldNotLoad: (font: string): string => `${font} (couldn’t load)`,
+  refused: {
+    letters: 'This animation has letters the built-in fonts don’t include. Ask the agent to change the font.',
+    own: 'This animation uses its own font file. Ask the agent to change the font.',
+  },
 } as const;
 
 /** What the panel tells a person of families that could not be shown. */

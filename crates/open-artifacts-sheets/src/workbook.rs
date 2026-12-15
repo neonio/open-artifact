@@ -11,6 +11,7 @@ pub mod load;
 pub mod named_ranges;
 pub mod objects;
 pub mod protections;
+pub mod rebuild;
 pub mod reorder;
 pub mod rich;
 pub(crate) mod snapshot;
@@ -38,6 +39,9 @@ pub enum Input {
     /// An option of a dropdown: the cell reads as the option's label now, or as this one when the option is gone.
     #[serde(rename_all = "camelCase")]
     DropdownOption { option_id: String, label: String },
+    /// Several options of a dropdown that allows several (format 58): the cell reads as their labels now (as
+    /// held, for one gone), in the order of the sheet's dropdowns, joined by `, `.
+    DropdownOptions { options: Vec<objects::PickedOption> },
     /// A person (`workbook/rich.rs`): the cell reads as their label.
     #[serde(rename_all = "camelCase")]
     User { user_id: String, label: String },
@@ -98,7 +102,8 @@ pub struct Sheet {
     pub is_hidden: bool,
     pub row_groups: BTreeMap<layout::IdKey, (String, layout::Group)>,
     pub column_groups: BTreeMap<layout::IdKey, (String, layout::Group)>,
-    pub dropdowns: BTreeMap<layout::IdKey, (String, Vec<objects::DropdownOption>)>,
+    /// The sheet's dropdowns by id: the id as written, the options, and whether a cell may hold several of them.
+    pub dropdowns: BTreeMap<layout::IdKey, (String, Vec<objects::DropdownOption>, bool)>,
     pub conditional_formats: BTreeMap<layout::IdKey, (String, objects::ConditionalFormat)>,
     pub cell_tables: BTreeMap<layout::IdKey, (String, objects::CellTable)>,
     pub named_views: BTreeMap<layout::IdKey, (String, objects::NamedView)>,
@@ -610,6 +615,15 @@ impl Workbook {
                 contents.value = Some(ValueContents::Text(label.clone()));
                 contents.dropdown_option = option.cloned();
             }
+            // Several options read as their labels joined, and are told in the dropdown's order.
+            Input::DropdownOptions { options } => {
+                let picked = sheet.picked_in_order(options);
+                let text = sheet.picked_text(options);
+                contents.text_is_edited_after_the_mark = !crate::edited::has_a_dropdown(sheet, (r, c))
+                    && crate::edited::text_is_edited_after_the_mark(&text, locale);
+                contents.value = Some(ValueContents::Text(text));
+                contents.dropdown_options = Some(picked.iter().filter_map(|p| p.option.cloned()).collect());
+            }
             // People and text with looks are edited as their text is, after a `'` when it would read otherwise.
             Input::User { .. } | Input::Users { .. } | Input::RichText { .. } => {
                 let text = cell.input.reads_as_text();
@@ -650,6 +664,7 @@ impl Workbook {
             Input::DropdownOption { option_id, label } => {
                 Value::Text(sheet.dropdown_option(option_id).map_or(label, |o| &o.label).as_str().into())
             }
+            Input::DropdownOptions { options } => Value::Text(sheet.picked_text(options).as_str().into()),
             // People and text with looks show their text.
             input => Value::Text(input.reads_as_text()?.as_str().into()),
         };
@@ -682,7 +697,11 @@ impl Workbook {
             }
         }
         cells.sort_unstable_by_key(|(at, _)| *at);
-        (cells.into_iter().map(|(_, cell)| cell).collect(), spilled)
+        let placed = |((_, c), mut cell): ((usize, usize), CellContents)| {
+            cell.column_position = c;
+            cell
+        };
+        (cells.into_iter().map(placed).collect(), spilled)
     }
 
     /// The empty cells the arrays of a sheet fill, by their places (row, column) in order: the formula each comes
@@ -870,6 +889,9 @@ pub struct CellContents {
     /// The option a cell of a dropdown holds (told before how it shows).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub dropdown_option: Option<objects::DropdownOption>,
+    /// The options a cell holds when it holds several, in the dropdown's order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dropdown_options: Option<Vec<objects::DropdownOption>>,
     /// How the cell shows its number or text, when it has a number format (or its formula brings one).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<crate::shown::ShownValue>,
@@ -884,6 +906,9 @@ pub struct CellContents {
     /// The formula calls RAND or RANDBETWEEN.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub draws_random_numbers: bool,
+    /// The place of the cell's column in its sheet, as packed blocks number columns (not written).
+    #[serde(skip)]
+    pub column_position: usize,
 }
 
 impl CellContents {
@@ -902,7 +927,9 @@ impl CellContents {
             links_to: None,
             spill: None,
             draws_random_numbers: false,
+            column_position: 0,
             dropdown_option: None,
+            dropdown_options: None,
         }
     }
 }

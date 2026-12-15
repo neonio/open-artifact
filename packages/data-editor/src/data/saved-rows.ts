@@ -4,6 +4,7 @@
  * laid over what was read, so the source's rows follow without reading the store again.
  */
 
+import { uiText } from '../i18n/locale.ts';
 import type { DbCapability, DbChangeEvent, JsonRecord } from '@openartifactsai/runtime';
 import {
   SAVED_ROWS_FIRST_ANSWER_MS,
@@ -50,20 +51,20 @@ const idOf = (path: string): string => path.slice(path.lastIndexOf('/') + 1);
 const NO_STORE: LoadResult = {
   ok: false,
   kind: 'failed',
-  message: 'This view has no store, so saved rows can’t be read here.',
+  message: uiText('This view has no store, so saved rows can\u2019t be read here.'),
   wording: { code: 'savedRowsUnavailable' },
 };
 const STORE_SILENT: LoadResult = {
   ok: false,
   kind: 'failed',
-  message: 'The store didn’t answer in time.',
+  message: uiText('The store didn\u2019t answer in time.'),
   wording: { code: 'savedRowsSilent' },
   timedOut: true,
 };
 const STORE_FAILED: LoadResult = {
   ok: false,
   kind: 'failed',
-  message: 'Couldn’t read the saved rows.',
+  message: uiText('Couldn\u2019t read the saved rows.'),
   wording: { code: 'savedRowsFailed' },
 };
 

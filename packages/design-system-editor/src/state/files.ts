@@ -17,6 +17,7 @@
  */
 
 import { create } from 'zustand';
+import { autoMerge, mergeTokensText } from '../lib/merge.ts';
 import { stripUsageBlock } from '@openartifactsai/design-system-core';
 
 /** The server's record of one file. */
@@ -103,8 +104,8 @@ export interface FilesState {
   listing: Record<string, ListedFile>;
   server: Record<string, string>;
   texts: Record<string, string | null>;
-  /** Paths being read right now (lazy loading). */
-  reading: Record<string, true>;
+  /** The exact listing entries being read, including the selected version. */
+  reading: Record<string, ListedFile>;
   undo: HistoryEntry[];
   redo: HistoryEntry[];
   save: SaveState;
@@ -115,12 +116,12 @@ export interface FilesState {
   preview: number | null;
 
   /** Initial load. */
-  load(input: { title: string; readOnly: boolean; listing: Record<string, ListedFile>; server: Record<string, string> }): void;
+  load(input: { opening?: boolean; title: string; readOnly: boolean; listing: Record<string, ListedFile>; server: Record<string, string> }): void;
   fail(message: string): void;
   /** Edits one or more files as one undo step. */
   edit(changes: Record<string, string | null>, key?: string): void;
-  undoStep(): void;
-  redoStep(): void;
+  undoStep(): HistoryResult;
+  redoStep(): HistoryResult;
   setSave(save: SaveState): void;
   /**
    * Records what the server now holds (after a read, a save or a remote
@@ -130,7 +131,54 @@ export interface FilesState {
   acknowledge(files: Record<string, AckFile>): void;
   addConflict(conflict: Conflict): void;
   resolveConflict(path: string): void;
-  setReading(path: string, reading: boolean): void;
+  setReading(path: string, reading: ListedFile | null): void;
+}
+
+type HistoryResult = 'applied' | 'skipped' | 'empty';
+
+/** Replay only the part of a file an edit changed. A save receipt may have
+ * updated lastChange and someone else may have edited a different line or
+ * token. A collision in any file makes the whole command unsafe to replay. */
+function replay(texts: FilesState['texts'], entry: HistoryEntry, redo: boolean): FilesState['texts'] | null {
+  const next = { ...texts };
+  for (const { path, before, after } of entry.changes) {
+    const base = (redo ? before : after) ?? null;
+    const wanted = (redo ? after : before) ?? null;
+    const current = texts[path] ?? null;
+    if (base === wanted) continue;
+    if (base === current) {
+      // A new file can already be on disk or in a pending write. Keep the
+      // deletion explicit so an arriving receipt cannot bring the file back.
+      next[path] = wanted;
+    } else if (current === null || base === null || wanted === null || current === wanted) {
+      return null;
+    } else if (path === 'design-system.json' || path === 'tokens.json') {
+      const combined = mergeTokensText(base, wanted, current);
+      if (!combined || combined.conflicts.length) return null;
+      next[path] = combined.text;
+    } else {
+      const combined = autoMerge(path, base, wanted, current);
+      if (!combined) return null;
+      next[path] = combined.text;
+    }
+  }
+  return next;
+}
+
+function step(state: FilesState, set: (patch: Partial<FilesState>) => void, redo: boolean): HistoryResult {
+  const take = redo ? state.redo : state.undo;
+  const entry = take.at(-1);
+  if (!entry || state.readOnly || state.preview !== null) return 'empty';
+  const texts = replay(state.texts, entry, redo);
+  const rest = take.slice(0, -1);
+  if (!texts) {
+    set(redo ? { redo: rest } : { undo: rest });
+    return 'skipped';
+  }
+  const stacks = redo ? { undo: [...state.undo, { ...entry, at: 0 }], redo: rest }
+    : { undo: rest, redo: [...state.redo, entry] };
+  set({ texts, ...stacks, edits: state.edits + 1 });
+  return 'applied';
 }
 
 export const useFiles = create<FilesState>()((set, get) => ({
@@ -150,10 +198,10 @@ export const useFiles = create<FilesState>()((set, get) => ({
   edits: 0,
   preview: null,
 
-  load({ title, readOnly, listing, server }) {
+  load({ title, readOnly, listing, server, opening }) {
     const texts: Record<string, string> = {};
     for (const [path, text] of Object.entries(server)) texts[path] = fromDisk(path, text);
-    set({ status: 'ready', title, readOnly, listing, server, texts, save: readOnly ? 'readonly' : 'saved' });
+    set({ status: opening ? 'loading' : 'ready', title, readOnly, listing, server, texts, save: readOnly ? 'readonly' : 'saved' });
   },
 
   fail(message) {
@@ -175,7 +223,8 @@ export const useFiles = create<FilesState>()((set, get) => ({
     const now = Date.now();
     const last = state.undo[state.undo.length - 1];
     let undo: HistoryEntry[];
-    if (key && last?.key === key && now - last.at < COALESCE_MS) {
+    if (key && last?.key === key && now - last.at < COALESCE_MS
+        && last.changes.every(({ path, after }) => after === state.texts[path])) {
       // Merge: keep the first `before` of each path.
       const merged = [...last.changes];
       for (const change of list) {
@@ -191,24 +240,11 @@ export const useFiles = create<FilesState>()((set, get) => ({
   },
 
   undoStep() {
-    const state = get();
-    const entry = state.undo[state.undo.length - 1];
-    if (!entry || state.readOnly) return;
-    const texts = { ...state.texts };
-    for (const change of entry.changes) {
-      if (change.before === undefined) delete texts[change.path];
-      else texts[change.path] = change.before;
-    }
-    set({ texts, undo: state.undo.slice(0, -1), redo: [...state.redo, entry], edits: state.edits + 1 });
+    return step(get(), set, false);
   },
 
   redoStep() {
-    const state = get();
-    const entry = state.redo[state.redo.length - 1];
-    if (!entry || state.readOnly) return;
-    const texts = { ...state.texts };
-    for (const change of entry.changes) texts[change.path] = change.after;
-    set({ texts, redo: state.redo.slice(0, -1), undo: [...state.undo, { ...entry, at: 0 }], edits: state.edits + 1 });
+    return step(get(), set, true);
   },
 
   setSave(save) {
@@ -248,11 +284,18 @@ export const useFiles = create<FilesState>()((set, get) => ({
 
   setReading(path, reading) {
     const next = { ...get().reading };
-    if (reading) next[path] = true;
+    if (reading) next[path] = reading;
     else delete next[path];
     set({ reading: next });
   },
 }));
+
+/** Finish a drag or a field edit. A subsequent command starts its own undo step. */
+export function finishEdit(key: string): void {
+  const { undo } = useFiles.getState();
+  const last = undo.at(-1);
+  if (last?.key === key) useFiles.setState({ undo: [...undo.slice(0, -1), { changes: last.changes, at: 0 }] });
+}
 
 /** Paths whose working copy differs from the server (excluding generated files). */
 export function dirtyPaths(state: Pick<FilesState, 'texts' | 'server' | 'listing'>): string[] {

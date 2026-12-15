@@ -5,10 +5,11 @@
  * playhead there; Escape, or losing the pointer, puts the card back.
  */
 
-import type { PointerEvent } from 'react';
+import { videoFlags } from '../host/flags.ts';
+import type { MouseEvent, PointerEvent } from 'react';
 import { create } from 'zustand';
-import { TIMELINE_SETTINGS, isVideoSceneId } from '@openartifactsai/motion-core';
 import { seekTo } from '../engine/actions.ts';
+import { pickScene } from './scene-pick.ts';
 import type { LaneContext } from './lanes.ts';
 import { moveSceneToPlace } from './move-scene.ts';
 import { mayMoveToOwnRow, moveToOwnRow } from './own-row.ts';
@@ -37,18 +38,34 @@ export const useSceneDrag = create<{ drag: SceneDrag | null }>()(() => ({ drag: 
 
 export const cancelSceneDrag = (): void => useSceneDrag.setState({ drag: null });
 
-/** The card can be dragged: a video scene, while scenes can be moved and the page can write. */
-export const draggableScene = (span: PartSpan, writable: boolean): boolean => TIMELINE_SETTINGS.move && writable && span.key !== null && isVideoSceneId(span.key);
+/** The card can be dragged: while scenes can be moved and the page can write. */
+export const draggableScene = (span: PartSpan, writable: boolean): boolean => videoFlags().moveScenes && writable && span.key !== null;
 
 /** Controls on or over the card keep their own presses: its menu button, its ends, and anything drawn from it elsewhere. */
 const CARD_CONTROLS = 'button, input, a, [role="slider"], [role="menu"], [role="menuitem"], [role="dialog"]';
 
 /** The press landed on the card itself, not on a control in it or on something it renders elsewhere (a menu). */
-function pressedOnCard(event: PointerEvent<HTMLDivElement>): boolean {
+function pressedOnCard(event: PointerEvent<HTMLDivElement> | MouseEvent<HTMLDivElement>): boolean {
   const target = event.target;
   if (!(target instanceof Element) || !event.currentTarget.contains(target)) return false;
   const control = target.closest(CARD_CONTROLS);
   return control === null || !event.currentTarget.contains(control) || control === event.currentTarget;
+}
+
+/** Goes to the point of the scene that was pressed, and picks the scene. */
+function seekAndPick(span: PartSpan, x: number, card: HTMLElement): void {
+  seekTo(span.start + shareAcross(x, card.getBoundingClientRect()) * span.dur);
+  pickScene(span.key ?? `#${span.index}`);
+}
+
+/** A card that can't be dragged: a click goes to that point of the scene and picks it. */
+export function sceneClickHandlers(span: PartSpan) {
+  return {
+    onClick(event: MouseEvent<HTMLDivElement>): void {
+      if (event.button !== 0 || !pressedOnCard(event)) return;
+      seekAndPick(span, event.clientX, event.currentTarget);
+    },
+  };
 }
 
 export function sceneDragHandlers(span: PartSpan, context: LaneContext) {
@@ -74,7 +91,7 @@ export function sceneDragHandlers(span: PartSpan, context: LaneContext) {
       cancelSceneDrag();
       if (drag.key !== span.key) return;
       if (!drag.moving) {
-        seekTo(span.start + shareAcross(event.clientX, event.currentTarget.getBoundingClientRect()) * span.dur);
+        seekAndPick(span, event.clientX, event.currentTarget);
         return;
       }
       if (drag.ownRow) moveToOwnRow(drag.from);

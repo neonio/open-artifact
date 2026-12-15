@@ -76,6 +76,7 @@ describe('app roles', () => {
       const view = (await (await app.fetch(`/api/open-artifacts.artifact?id=${board.id}`, { cookie: as })).json()) as ArtifactView & { bytes: number };
       assert.equal(view.role, role);
       assert.equal(view.bytes, 0);
+      assert.deepEqual((view as { permissions?: unknown }).permissions, { ask: role === 'owner', export: true });
       const boot = (await (await app.fetch(`/api/open-artifacts.artifacts.boot?id=${board.id}`, { cookie: as })).json()) as ShellBoot;
       assert.equal(boot.cloud?.role, role);
     }
@@ -126,6 +127,8 @@ describe('app roles', () => {
     await app.catalog.setArtifactSettings(board.id, { viewersCanExport: false });
     await app.catalog.setArtifactSettings(open.id, { viewersCanExport: false });
     app.ctx.access.invalidate();
+    const detail = await app.fetch(`/api/open-artifacts.artifact?id=${board.id}`, { cookie: vic.cookie });
+    assert.deepEqual(((await detail.json()) as { permissions: unknown }).permissions, { ask: false, export: false });
     for (const as of [ada.cookie, eve.cookie, cam.cookie, guestCookieHeader]) assert.equal(await status(`/api/open-artifacts.artifact.archive?id=${board.id}`, as), 200);
     assert.equal(await status(`/api/open-artifacts.artifact.archive?id=${board.id}`, vic.cookie), 403);
     assert.equal(await status(`/api/open-artifacts.artifact.archive?id=${open.id}`, undefined), 403);

@@ -7,10 +7,11 @@
  * DOM-free; the editor follows the links and draws the cards.
  */
 
-import { artifactAddress, artifactAddressParts, ELEMENT_ANCHOR_PREFIX, elementAnchor, elementAnchorId, linkSubtitle, linkTitle, sanitizeShortLabel } from './links.ts';
+import { artifactAddress, artifactAddressParts, boardPageAnchorId, ELEMENT_ANCHOR_PREFIX, elementAnchor, elementAnchorId, linkSubtitle, linkTitle, sanitizeShortLabel } from './links.ts';
 import { MAX_LINK_TITLE_CHARS, elementPlainText, type BoardElement, type ElementId, type ElementType, type LinkElement } from './schema.ts';
 import { stripInlineMarkers, stripMarkdownLinks, tableColumnIds, tableRowIds } from './table.ts';
 import { MARKDOWN_LINK_PATTERN, TEXT_LINK_PATTERN } from './text/inline-markdown.ts';
+import type { PageId } from './pages.ts';
 
 /** What a card to an element of the same board calls the element's kind. */
 export const ANCHOR_KIND_LABELS: Readonly<Record<ElementType, string>> = {
@@ -66,6 +67,23 @@ export function elementLinkHrefs(element: BoardElement): string[] {
 /** The ids of the elements of the same board an element links to, without repeats. */
 export function anchoredIds(element: BoardElement): ElementId[] {
   return [...new Set(elementLinkHrefs(element).flatMap((href) => elementAnchorId(href) ?? []))];
+}
+
+/** The ids of the pages of the same board an element links to, without repeats. */
+export function linkedPageIds(element: BoardElement): PageId[] {
+  return [...new Set(elementLinkHrefs(element).flatMap((href) => boardPageAnchorId(href) ?? []))];
+}
+
+/**
+ * The page of this board a stored link opens: `#page-<id>`, or the address
+ * of this very board (`here`) at `#page-<id>`. `undefined` for links elsewhere.
+ */
+export function linkedPageId(href: string, here?: string): PageId | undefined {
+  const anchored = boardPageAnchorId(href);
+  if (anchored !== undefined) return anchored;
+  if (here === undefined) return undefined;
+  const parts = artifactAddressParts(href);
+  return parts?.artifact === here ? boardPageAnchorId(parts.place) : undefined;
 }
 
 /**

@@ -62,6 +62,7 @@ export function startScorePass(options: ScorePassOptions): ScorePass {
     origin: passOrigin(context.currentTime, from, rate),
     rate,
     band: sound.score.band ?? null,
+    mix: sound.score.mix ?? null,
     from,
   });
   session.speak(from);
@@ -75,7 +76,7 @@ export function startScorePass(options: ScorePassOptions): ScorePass {
     const { due, next } = dueSounds(sounds, index, from, horizon);
     for (const at of due) {
       const heard = sounds[at];
-      scheduleSound(session.bus, heard.patch, atRate(heard, rate), session.contextTime(heard.at));
+      scheduleSound(session.busFor(heard.patch), heard.patch, atRate(heard, rate), session.contextTime(heard.at));
     }
     index = next;
     if (index >= sounds.length && timer !== null) {

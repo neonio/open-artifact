@@ -6,8 +6,10 @@ import { importPlanSoFar, openImportQuestionIds, columnsQuestionDecides } from '
 import { dataLineNumbers } from './column-readings.ts';
 import { fileLineOfRowNumber } from './picture-lines-and-focus.ts';
 import { importColumnsLeftOut } from './bring-in.ts';
+import { rootFontScale } from '../agent/agent-rows.tsx';
 import { HEADING_FORMAT_ROOM_PX, measureHeadingTextWidth } from './review-in-dialog.tsx';
 import { SCROLLS_AROUND_PICTURE_ATTRIBUTE } from './import-picture.tsx';
+import { scrollByDelta } from '../ui/overlay-scrollbar.tsx';
 import type { ImportOfAFile, ImportPreviewColumn } from '../state/initial-state.ts';
 import type { ImportChangeByHand } from '../state/event-reducer.ts';
 import type { GridOfPage } from '../view/page-view.ts';
@@ -112,7 +114,7 @@ export function ImportRowNumbers(props: ImportRowNumbersProps) {
     if (scroller === null || rowButton.ownerDocument.activeElement !== rowButton) return;
     let { top, bottom } = rowButton.getBoundingClientRect();
     let scrollerBox = scroller.getBoundingClientRect();
-    scroller.scrollBy({
+    scrollByDelta(scroller, {
       top: top < scrollerBox.top ? top - scrollerBox.top : Math.max(0, bottom - scrollerBox.bottom),
     });
   });
@@ -189,11 +191,12 @@ export function ImportHeadingsRow({
   let planSoFar = importPlanSoFar(open);
   let columnsShown = React.useMemo(() => {
     let { plan, preview } = importPlanSoFar(open);
-    let leftOutColumns = new Set<number>(importColumnsLeftOut(open, plan));
+    let leftOutColumns = new Set(importColumnsLeftOut(open, plan));
     return preview.columns.filter(
       ({ columnIndex }) => !leftOutColumns.has(columnIndex) || columnsUnfolded.includes(columnIndex),
     );
   }, [open, columnsUnfolded]);
+  let [fontScale] = React.useState(rootFontScale);
   let headingsRowRef = React.useRef<HTMLDivElement>(null);
   /** A column to focus once its heading is drawn. */
   let focusAfterRef = React.useRef<number | null>(null);
@@ -209,7 +212,7 @@ export function ImportHeadingsRow({
   });
   let firstRow = picture.rowsDrawn.find(({ rowNumber }) => rowNumber === 1);
   if (firstRow === undefined) return null;
-  let canChangeHeadings = !planSoFar.isAwaited && columnsRevealed === null && open.agent.kind !== 'isAsked';
+  let canChangeHeadings = !planSoFar.isAwaited && open.agent.kind !== 'isAsked';
   let formatOfColumn = formatsInThePlay(
     columnsShown.map(({ columnIndex }) => columnIndex),
     {
@@ -251,7 +254,7 @@ export function ImportHeadingsRow({
                 width: width * zoom - 1,
               }} {...{
                 [COLUMN_DRAWN_ATTRIBUTE]: columnNumber - 1,
-              }}><ImportHeadingCell formatInThePlay={formatOfColumn[columnNumber - 1] ?? null} column={column} open={open} isOnlyColumn={columnsShown.length - columnsUnfolded.length === 1} isUncertain={uncertainColumns.has(column.columnIndex)} isNarrow={width < HEADING_FORMAT_ROOM_PX + measureHeadingTextWidth(readingLabelOfColumn(column))} isTabStop={column === columnsShown[0]} onKindsWanted={onKindsWanted} onChangedByHand={canChangeHeadings && !columnsUnfolded.includes(column.columnIndex) ? onChangedByHand : null} /></div>);
+              }}><ImportHeadingCell formatInThePlay={formatOfColumn[columnNumber - 1] ?? null} column={column} open={open} isOnlyColumn={columnsShown.length - columnsUnfolded.length === 1} isUncertain={uncertainColumns.has(column.columnIndex)} isNarrow={width / fontScale < HEADING_FORMAT_ROOM_PX + measureHeadingTextWidth(readingLabelOfColumn(column))} isTabStop={column === columnsShown[0]} onKindsWanted={onKindsWanted} onChangedByHand={canChangeHeadings && !columnsUnfolded.includes(column.columnIndex) ? onChangedByHand : null} /></div>);
     })}</div>;
 }
 export const PICTURE_ORIGIN = {

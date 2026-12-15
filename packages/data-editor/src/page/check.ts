@@ -1,3 +1,4 @@
+import { uiText } from '../i18n/locale.ts';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { DashboardFile, Parameters, UnknownRecord } from '@openartifactsai/data-core';
 import {
@@ -130,12 +131,11 @@ export const CHECK_FIRST_WAIT_MS = 1500;
 export const MAX_CHECK_SOURCES = 300;
 export const CHECK_POLL_MS = 250;
 export const CHECK_SETTLED_HOLD_MS = 1500;
-export const CHECK_WORK_WAIT_MS = 3000;
 
-export const PAGE_NEEDS_FIX_TEXT = 'Something on this page stopped working.';
-export const PAGE_FIXING_TEXT = 'The agent is fixing this page';
-export const AGENT_WORKING_TEXT = 'The agent is working';
-export const ASK_AGENT_LABEL = 'Ask the agent';
+export const PAGE_NEEDS_FIX_TEXT = uiText('Something on this page stopped working.');
+export const PAGE_FIXING_TEXT = uiText('The agent is fixing this page');
+export const AGENT_WORKING_TEXT = uiText('The agent is working');
+export const ASK_AGENT_LABEL = uiText('Ask the agent');
 /** The named request that asks the agent to fix the page. */
 export const FIX_PAGE_REQUEST = 'fixPage';
 
@@ -202,10 +202,13 @@ export interface PageCheckDependencies {
   viewer(): Promise<string | null>;
   wait(ms: number): Promise<void>;
   hidden(): boolean;
+  agentWorking(): boolean;
   put(document: PageCheckDocument | null): Promise<StoreWriteOutcome>;
 }
 
 export interface PageCheckRun {
+  /** On opening a page with no writer, leave only a diagnosis or remove an old one. */
+  opening: boolean;
   now: () => PageCheckProps;
   stale: () => boolean;
   told?: (told: boolean) => void;
@@ -236,18 +239,33 @@ const hasEntryFile = (files: readonly DashboardFile[]): boolean => files.some((f
  * One check after a write: marks "checking" (unless still marked), waits for the page to settle as long as it takes
  * (saying why meanwhile), then writes what it found through `deps.put` (null removes the document).
  */
-export async function runPageCheck({ now, stale, told }: PageCheckRun, state: PageCheckState, deps: PageCheckDependencies): Promise<void> {
+export async function runPageCheck({ now, stale, told, opening }: PageCheckRun, state: PageCheckState, deps: PageCheckDependencies): Promise<void> {
+  let following = !opening;
   const mark = async (status: PageCheckStatus | 'failed' | null, extra: PageCheckFindings = {}): Promise<boolean> => {
     state.marked = status === 'checking';
     const showing = now().showing ?? null;
-    const written =
-      (await deps.put(status === null ? null : { v: 1, status, at: new Date().toISOString(), ...(showing === null ? {} : { showing }), ...extra })) === 'ok';
-    if (!written) state.marked = false;
-    return written;
+    const result = await deps.put(status === null ? null : {
+      v: 1, status, at: new Date().toISOString(),
+      ...(showing === null ? {} : { showing }),
+      ...extra,
+    });
+    if (result === 'ok') return true;
+    state.marked = false;
+    return false;
   };
   try {
-    if ((await deps.viewer()) === null || stale()) return;
-    if (!state.marked) await mark('checking');
+    const viewer = await deps.viewer();
+    if (viewer === null || stale()) return;
+    // A writer joining during the initial load gets progress from then on, even across a pause in its work.
+    let last: PageCheckStatus | undefined = state.marked ? 'checking' : undefined;
+    const progress = async (status: PageCheckStatus): Promise<void> => {
+      following ||= deps.agentWorking();
+      if (following && last !== status) {
+        await mark(status);
+        last = status;
+      }
+    };
+    await progress('checking');
     await deps.wait(CHECK_FIRST_WAIT_MS);
     if (stale()) return;
     if (!hasEntryFile(now().files)) {
@@ -255,23 +273,22 @@ export async function runPageCheck({ now, stale, told }: PageCheckRun, state: Pa
       await mark(null);
       return;
     }
-    let waiting: PageCheckStatus | null = null;
-    let settled = false;
-    while (!stale() && !settled) {
-      const why: PageCheckStatus | null = deps.hidden() ? 'not_shown' : now().settled ? null : 'still_loading';
-      if (why !== null) {
-        if (why !== waiting) await mark(why);
-        waiting = why;
+    const fresh = !state.hadPage;
+    if (opening) state.hadPage = true;
+    if (!following) await progress('checking');
+    while (!stale()) {
+      if (deps.hidden() || !now().settled) {
+        await progress(deps.hidden() ? 'not_shown' : 'still_loading');
         await deps.wait(CHECK_POLL_MS);
-        continue;
+      } else {
+        await deps.wait(CHECK_SETTLED_HOLD_MS);
+        if (now().settled && !deps.hidden()) break;
       }
-      await deps.wait(CHECK_SETTLED_HOLD_MS);
-      settled = now().settled && !deps.hidden();
     }
     if (stale()) return;
     const checked = now().files;
     const again = state.judged === checked;
-    const faults = now().faults.filter((fault) => !state.hadPage || again || fault.kind === 'stopped');
+    const faults = now().faults.filter((fault) => fresh || again || fault.kind === 'stopped');
     state.hadPage = true;
     state.judged = checked;
     const read = now().output;
@@ -289,18 +306,25 @@ export async function runPageCheck({ now, stale, told }: PageCheckRun, state: Pa
       ...(now().unread ?? []).map((dataset): PageCheckSource => ({ kind: 'source', what: 'items_unread', dataset })),
     ].slice(0, MAX_CHECK_SOURCES);
     const page: PageCheckEntry[] = [...faults, ...found];
-    if (page.length === 0) {
+    const hasSources = sources.length > 0;
+    if (!following && !deps.agentWorking()) {
+      // Leave only actionable findings on first open. Never announce an unsolicited check.
+      if (hasSources || page.length) await mark('failed', { page, sources });
+      else await mark(null);
+      return;
+    }
+    if (!page.length) {
       told?.(false);
-      if (sources.length > 0) {
-        await mark('failed', { page, sources });
-        return;
+      if (hasSources) await mark('failed', { page, sources });
+      else if (output === null) await mark(null);
+      else {
+        state.fixable = false;
+        await mark('passed');
       }
-      if (state.fixable && output !== null) state.fixable = false;
-      await mark(output === null ? null : 'passed');
       return;
     }
     state.fixable = found.length > 0 || faults.some((fault) => fault.kind === 'stopped');
-    const written = await mark('failed', { page, ...(sources.length === 0 ? {} : { sources }) });
+    const written = await mark('failed', hasSources ? { page, sources } : { page });
     if (!stale()) told?.(written && faults.length > 0);
   } catch {
     if (stale()) return;
@@ -309,30 +333,11 @@ export async function runPageCheck({ now, stale, told }: PageCheckRun, state: Pa
   }
 }
 
-/** Runs `onWork` once the agent is at work within `ms`, else `onIdle`; the returned function cancels both. */
-export function waitForAgentWork(onWork: () => void, onIdle: () => void, ms = CHECK_WORK_WAIT_MS): () => void {
-  let done = false;
-  let unsubscribe = (): void => {};
-  const finish = (then?: () => void): void => {
-    if (done) return;
-    done = true;
-    unsubscribe();
-    clearTimeout(timer);
-    then?.();
-  };
-  const timer = setTimeout(() => finish(onIdle), ms);
-  unsubscribe = useAgentActivity.subscribe((state) => {
-    if (state.activity === 'working') finish(onWork);
-  });
-  if (done) unsubscribe();
-  else if (useAgentActivity.getState().activity === 'working') finish(onWork);
-  return () => finish();
-}
-
 const PAGE_CHECK_DEPENDENCIES: Omit<PageCheckDependencies, 'put'> = {
   viewer: () => Promise.resolve(getCurrentViewer()?.id ?? null),
   wait,
   hidden: () => document.hidden,
+  agentWorking: () => useAgentActivity.getState().activity === 'working',
 };
 
 type PageCheckPhase = 'begun' | 'working' | null;
@@ -344,9 +349,8 @@ type PageCheckPhase = 'begun' | 'working' | null;
 export function usePageCheck(props: PageCheckProps, graceMs: number): PageCheckResult {
   const latest = useRef(props);
   latest.current = props;
-  const checkedFiles = useRef<readonly DashboardFile[] | null>(null);
+  const input = useRef<{ files: readonly DashboardFile[]; rules: string; opening: boolean } | null>(null);
   const unruledKey = (props.unruled ?? []).map((entry) => `${entry.dataset}\0${entry.filter}\0${entry.what ?? ''}`).join('\u0001');
-  const checkedUnruled = useRef(unruledKey);
   const interrupted = useRef(false);
   const generation = useRef(0);
   const state = useRef(createPageCheckState());
@@ -366,45 +370,34 @@ export function usePageCheck(props: PageCheckProps, graceMs: number): PageCheckR
 
   useEffect(() => {
     if (!props.on) return;
-    const first = checkedFiles.current === null;
-    if (!first && props.files === checkedFiles.current && unruledKey === checkedUnruled.current && !interrupted.current) return;
-    checkedFiles.current = props.files;
-    checkedUnruled.current = unruledKey;
+    const prev = input.current;
+    const same = prev?.files === props.files && prev.rules === unruledKey;
+    if (same && !interrupted.current) return;
+    const opening = prev === null || (same && prev.opening);
+    input.current = { files: props.files, rules: unruledKey, opening };
     interrupted.current = false;
     if (props.files.length === 0) {
-      if (first) clear();
+      if (prev === null) clear();
+      return;
+    }
+    if (flips.current !== props.flips) {
+      // Choosing a draft is a navigation, not a change to the files.
+      state.current = { ...createPageCheckState(), hadPage: true };
+      clear();
       return;
     }
     const mine = ++generation.current;
+    const stale = () => mine !== generation.current;
     let finished = false;
-    const flipped = flips.current !== props.flips;
-    const check = (): void => {
-      setPhase((current) => current ?? 'begun');
-      void runPageCheck(
-        {
-          now: () => latest.current,
-          stale: () => mine !== generation.current,
-          told: (said) => setTold(said && hasPhase.current),
-        },
-        state.current,
-        deps,
-      ).finally(() => {
-        if (mine === generation.current) finished = true;
-      });
-    };
-    const skip = (): void => {
-      finished = true;
-      state.current.hadPage = flipped || hasEntryFile(props.files);
-      clear();
-    };
-    let cancel: (() => void) | undefined;
-    if (flipped) state.current = createPageCheckState();
-    if (first)
-      cancel = waitForAgentWork(check, () => (useAgentActivity.getState().activity === 'unknown' ? check() : skip()));
-    else if (flipped) skip();
-    else check();
+    setPhase((phase) => phase ?? 'begun');
+    void runPageCheck(
+      { opening, stale, now: () => latest.current, told: (said) => setTold(said && hasPhase.current) },
+      state.current,
+      deps,
+    ).finally(() => {
+      if (!stale()) finished = true;
+    });
     return () => {
-      cancel?.();
       interrupted.current = !finished;
       generation.current++;
     };

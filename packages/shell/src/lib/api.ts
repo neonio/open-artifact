@@ -11,8 +11,10 @@ import {
   SITES_ROUTES,
   type ArtifactDetail,
   type ArtifactView,
+  type AskAttachmentResult,
   type AskRequest,
   type AssignArtifactResult,
+  type FoldersResponse,
   type SessionModelsResult,
   type StartSessionResult,
   type HarnessesResponse,
@@ -60,7 +62,7 @@ import {
 } from '@openartifactsai/protocol';
 import { BOOT_TIMEOUT_MS } from '../shell/preboot.ts';
 import type { CloudInfo, ConnectStart, ConnectWait, PublishResult, RemoteInfo, RemotesAnswer } from './publish.ts';
-import { browserEnv, sharedStream, type SharedStreamEnv } from './shared-events.ts';
+import { pageStreamEnv, sharedStream, type StreamEnv } from './shared-events.ts';
 
 /** A failed Library API call: the daemon's `{ code, message, fix? }` and the HTTP status. */
 export class ApiError extends Error {
@@ -124,6 +126,8 @@ export interface OpenResult {
 export interface LibraryApi {
   /** `GET artifacts`: every artifact. */
   artifacts(): Promise<ArtifactView[]>;
+  /** `GET folders`: the folders this person can open. */
+  folders(): Promise<FoldersResponse>;
   /** `GET artifact?id=`: one artifact with its folder size. */
   artifact(id: string): Promise<ArtifactDetail>;
   /** `GET types`: the installed types and their roots. */
@@ -173,6 +177,11 @@ export interface LibraryApi {
   purge(id: string): Promise<{ purged: string }>;
   /** `POST artifacts.ask`: a message to the owner agent. */
   ask(request: AskRequest): Promise<AskResult>;
+  /**
+   * `POST artifacts.attach?id=&name=`: an image for a message of the Ask pane, its bytes; answers the id the message
+   * names it by (`attachments` of {@link LibraryApi.ask} and {@link LibraryApi.start}).
+   */
+  attach(id: string, file: Blob, name: string): Promise<AskAttachmentResult>;
   /** `GET harnesses`: the agent apps and the sessions the daemon knows (`sessions[].live`: online now). */
   harnesses(): Promise<HarnessesResponse>;
   /** `POST artifacts.assign`: the person hands an artifact no session owns to a session online now, or to one the daemon lists as `recent` and wakes. */
@@ -183,7 +192,7 @@ export interface LibraryApi {
    * effort the person picked from {@link Api.sessionModels}. `on.move` (and `assign`'s `move`): the artifact has an
    * owner session, which it leaves.
    */
-  start(id: string, adapter: string, text?: string, on?: { model?: string; effort?: string; move?: boolean }): Promise<StartSessionResult>;
+  start(id: string, adapter: string, text?: string, on?: { model?: string; effort?: string; move?: boolean; attachments?: string[] }): Promise<StartSessionResult>;
   /**
    * `GET harnesses.models?adapter=`: the models a new session of that connected app can run on, with the reasoning
    * efforts each offers. None listed (also by a daemon without the route): the session starts on the app's default.
@@ -395,6 +404,7 @@ export function createLibraryApi(options: LibraryApiOptions = {}): LibraryApi {
       return Array.isArray(out.artifacts) ? out.artifacts : [];
     },
     artifact: (id) => call<ArtifactDetail>(LIBRARY_ROUTES.artifact, { query: { id } }),
+    folders: () => call<FoldersResponse>(LIBRARY_ROUTES.folders),
     async types() {
       const out = await call<Partial<TypesResponse>>(LIBRARY_ROUTES.types);
       return { roots: Array.isArray(out.roots) ? out.roots : [], types: Array.isArray(out.types) ? out.types : [], ...(Array.isArray(out.projects) ? { projects: out.projects } : {}) };
@@ -427,6 +437,10 @@ export function createLibraryApi(options: LibraryApiOptions = {}): LibraryApi {
     },
     purge: (id) => call<{ purged: string }>('artifacts.purge', { body: { id } }),
     ask: (request) => call<AskResult>(LIBRARY_ROUTES.ask, { body: request }),
+    async attach(id, file, name) {
+      const response = await send(url(LIBRARY_ROUTES.attach, { id, name }), { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+      return answerOf<AskAttachmentResult>(response);
+    },
     async harnesses() {
       const out = await call<Partial<HarnessesResponse>>(LIBRARY_ROUTES.harnesses);
       return {
@@ -440,7 +454,14 @@ export function createLibraryApi(options: LibraryApiOptions = {}): LibraryApi {
     assign: (id, session, move) => call<AssignArtifactResult>(LIBRARY_ROUTES.assign, { body: { id, session, ...(move ? { move: true } : {}) } }),
     start: (id, adapter, text, on) =>
       call<StartSessionResult>(LIBRARY_ROUTES.start, {
-        body: { id, adapter, ...(text ? { text } : {}), ...(on?.model ? { model: on.model, ...(on.effort ? { effort: on.effort } : {}) } : {}), ...(on?.move ? { move: true } : {}) },
+        body: {
+          id,
+          adapter,
+          ...(text ? { text } : {}),
+          ...(on?.model ? { model: on.model, ...(on.effort ? { effort: on.effort } : {}) } : {}),
+          ...(on?.move ? { move: true } : {}),
+          ...(on?.attachments?.length ? { attachments: on.attachments } : {}),
+        },
       }),
     async sessionModels(adapter) {
       try {
@@ -533,36 +554,62 @@ export function parseLibraryEvent(data: string): LibraryEvent | null {
 
 /** The constructor {@link subscribeLibraryEvents} uses; tests pass a fake. */
 export type EventSourceLike = new (url: string) => {
+  onopen?: (() => void) | null;
   onmessage: ((event: MessageEvent<string>) => void) | null;
+  onerror?: (() => void) | null;
   close(): void;
 };
 
+/** Where {@link listenLibraryStream} listens, and how; tests pass fakes. */
+export interface LibraryStreamOptions {
+  /** The stream's address; the daemon's `/api/open-artifacts.events` by default. */
+  url?: string;
+  /** A stream of this page's own, from this constructor. */
+  EventSource?: EventSourceLike;
+  /** How the pages share the stream (shared-events.ts); `null`: a stream of this page's own. By default the browser's. */
+  shared?: StreamEnv | null;
+  /** A stream of this page's own lost its connection (the shared stream does not say). */
+  onError?: () => void;
+}
+
 /**
- * Listens to the daemon's event stream (`GET /api/open-artifacts.events`). Returns a
- * function that stops listening. The pages of this origin share one stream
- * (shared-events.ts), so they do not use up the browser's six connections to
- * the daemon; a given `EventSource`, or a browser without Web Locks, gets a
- * stream of its own. Without `EventSource` it does nothing.
+ * Listens to the daemon's event stream (`GET /api/open-artifacts.events`): each `data:` line as it came, and `''` when
+ * the stream opened or opened again (consumers can refresh any missed changes). Returns a function that stops
+ * listening, or `null` when this browser has no `EventSource`. The pages of this origin share one stream
+ * (shared-events.ts: by a Web Lock, or without one by the events worker), so they do not use up the browser's six
+ * connections to the daemon; a given `EventSource`, or a browser with neither, gets a stream of its own.
  */
-export function subscribeLibraryEvents(
-  onEvent: (event: LibraryEvent) => void,
-  options: { url?: string; EventSource?: EventSourceLike; shared?: SharedStreamEnv | null } = {},
-): () => void {
+export function listenLibraryStream(onData: (data: string) => void, options: LibraryStreamOptions = {}): (() => void) | null {
   const url = options.url ?? api.eventsUrl;
-  const onData = (data: string): void => {
-    const event = parseLibraryEvent(data);
-    if (event) onEvent(event);
-  };
-  const env = options.shared !== undefined ? options.shared : options.EventSource ? null : browserEnv();
+  const env = options.shared !== undefined ? options.shared : options.EventSource ? null : pageStreamEnv();
   if (env) return sharedStream(url, env).listen(onData);
   const Source = options.EventSource ?? (typeof EventSource === 'undefined' ? null : (EventSource as unknown as EventSourceLike));
-  if (!Source) return () => {};
+  if (!Source) return null;
   let source: InstanceType<EventSourceLike>;
   try {
     source = new Source(url);
   } catch {
-    return () => {};
+    return null;
   }
+  source.onopen = () => onData('');
   source.onmessage = (message) => onData(message.data);
+  if (options.onError) source.onerror = () => options.onError?.();
   return () => source.close();
+}
+
+/**
+ * Listens to the daemon's events ({@link listenLibraryStream}): each event the page knows. Returns a function that
+ * stops listening. Without `EventSource` it does nothing.
+ */
+export function subscribeLibraryEvents(
+  onEvent: (event: LibraryEvent) => void,
+  options: { url?: string; EventSource?: EventSourceLike; shared?: StreamEnv | null; onOpen?: () => void } = {},
+): () => void {
+  const { onOpen, ...stream } = options;
+  const stop = listenLibraryStream((data) => {
+    if (!data) return onOpen?.();
+    const event = parseLibraryEvent(data);
+    if (event) onEvent(event);
+  }, stream);
+  return stop ?? (() => {});
 }

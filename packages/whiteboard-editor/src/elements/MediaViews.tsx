@@ -9,11 +9,12 @@
  * a click of its play button, one at a time (`video-playback.ts`).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { memo, useEffect, useLayoutEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from 'react';
 import { flushSync } from 'react-dom';
 import { ArrowUpRight, Play } from 'lucide-react';
-import { FACE_STICKER_ART, IMAGE_FRAME_PADDING, imageCropCss, imageDrawingLook, isSvgBase64DataUrl, stickerLabel, type ColorScheme, type ElementId, type ImageElement, type StickerElement } from '@openartifactsai/whiteboard-core';
-import { drawnImagePen, drawnImageSrc } from '../export/drawn-svg.ts';
+import { FACE_STICKER_ART, IMAGE_FRAME_PADDING, elementTurn, imageAltText, imageCropCss, imageDrawingLook, isSvgBase64DataUrl, rotatedBoundingBox, stickerDrawingOf, stickerLabel, type ColorScheme, type ElementId, type ImageElement, type StickerElement } from '@openartifactsai/whiteboard-core';
+import { drawnImageSrc, drawnPenScheme, type DrawnPen } from '../export/drawn-svg.ts';
 import { isRasterLook } from '../lib/drawing-looks.ts';
 import { lookRequestKey, requestDrawingLook, retainDrawingLook, type LookRequest } from '../services/drawing-looks.ts';
 import { announce, notify } from '../services/announce.ts';
@@ -22,15 +23,21 @@ import { useCamera } from '../state/camera.ts';
 import { useDrawingLooks } from '../state/drawing-looks.ts';
 import { usePresence } from '../state/presence.ts';
 import { useSelection } from '../state/selection.ts';
-import { useColorScheme } from '../state/theme.ts';
+import { usePreviewedStyle } from '../state/style-preview.ts';
 import { effectiveTool, useTool } from '../state/tool.ts';
 import { useCoarsePointer } from '../ui/hooks.ts';
 import { StickerGlyph } from '../ui/StickerGlyph.tsx';
-import { useIsFeatured } from './hooks.ts';
-import { useStickerPlay } from '../lib/sticker-party.ts';
+import { useDrawnPen, useIsFeatured } from './hooks.ts';
+import { DrawnSticker } from '../ui/DrawnSticker.tsx';
+import { stickerArrived, useStickerArriving } from '../state/sticker-arrivals.ts';
+import { stickerPlayed, useStickerParty, useStickerPlay } from '../lib/sticker-party.ts';
 import { useItemProps } from './item.tsx';
 import { boardLinkElement, boardLinkTarget, linkDisplayUrl, resolveAssetUrl } from './links.ts';
 import { PassiveLink } from './PassiveLink.tsx';
+import { SketchWords } from './SketchWords.tsx';
+import { sketchAskId, sketchAskText, sketchNotDrawnText, sketchNotDrawnWhy } from '../lib/screen-sketch.ts';
+import { screenSketchSummary, sketchPartsId } from '../lib/sketch-summary.ts';
+import { useCurrentItemHints } from '../state/item-hints.ts';
 import { rotationStyle, type ViewStyle } from './style.ts';
 import {
   VIDEO_PLAY_ATTRIBUTE,
@@ -44,6 +51,7 @@ import {
   videoPressAction,
   type VideoPlayMode,
 } from './video-playback.ts';
+import { PaintingFrame, useDrawingEdits, useEditsDescription, type DrawingUnder } from './DrawingEdits.tsx';
 
 /** Whether a picture is a drawing (shown without a frame). */
 function isDrawing(src: string): boolean {
@@ -106,33 +114,81 @@ function usePaintedLook(request: LookRequest | undefined, view: RefObject<HTMLDi
 /* Picture and video                                                        */
 /* ------------------------------------------------------------------------ */
 
+/** The drawing without a layer rubbed out on its own, in the drawing's look, where that layer was rubbed out. */
+function LayerUnderView({ look, under, pen, crop }: { look: ImageElement; under: DrawingUnder; pen: DrawnPen; crop: ViewStyle | undefined }) {
+  const view = useRef<HTMLDivElement>(null);
+  const scale = useDrawingLooks((state) => state.scale);
+  const shown = { ...look, src: under.src };
+  const { url, dropKept } = usePaintedLook(textureRequest(shown, drawnPenScheme(pen), scale), view);
+  return (
+    <div ref={view} className="wb-image-clip wb-under" style={under.style} aria-hidden="true">
+      <img src={url ?? drawnImageSrc(shown, pen)} alt="" draggable={false} style={crop} {...(url !== undefined ? { onError: () => dropKept(url) } : {})} />
+    </div>
+  );
+}
+
 /** A picture or video, framed and taped unless it is a drawing; optionally linked. */
 export const ImageView = memo(function ImageView({ element }: { element: ImageElement }) {
-  const scheme = useColorScheme();
+  const pen = useDrawnPen(element);
+  const scheme = drawnPenScheme(pen);
   const item = useItemProps(element);
   const plain = isDrawing(element.src);
   const view = useRef<HTMLDivElement>(null);
   const scale = useDrawingLooks((state) => state.scale);
-  const { url: painted, dropKept } = usePaintedLook(plain ? textureRequest(element, scheme, scale) : undefined, view);
-  const src = painted ?? (plain ? drawnImageSrc(element, drawnImagePen(scheme)) : resolveAssetUrl(element.src));
+  const previewed = usePreviewedStyle(element.id);
+  const look = previewed === undefined ? element : { ...element, style: previewed };
+  const { url: painted, dropKept } = usePaintedLook(plain ? textureRequest(look, scheme, scale) : undefined, view);
+  const src = painted ?? (plain ? drawnImageSrc(look, pen) : resolveAssetUrl(element.src));
   const style: ViewStyle = { left: element.x, top: element.y, width: element.w, height: element.h, ...rotationStyle(element), ...(plain ? {} : { padding: IMAGE_FRAME_PADDING }) };
   const crop = element.crop ? (imageCropCss(element.crop) as ViewStyle) : undefined;
+  const edits = useDrawingEdits(element, pen);
+  const editsWords = useEditsDescription(element);
+  const editsId = editsWords !== '' ? `${element.id}-edits` : undefined;
   const media =
     element.video !== undefined ? (
       <BoardVideo id={element.id} src={resolveAssetUrl(element.video)} poster={src} crop={crop} />
     ) : (
-      <img src={src} alt="" draggable={false} style={crop} {...(painted !== undefined ? { onError: () => dropKept(painted) } : {})} />
+      <img loading={plain ? undefined : 'lazy'} src={src} alt="" draggable={false} style={crop} {...(painted !== undefined ? { onError: () => dropKept(painted) } : {})} />
     );
   const target = element.href !== undefined ? boardLinkTarget(element.href) : undefined;
+  const alt = imageAltText(element);
+  const notDrawn = sketchNotDrawnWhy(element);
+  const commenting = useTool((state) => state.commentMode);
+  const askId = notDrawn !== undefined && !commenting && (maybeSession()?.canEdit ?? false) ? sketchAskId(element.id) : undefined;
+  const current = useCurrentItemHints((state) => state.id === element.id);
+  const parts = current ? screenSketchSummary(element) : '';
+  const partsId = parts !== '' ? sketchPartsId(element.id) : undefined;
+  const describedBy = [partsId, editsId, item['aria-describedby'], askId].filter((id) => id !== undefined).join(' ');
   return (
     <div
       {...item}
+      {...(describedBy !== '' ? { 'aria-describedby': describedBy } : {})}
       ref={view}
       className={plain ? 'wb-el wb-image wb-image-plain' : 'wb-el wb-image'}
       style={style}
       {...(element.video !== undefined ? { onPointerDownCapture: (event: ReactPointerEvent<HTMLDivElement>) => watchVideoPress(event, element.id) } : {})}
     >
-      <div className="wb-image-clip">{media}</div>
+      {edits.unders.map((under) => (
+        <LayerUnderView key={under.layer} look={look} under={under} pen={pen} crop={crop} />
+      ))}
+      <div className="wb-image-clip" style={edits.clipStyle}>
+        {media}
+      </div>
+      {edits.over}
+      {editsId !== undefined ? (
+        <span id={editsId} hidden>
+          {editsWords}
+        </span>
+      ) : null}
+      {plain ? <PaintingFrame element={element} /> : null}
+      {element.sketch !== undefined ? <SketchWords element={element} style={look.style} scheme={scheme} /> : null}
+      {partsId !== undefined ? <span id={partsId} hidden>{parts}</span> : null}
+      {notDrawn !== undefined ? (
+        <div className="wb-sketch-not-drawn" aria-hidden="true">
+          <span>{sketchNotDrawnText(notDrawn)}</span>
+          {askId !== undefined ? <span id={askId}>{sketchAskText(notDrawn)}</span> : null}
+        </div>
+      ) : null}
       {plain ? null : (
         <>
           <span className="wb-tape wb-tape-l" aria-hidden="true" />
@@ -140,11 +196,16 @@ export const ImageView = memo(function ImageView({ element }: { element: ImageEl
         </>
       )}
       {target !== undefined ? (
-        <PassiveLink href={target} link={element.href} className="wb-image-link" aria-label={boardLinkElement(element.href!) !== undefined ? 'Go to the linked item' : `Open ${linkDisplayUrl(target)}`}>
+        <PassiveLink href={target} link={element.href} className="wb-image-link" aria-label={boardLinkElement(element.href!) !== undefined ? uiText('Go to the linked item') : uiFormat`Open ${linkDisplayUrl(target)}`}>
           <span className="wb-image-go" data-wb-opens="" aria-hidden="true">
             <ArrowUpRight size={14} />
           </span>
         </PassiveLink>
+      ) : null}
+      {alt !== '' ? (
+        <span className="wb-alt" aria-hidden="true" style={{ '--wb-alt-down': `${rotatedBoundingBox(element, elementTurn(element)).h / 2}px` } as ViewStyle}>
+          {alt}
+        </span>
       ) : null}
     </div>
   );
@@ -236,15 +297,15 @@ function BoardVideo({ id, src, poster, crop }: BoardVideoProps) {
   // Starting and stopping are announced (unless a stop showed its own notice).
   useEffect(() => {
     if (!asked) return undefined;
-    announce('Playing video.');
+    announce(uiText('Playing video.'));
     return () => {
       const told = takeToldStop();
-      if (!told && !unmounted.current) announce('Stopped video.');
+      if (!told && !unmounted.current) announce(uiText('Stopped video.'));
     };
   }, [asked]);
   const wasPaused = useRef(paused);
   useEffect(() => {
-    if (asked && paused !== wasPaused.current) announce(paused ? 'Paused video.' : 'Playing video.');
+    if (asked && paused !== wasPaused.current) announce(paused ? uiText('Paused video.') : uiText('Playing video.'));
     wasPaused.current = paused;
   }, [asked, paused]);
 
@@ -297,7 +358,7 @@ function BoardVideo({ id, src, poster, crop }: BoardVideoProps) {
 
   const failToLoad = () => {
     stopVideo(id, true);
-    notify('This video couldn’t be loaded, so only its still is shown.');
+    notify(uiText('This video couldn\u2019t be loaded, so only its still is shown.'));
   };
   const mode: VideoPlayMode = asked && !paused ? 'playing' : viewer ? 'sign' : 'pressable';
   const size = videoPlayButtonSize(frame * zoom, coarse && !viewer);
@@ -315,7 +376,7 @@ function BoardVideo({ id, src, poster, crop }: BoardVideoProps) {
           preload="auto"
           disablePictureInPicture
           disableRemotePlayback
-          aria-label="Video"
+          aria-label={uiText("Video")}
           onError={failToLoad}
           style={crop}
         />
@@ -338,9 +399,9 @@ function BoardVideo({ id, src, poster, crop }: BoardVideoProps) {
 /** The name of whoever placed a face sticker: the viewer, a peer, or "Someone". */
 function useFaceName(authorId: string | undefined): string {
   const peer = usePresence((state) => (authorId === undefined ? undefined : state.peers.get(authorId)?.name));
-  if (authorId === undefined) return 'Someone';
+  if (authorId === undefined) return uiText('Someone');
   const viewer = maybeSession()?.viewer;
-  return viewer && viewer.id === authorId ? viewer.name : (peer ?? 'Someone');
+  return viewer && viewer.id === authorId ? viewer.name : (peer ?? uiText('Someone'));
 }
 
 /** A sticker: an emoji, an icon from the catalog, or the face of whoever placed it (a vote). */
@@ -351,6 +412,9 @@ export const StickerView = memo(function StickerView({ element }: { element: Sti
   const name = useFaceName(face ? element.authorId : undefined);
   const size = Math.min(element.w, element.h) * 0.78;
   const play = useStickerPlay(element);
+  const drawing = stickerDrawingOf(element);
+  const arriving = useStickerArriving(element.id);
+  const round = useStickerParty((state) => state.playing.get(element.id));
   const style: ViewStyle = { left: element.x, top: element.y, width: element.w, height: element.h, ...rotationStyle(element) };
   return (
     <div
@@ -359,8 +423,18 @@ export const StickerView = memo(function StickerView({ element }: { element: Sti
       style={style}
       title={face ? name : stickerLabel(element)}
     >
-      <StickerGlyph {...(element.art !== undefined ? { art: element.art } : {})} glyph={element.glyph} {...(face ? { who: { id: element.authorId ?? '', name } } : {})} size={size} play={play} />
-      {face ? <span className="wb-sr">Placed by {name}</span> : null}
+      {drawing !== undefined ? (
+        <DrawnSticker
+          drawing={drawing}
+          size={size}
+          play={arriving ? 'arrive' : round !== undefined ? 'move' : undefined}
+          playKey={round ?? 0}
+          onPlayed={() => (arriving ? stickerArrived(element.id) : round !== undefined && stickerPlayed(element.id, round))}
+        />
+      ) : (
+        <StickerGlyph {...(element.art !== undefined ? { art: element.art } : {})} glyph={element.glyph} {...(face ? { who: { id: element.authorId ?? '', name } } : {})} size={size} play={play} />
+      )}
+      {face ? <span className="wb-sr">{uiText("Placed by")} {name}</span> : null}
       {face && featured ? (
         <span className="wb-by-chip" data-wb-chrome="" dir="auto" aria-hidden="true">
           {name}

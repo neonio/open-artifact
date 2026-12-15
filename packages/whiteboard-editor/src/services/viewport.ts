@@ -4,11 +4,20 @@
  * or a selection, and remembering this tab's camera.
  */
 
-import { CAMERA_GLIDE_MS, centerOn, fitRect, glideCameraAt, nextZoomStep, panBy, recallCamera, rememberCamera, sameCamera, zoomAround, type Camera, type Point, type Rect } from '../lib/camera.ts';
+import { uiFormat, uiText } from '../i18n/locale.ts';
+import { CAMERA_GLIDE_MS, centerOn, fitRect, glideCameraAt, nextZoomStep, panBy, recallCamera, rememberCamera, sameCamera, zoomAround, zoomPercent, type Camera, type Point, type Rect } from '../lib/camera.ts';
 import { useCamera, zoomRange } from '../state/camera.ts';
+import { setOpenPage, useBoard } from '../state/board.ts';
 import { isTouchScreenPen } from '../tools/pen-input.ts';
+import { announce } from './announce.ts';
 import { penOrPalmDown } from './palm-rejection.ts';
-import { wheelZooms } from '@openartifactsai/editor-kit';
+import { watchCanvasPinches, wheelZooms } from '@openartifactsai/editor-kit';
+import { pageZooms } from './page-zoom.ts';
+
+/** ⇧ with a mostly vertical wheel pans sideways (a mouse wheel has no horizontal axis). */
+export function sidewaysWheel(event: Pick<WheelEvent, 'shiftKey' | 'deltaX' | 'deltaY'>): boolean {
+  return event.shiftKey && Math.abs(event.deltaX) < Math.abs(event.deltaY);
+}
 
 /** Wheel zoom factor of one wheel delta (pixels), clamped per event. */
 export function wheelZoomFactor(deltaY: number): number {
@@ -125,15 +134,20 @@ let glide: number | null = null;
 
 /**
  * Moves the camera to `target` over a moment (at once when the viewer
- * prefers less motion). Any other camera move during the glide ends it.
+ * prefers less motion), then calls `arrived`. Any other camera move during
+ * the glide ends it, and `arrived` is not called.
  */
-export function glideCamera(target: Camera): void {
+export function glideCamera(target: Camera, arrived?: () => void): void {
   if (glide !== null) cancelAnimationFrame(glide);
   glide = null;
   const from = useCamera.getState().camera;
-  if (sameCamera(from, target)) return;
+  if (sameCamera(from, target)) {
+    arrived?.();
+    return;
+  }
   if (typeof requestAnimationFrame !== 'function' || (typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches)) {
     setCamera(target);
+    arrived?.();
     return;
   }
   const start = performance.now();
@@ -149,6 +163,7 @@ export function glideCamera(target: Camera): void {
     // The store may round what it was given; follow what it shows.
     shown = useCamera.getState().camera;
     glide = t >= 1 ? null : requestAnimationFrame(step);
+    if (t >= 1) arrived?.();
   };
   glide = requestAnimationFrame(step);
 }
@@ -157,6 +172,29 @@ export function glideCamera(target: Camera): void {
 export function stopCameraGlide(): void {
   if (glide !== null) cancelAnimationFrame(glide);
   glide = null;
+}
+
+/** Said when the person's own move ends a glide under way. */
+export const VIEW_STOPPED_MESSAGE = uiText('Your view stopped moving.');
+
+/** How soon after that a zoom said joins it, ms. */
+const VIEW_STOPPED_JOINS_MS = 350;
+let stoppedAloudAt = -Infinity;
+
+/** Ends the glide under way and, when there was one, says the view stopped (the person moved it themselves). */
+export function stopCameraGlideAloud(): void {
+  if (glide === null) return;
+  stopCameraGlide();
+  stoppedAloudAt = performance.now();
+  announce(VIEW_STOPPED_MESSAGE);
+}
+
+/** Says the zoom the view shows now; right after the view stopped, both in one. */
+export function announceZoom(): void {
+  const percent = zoomPercent(useCamera.getState().camera.zoom);
+  const joined = performance.now() - stoppedAloudAt < VIEW_STOPPED_JOINS_MS;
+  if (joined) stoppedAloudAt = performance.now();
+  announce(joined ? uiFormat`${VIEW_STOPPED_MESSAGE} Zoom ${percent}` : uiFormat`Zoom ${percent}`);
 }
 
 /** Whether a glide is under way. */
@@ -203,14 +241,15 @@ export function panToPoint(point: Point): void {
   setCamera(centerOn(point, state.camera.zoom, state.width, state.height));
 }
 
-/**
- * Restores this tab's last camera on a board; `false` when there is none. It can run before the
- * viewport is measured: the zoom range is the same at every size, so the camera is kept as it was left.
- */
+/** Restore the view on the first snapshot. A deleted page's camera cannot frame its replacement. */
 export function restoreCamera(key: string): boolean {
-  const camera = recallCamera(key);
-  if (!camera) return false;
-  setCamera(camera);
+  const saved = recallCamera(key);
+  if (!saved) return false;
+  if (saved.page !== undefined) {
+    setOpenPage(saved.page);
+    if (useBoard.getState().page !== saved.page) return false;
+  }
+  setCamera(saved.camera);
   return true;
 }
 
@@ -221,12 +260,17 @@ export function keepCameraRemembered(key: string): () => void {
     if (timer === undefined) return;
     clearTimeout(timer);
     timer = undefined;
-    rememberCamera(key, useCamera.getState().camera);
+    rememberCamera(key, useCamera.getState().camera, useBoard.getState().page);
   };
-  const unsubscribe = useCamera.subscribe((state, previous) => {
-    if (state.camera === previous.camera) return;
+  const schedule = (): void => {
     clearTimeout(timer);
     timer = setTimeout(flush, 250);
+  };
+  const unsubscribe = useCamera.subscribe((state, previous) => {
+    if (state.camera !== previous.camera) schedule();
+  });
+  const stopPage = useBoard.subscribe((state, previous) => {
+    if (state.page !== previous.page) schedule();
   });
   window.addEventListener('pagehide', flush);
   window.addEventListener('beforeunload', flush);
@@ -235,6 +279,7 @@ export function keepCameraRemembered(key: string): () => void {
     window.removeEventListener('pagehide', flush);
     window.removeEventListener('beforeunload', flush);
     unsubscribe();
+    stopPage();
   };
 }
 
@@ -277,6 +322,8 @@ export function attachViewportGestures(options: ViewportGestureOptions): () => v
       const { min, max } = zoomRange();
       const zoom = Math.min(max, Math.max(min, state.camera.zoom * wheelZoomFactor(event.deltaY * lineY)));
       setCamera(zoomAround(state.camera, zoom, local(event.clientX, event.clientY)));
+    } else if (sidewaysWheel(event)) {
+      setCamera(panBy(state.camera, -event.deltaY * lineY, 0));
     } else {
       setCamera(panBy(state.camera, -event.deltaX * lineX, -event.deltaY * lineY));
     }
@@ -368,7 +415,18 @@ export function attachViewportGestures(options: ViewportGestureOptions): () => v
   element.addEventListener('gesturestart', onGestureStart, { passive: false });
   element.addEventListener('gesturechange', onGestureChange, { passive: false });
   element.addEventListener('gestureend', onGestureEnd, { passive: false });
+  const area = element.closest<HTMLElement>('.wb-root');
+  const stopPinches = area && watchCanvasPinches(area, element, {
+    enabled: target => !pageZooms() && target instanceof Element && !!target.closest('[data-wb-chrome]'),
+    wheel: onWheel,
+    gesture(event) {
+      if (event.type === 'gesturestart') onGestureStart(event);
+      else if (event.type === 'gesturechange') onGestureChange(event);
+      else onGestureEnd(event);
+    },
+  });
   return () => {
+    stopPinches?.();
     element.removeEventListener('wheel', onWheel);
     element.removeEventListener('pointerdown', onPointerDown, { capture: true });
     window.removeEventListener('pointermove', onPointerMove, { capture: true });

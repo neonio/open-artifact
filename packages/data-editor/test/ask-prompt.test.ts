@@ -106,3 +106,14 @@ describe('selection pill placement', () => {
     assert.equal(settleWordsTop({ text: 'ab', top: 100 }, { text: 'ab', top: 260 }), null);
   });
 });
+
+it('keeps a clicked point, rendered coordinates and partial text separate from source row numbers', () => {
+  const selected = { ...heading, kind: 'Selected text', row: 1, column: 2, source: { source: 'sales', row: 8 } };
+  const partial = buildSelectionPrompt({ ...selected, part: true }, context);
+  assert.match(partial.text, /^partial selection: yes$/m);
+  assert.match(partial.text, /^cells: row 1, column 2$/m);
+  assert.match(partial.text, /Sales \u00b7 row 8/);
+  const extent = buildSelectionPrompt({ ...selected, row: 0, toRow: 2, toColumn: 1 }, context);
+  assert.match(extent.text, /^cells: row 0, column 2 to row 2, column 1$/m);
+  assert.match(buildSelectionPrompt({ ...heading, point: 'city = Lyon, total = 95' }, context).text, /clicked point: city = Lyon, total = 95/);
+});

@@ -144,7 +144,6 @@ export const chartChangeKept = (ask: ChartAsk, change: ChartChange | null): Part
     : {};
 export const isKeptChartChangeOutdated = (change: ChartChange | null, nodeIdNow: string): boolean =>
   change?.stands === 'kept' && change.isAnswered && nodeIdNow !== change.from;
-export const ENTER_HELD_AFTER_ACT_MS = 300;
 /** An Enter pressed in a chart's ask box, and what came just before it. */
 export interface EnterInAskBox {
   isChartInView: boolean;
@@ -152,10 +151,6 @@ export interface EnterInAskBox {
   lastBlurOfWindowAtMs: number;
   lastAct: KeyInAskBox;
 }
-export const shouldHoldEnterOnChange = (enter: EnterInAskBox): boolean =>
-  !enter.isChartInView ||
-  enter.lastBlurOfWindowAtMs > enter.lastAct.atMs ||
-  (enter.lastAct.wasHeld && enter.pressedAtMs - enter.lastAct.atMs < ENTER_HELD_AFTER_ACT_MS);
 export const isShownChartNodeSettled = (nodeId: string, chartNodeId: string, change: ChartChange | null): boolean =>
   nodeId === shownChartNode(chartNodeId, change) && (nodeId === chartNodeId || change?.stands === 'kept');
 export const shownChartNode = (chartNodeId: string, change: ChartChange | null): string =>

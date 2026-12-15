@@ -181,9 +181,6 @@ export type CellEdit =
 // Clipboard
 // ---------------------------------------------------------------------------
 
-/** Whether a copy's colors (of fills and fonts) are pasted, or are not yet. */
-export type CopiedColors = 'arePasted' | 'areNotPastedYet';
-
 /** The values a paste of values takes: none yet (formulas waited on), the copy's own, or those of a copy beside it. */
 export type ValuesOfACopy =
   | { kind: 'notWritten' }
@@ -227,12 +224,11 @@ export type LinesToFill = { kind: 'rows'; rows: IdRun[] } | { kind: 'columnsAsFa
 export type FilledCells = 'continuePatterns' | 'repeatSource';
 
 export type ClipboardEdit =
-  /** A copy (as `readCellsToCopy` answers it) pasted at the selection. */
+  /** A copy (as `readCellsToCopy` answers it) pasted at the selection, with its colors of fills and fonts. */
   | {
       kind: 'pasteCopiedCells';
       selected: CellBlock;
       copiedCellsAsText: string;
-      copiedColors: CopiedColors;
       mayLandIn?: RowsToLandIn;
     }
   /** A copy's values pasted at the selection; `copiedCellsAsText` is `null` where there is no copy. */
@@ -250,8 +246,6 @@ export type ClipboardEdit =
       looks: LookOfAnotherProgram[];
       mayLandIn?: RowsToLandIn;
     }
-  /** The values of cells pasted with the top left at a cell, on the sheet or another. */
-  | { kind: 'pasteValuesOfCells'; cells: CellsBetween; toSheetId: SheetId; toTopLeft: CellAt }
   /** Cells cut and pasted with the top left at a cell. */
   | { kind: 'moveCells'; cells: CellBlock; toSheetId: SheetId; toTopLeft: CellAt; mayLandIn?: RowsToLandIn }
   | { kind: 'fillCells'; source: CellBlock; linesToFill: LinesToFill; filledCells: FilledCells };
@@ -332,8 +326,11 @@ export type LineEdit =
     }
   | ({ kind: 'deleteRows' } & RowsOfASheet)
   | ({ kind: 'deleteColumns' } & ColumnsBetween)
-  /** `null` moves them to the top. */
-  | ({ kind: 'moveRows'; afterRow: RowId | null } & RowsBetween)
+  /**
+   * The rows named, together in their order in the sheet, after a row (`null`: to the top). Those already there stay;
+   * after a row that moves, nothing moves.
+   */
+  | ({ kind: 'moveRows'; afterRow: RowId | null } & RowsOfASheet)
   /** `null` moves them to the left. */
   | ({ kind: 'moveColumns'; afterColumn: ColumnId | null } & ColumnsBetween)
   | ({ kind: 'hideRows' } & RowsOfASheet)
@@ -378,28 +375,6 @@ export type LookOfAnImportedTable =
       leastWidthsInPixels: number[];
       widestForATextInPixels: number;
     };
-
-/** What a column's texts are, as a table goes into a sheet. */
-export type TextsAre = { kind: 'trueOrFalse' } | { kind: 'read'; reading: ColumnReading };
-
-/** A column of a table that goes into one of the sheet's columns. */
-export interface ColumnInto {
-  column: ColumnId;
-  textsAre: TextsAre;
-}
-
-/** How a table goes into a sheet: its rows added, the sheet's rows replaced, or merged by a key column (an index of `columns`). */
-export type HowIntoSheet = { kind: 'addRows' } | { kind: 'replaceRows' } | { kind: 'mergeByKey'; keyColumn: number };
-
-/** A table (texts read from a file, row by row) put into a sheet below its header row. */
-export interface TableIntoSheet {
-  sheetId: SheetId;
-  headerRow: RowId;
-  rows: string[][];
-  /** For each of the table's columns, the sheet's column it goes into (`null`: none). */
-  columns: (ColumnInto | null)[];
-  how: HowIntoSheet;
-}
 
 /** What becomes of a sheet's placed views when it is duplicated: left behind, or copied with their widget nodes. */
 export type PlacedViewsOfADuplicate =
@@ -446,7 +421,6 @@ export type TableEdit =
       /** Left out, plain. */
       look?: LookOfAnImportedTable;
     }
-  | { kind: 'importTableIntoSheet'; table: TableIntoSheet }
   | { kind: 'duplicateSheet'; sheetId: SheetId; name: string; placedViews?: PlacedViewsOfADuplicate };
 
 // ---------------------------------------------------------------------------
@@ -493,8 +467,24 @@ export type ObjectEdit =
   | { kind: 'removeConditionalFormat'; sheetId: SheetId; conditionalFormatId: string }
   /** A new dropdown with these options (at least one), given the cells. */
   | { kind: 'makeDropdown'; cells: CellBlock; options: OptionToMake[] }
-  /** An option added to the dropdown of a cell. */
-  | { kind: 'addDropdownOption'; sheetId: SheetId; cell: CellAt; label: string; color: Color }
+  /**
+   * An option added to the dropdown of a cell, the cell given it. With `keepsWhatCellHolds`, in a dropdown that
+   * allows several, the cell keeps the options it holds besides (`tooManyOptionsInCell` past 40).
+   */
+  | { kind: 'addDropdownOption'; sheetId: SheetId; cell: CellAt; label: string; color: Color; keepsWhatCellHolds?: boolean }
+  /**
+   * Whether a dropdown allows a cell several of its options. Allowing it cuts each label with commas into the
+   * options its pieces name (one the dropdown has by that label, capitals aside, else a new one); no longer allowing
+   * it leaves each cell holding several the first of them, in the dropdown's order.
+   */
+  | { kind: 'setWhetherDropdownAllowsSeveral'; sheetId: SheetId; dropdownId: string; allowsSeveral: boolean }
+  /**
+   * An option of the cell's dropdown added to those the cell holds: the dropdown must allow several
+   * (`dropdownAllowsOneOption`); a cell holding something else holds it alone; at most 40 (`tooManyOptionsInCell`).
+   */
+  | { kind: 'addOptionToCell'; sheetId: SheetId; cell: CellAt; optionId: string }
+  /** An option taken from those the cell holds: the cell holds the rest, one alone, or nothing; one it does not hold changes nothing. */
+  | { kind: 'removeOptionFromCell'; sheetId: SheetId; cell: CellAt; optionId: string }
   /** A dropdown's options as the editor leaves them (at least one). */
   | {
       kind: 'setDropdownOptions';
@@ -666,9 +656,7 @@ export type InteractiveEdit =
    * step of the history at all.
    */
   | { kind: 'writeFromInteractive'; viewId: string; cells: CellWrittenFromAnInteractive[]; madeBy?: MadeBy | null }
-  /** The cells of the view's inputs, written back with the values it keeps. */
-  | { kind: 'resetInteractive'; viewId: string; madeBy?: MadeBy | null }
-  /** The values of the view's inputs, kept as the ones a reset writes back. */
+  /** The values of the view's inputs, kept as its defaults. */
   | { kind: 'saveDefaultsOfInteractive'; viewId: string };
 
 // ---------------------------------------------------------------------------

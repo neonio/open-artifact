@@ -2,7 +2,7 @@
 //! would change, and the rows and values a filter leaves.
 //!
 //! Kinds: readTableAtCell, readTableWithin, readCellTables, readCellTableAt, readCellTableDeclaredAs,
-//! readWhatATableChanges, readFilteredRows, readValuesOfFilteredColumn, readRowsInSortedOrder, readTablesOfSheet.
+//! readFilteredRows, readValuesOfFilteredColumn, readRowsInSortedOrder, readTablesOfSheet.
 //!
 //! A table is named by ids (`live.rs`); a filter on it is read in `filter.rs`; the tables a sheet's cells make, as
 //! recognized, in `guess/recognize.rs` and `guess/recognize/`. readTableWithin is answered as unreadable.
@@ -11,9 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Value as Json};
 
 use super::unreadable;
-use crate::session::edits::tables::into_sheet::{self, TableIntoSheet};
 use crate::session::edits::tables::{rows_in_sorted_order, Direction, FurtherKey};
-use crate::session::edits::Refused;
 use crate::ids::Axis;
 use crate::workbook::layout::CellIds;
 use crate::workbook::objects::CellTable;
@@ -33,7 +31,6 @@ pub const KINDS: &[&str] = &[
     "readCellTables",
     "readCellTableAt",
     "readCellTableDeclaredAs",
-    "readWhatATableChanges",
     "readFilteredRows",
     "readValuesOfFilteredColumn",
     "readRowsInSortedOrder",
@@ -53,8 +50,6 @@ enum Request {
     ReadCellTableAt { sheet_id: String, cell: CellIds },
     #[serde(rename_all = "camelCase")]
     ReadCellTableDeclaredAs { sheet_id: String, cell_table: CellTable },
-    #[serde(rename_all = "camelCase")]
-    ReadWhatATableChanges { table: TableIntoSheet, new_id_code: String },
     ReadFilteredRows { table: live::TableInIds, filter: filter::Filter },
     // The filter given as null is none (the page asks so of a table no one filters); left out, it is unreadable.
     ReadValuesOfFilteredColumn {
@@ -79,12 +74,6 @@ enum Request {
 impl Request {
     fn is_readable(&self) -> bool {
         match self {
-            // The code of new ids, well formed: 8 to 16 small letters and digits.
-            Request::ReadWhatATableChanges { table, new_id_code: code } => {
-                table.is_readable()
-                    && (8..=16).contains(&code.len())
-                    && code.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            }
             Request::ReadFilteredRows { filter, .. } => filter.is_readable(),
             Request::ReadValuesOfFilteredColumn { filter, .. } => filter.as_ref().is_none_or(filter::Filter::is_readable),
             Request::ReadTableAtCell { .. }
@@ -123,13 +112,6 @@ pub fn answer_while(workbook: &Workbook, request: &Json, is_calculation_due: boo
         Request::ReadTablesOfSheet { sheet_id } => tables_of_sheet(workbook, sheet_id),
         Request::ReadCellTableAt { sheet_id, cell } => cell_table_at(workbook, sheet_id, cell),
         Request::ReadCellTableDeclaredAs { sheet_id, cell_table } => cell_table_declared_as(workbook, sheet_id, cell_table),
-        Request::ReadWhatATableChanges { table, new_id_code } => {
-            match into_sheet::what_it_changes(workbook, table, new_id_code) {
-                Ok(answer) => Ok(answer),
-                Err(Refused::Because(refusal)) => Err(refusal),
-                Err(_) => return unreadable(),
-            }
-        }
         Request::ReadFilteredRows { table, filter } => filter::filtered_rows(workbook, table, filter),
         Request::ReadValuesOfFilteredColumn { table, filter, c } => {
             filter::values_of_filtered_column(workbook, table, filter.as_ref().unwrap_or(&filter::Filter::default()), c)

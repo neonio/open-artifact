@@ -3,16 +3,19 @@ import { RotateCcw } from 'lucide-react';
 import type { VoiceoverLine } from '@openartifactsai/motion-audio';
 import { VOICE_SETTINGS } from '@openartifactsai/motion-core';
 import { announce } from '@openartifactsai/editor-kit';
-import { Button, IconButton, ScrubNumberField, Section, Tooltip, cn, isComposingKey } from '@openartifactsai/ui';
+import { Button, IconButton, ScrubNumberField, Tooltip, cn, isComposingKey } from '@openartifactsai/ui';
+import { FoldSection } from '../panels/FoldSection.tsx';
 import { seekTo } from '../engine/actions.ts';
 import { useComments } from '../comments/comments.ts';
 import { usePlayback } from '../stores/playback.ts';
 import { useFilm } from '../stores/film.ts';
-import { useWorking } from '../stores/working.ts';
+import { editingShown, useWorking } from '../stores/working.ts';
 import { lineBounds, lineKeys, lineStartFor, startValue, voiceClock, voiceWords } from './lines.ts';
 import { moveVoiceLine } from './move.ts';
 import { movableTakes } from './narration-code.ts';
+import { useLaidRecord } from '../laid/state.ts';
 import { recordVoiceChanges, voiceRequestFor } from './record.ts';
+import { NarratorPicker } from './NarratorPicker.tsx';
 import { useVoiceover } from './store.ts';
 import * as words from './words.ts';
 
@@ -28,7 +31,7 @@ function VoiceoverLines({ lines }: { lines: readonly VoiceoverLine[] }): ReactEl
   const out = useVoiceover((s) => s.out);
   const asked = useVoiceover((s) => s.asked);
   const clock = useFilm((s) => s.clock);
-  const readOnly = useWorking((s) => s.readOnlyReason !== null);
+  const readOnly = useWorking((s) => !editingShown(s));
   const atWork = useWorking((s) => s.activity === 'working');
   const agent = useWorking((s) => s.name);
   const film = useFilm((s) => s.film);
@@ -36,7 +39,8 @@ function VoiceoverLines({ lines }: { lines: readonly VoiceoverLine[] }): ReactEl
   const fresh = useVoiceover((s) => s.fresh);
   const commenting = useComments((s) => s.on);
   const keys = useMemo(() => lineKeys(lines), [lines]);
-  const movable = useMemo(() => (film === null ? new Set<string>() : movableTakes(film, lines)), [film, lines]);
+  const laidRecord = useLaidRecord();
+  const movable = useMemo(() => (film === null ? new Set<string>() : movableTakes(film, lines, laidRecord.items)), [film, lines, laidRecord]);
   const ends = clock?.playTotal ?? 0;
   const still = !live || readOnly || atWork || commenting || !fresh;
   const pending = useMemo(() => voiceRequestFor(lines, typed, clock), [lines, typed, clock]);
@@ -45,8 +49,9 @@ function VoiceoverLines({ lines }: { lines: readonly VoiceoverLine[] }): ReactEl
     if (recordable) void recordVoiceChanges();
   };
   return (
-    <Section title={words.VOICEOVER}>
+    <FoldSection fold="voice" title={words.VOICEOVER}>
       <div data-voiceover="" className="flex flex-col gap-2">
+        <NarratorPicker locked={still || asked || pending !== null} keys={keys} />
         {lines.map((line, index) => (
           <LineField
             key={keys[index]}
@@ -87,7 +92,7 @@ function VoiceoverLines({ lines }: { lines: readonly VoiceoverLine[] }): ReactEl
           )}
         </div>
       </div>
-    </Section>
+    </FoldSection>
   );
 }
 

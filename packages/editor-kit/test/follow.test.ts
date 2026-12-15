@@ -122,6 +122,23 @@ describe('createFollower', () => {
     assert.deepEqual({ unseen: follower.state().unseen, heading: follower.state().heading }, { unseen: 1, heading: 'w' });
   });
 
+  it('keeps the items of the run in the column of the newest one in view when the host keeps the column', () => {
+    for (const keeps of [false, true]) {
+      const { host, boxes, advance } = fakeHost();
+      const follower = createFollower({ ...host, keepsColumn: () => keeps, go: (camera) => host.go(camera), camera: () => host.camera_ });
+      follower.working(true);
+      boxes.set('far', { x: 0, y: 0, w: 100, h: 100 });
+      boxes.set('above', { x: 20000, y: -250, w: 200, h: 100 });
+      boxes.set('newest', { x: 20000, y: 300, w: 200, h: 100 });
+      follower.remoteChanged();
+      advance(QUIET_MS);
+      const view = viewOf(host.camera_, host.screen());
+      assert.equal(host.camera_.zoom, 1);
+      assert.ok(shownIn(boxes.get('newest')!, view));
+      assert.equal(shownIn(boxes.get('above')!, view), keeps, `the item above is ${keeps ? 'not ' : ''}shown`);
+    }
+  });
+
   it('stops when the viewer touches the canvas and counts what lands out of view', () => {
     const { host, boxes, advance } = fakeHost();
     const follower = createFollower(host);
@@ -257,5 +274,42 @@ describe('the chip and other camera owners', () => {
     follower.heldChanged();
     advance(QUIET_MS);
     assert.equal(host.gone.length, 1, 'framed once the camera is free again');
+  });
+});
+
+describe('when the run ends', () => {
+  it('frames the items of the run once when they are not all in view, never zooming in', () => {
+    const { host, boxes, advance } = fakeHost();
+    const follower = createFollower(host);
+    follower.working(true);
+    boxes.set('a', { x: 3000, y: 0, w: 400, h: 300 });
+    follower.remoteChanged();
+    advance(QUIET_MS);
+    boxes.set('b', { x: -3000, y: 0, w: 400, h: 300 });
+    boxes.set('b\r1', { x: 9000, y: 0, w: 400, h: 300 });
+    follower.remoteChanged();
+    follower.working(false);
+    const before = host.gone.length;
+    follower.end({ only: (key) => !key.includes('\r'), minZoom: 0.05 });
+    assert.equal(host.gone.length, before + 1);
+    const view = viewOf(host.camera_, host.screen());
+    assert.ok(shownIn(boxes.get('a')!, view) && shownIn(boxes.get('b')!, view));
+    assert.ok(host.camera_.zoom <= 1);
+    follower.end({ minZoom: 0.05 });
+    assert.equal(host.gone.length, before + 1, 'only once');
+  });
+
+  it('does nothing while the agent still works or when not following', () => {
+    const { host, boxes } = fakeHost();
+    const follower = createFollower(host);
+    follower.working(true);
+    boxes.set('a', { x: 3000, y: 0, w: 400, h: 300 });
+    follower.remoteChanged();
+    follower.end();
+    assert.equal(host.gone.length, 0);
+    follower.stop();
+    follower.working(false);
+    follower.end();
+    assert.equal(host.gone.length, 0);
   });
 });

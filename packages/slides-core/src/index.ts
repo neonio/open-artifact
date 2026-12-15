@@ -7,8 +7,11 @@
 
 export * from './limits.ts';
 export * from './model.ts';
+export * from './connectors.ts';
 export * from './icons.ts';
 export * from './text.ts';
+export * from './search.ts';
+export * from './language.ts';
 export * from './video.ts';
 export * from './css/color.ts';
 export * from './css/values.ts';
@@ -18,8 +21,11 @@ export * from './compile.ts';
 export * from './serialize.ts';
 export * from './ids.ts';
 export * from './edit.ts';
+export * from './table-format.ts';
 export * from './locks.ts';
 export * from './deck.ts';
+export * from './cards.ts';
+export * from './merge-html.ts';
 export * from './sections.ts';
 export * from './templates.ts';
 export * from './view-context.ts';

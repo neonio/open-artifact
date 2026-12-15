@@ -12,51 +12,13 @@ import {
   CELL_TEXT_PADDING_X,
   editorTextInsets as editorTextInsetsImported,
 } from './cell-metrics.ts';
-import {
-  cellsAreaWidth,
-  cellsAreaHeight,
-  extraReachOfShift,
-  rowPanes,
-  columnPanes,
-  rangeSpansOnScreen,
-  isInSpan,
-  shownColumnIndicesInPane,
-  shownRowIndicesInPane,
-  boxOfCellRange,
-  paneRect,
-  lastShownLineWhere,
-  cellsHeightAboveFloats,
-  frozenRowsHeight,
-  resizedRowEndOnScreen,
-  resizedColumnEndOnScreen,
-  rowEdgeOnScreen,
-  columnEdgeOnScreen,
-  frozenColumnsWidth,
-  columnResizeGrip,
-  rowResizeGrip,
-  columnsEndOnScreen,
-  rowsEndOnScreen,
-  maxScrollWithFloats,
-  columnEndOnScreen,
-  rowFreezeGripSpan,
-  columnFreezeGripSpan,
-} from './geometry.ts';
+import { cellsAreaWidth, cellsAreaHeight, extraReachOfShift, rowPanes, columnPanes, rangeSpansOnScreen, isInSpan, shownColumnIndicesInPane, shownRowIndicesInPane, boxOfCellRange, paneRect, lastShownLineWhere, cellsHeightAboveFloats, frozenRowsHeight, resizedRowEndOnScreen, resizedColumnEndOnScreen, rowEdgeOnScreen, columnEdgeOnScreen, frozenColumnsWidth, columnResizeGrip, rowResizeGrip, columnsEndOnScreen, rowsEndOnScreen, maxScrollWithFloats, columnEndOnScreen, rowFreezeGripSpan, columnFreezeGripSpan, withSideCardWidthGiven, gridAtRowBelowSideCard } from './geometry.ts';
 import { ownRowOrderOfSheet, lowerBoundIndex } from '../model/line-ids.ts';
 import { layoutOfView, hiddenByBorderAtFoot, lineResizeOfView, sheetOfView, rowsHiddenByOwnFilters, draggingOrHeld } from './layout.ts';
 import { protectedAreasOf } from '../state/protection.ts';
 import { defaultValueOfActiveCell, cellsChangedFromDefaults } from '../state/defaults-and-limits.ts';
 import { filterButtonCellKey } from '../tables/filter-buttons-place.ts';
-import {
-  mergedAreaOrCellOf,
-  selectedArea,
-  activeAnchorCell,
-  isSameArea,
-  areaOfPosition,
-  unionOfAreas,
-  withRoomUnderNoticesAtFoot,
-  editorScaleOf,
-  isSameCell,
-} from '../selection/model.ts';
+import { mergedAreaOrCellOf, selectedArea, activeAnchorCell, isSameArea, areaOfPosition, unionOfAreas, withRoomUnderNoticesAtFoot, editorScaleOf, isSameCell, isSearchingSeveralOptions } from '../selection/model.ts';
 import { areasOfAllRanges, someAreaHasCell, hasOtherRanges } from '../selection/several-ranges.ts';
 import { shownUnderPatternOf, withShownUnderPattern } from '../format/number-format-choices.ts';
 import { selectedAreaAsSeen, cachedSelectedArea, peerFlagLook } from '../presence/selections.ts';
@@ -73,27 +35,9 @@ import {
   filterButtonRoomInCell,
   filterButtonsInView,
 } from '../tables/table-drawing.ts';
-import { tablesToOutline, makeIsInTableHeader, tableAreaOfFilledBody } from '../tables/tables-in-view.ts';
+import { tablesToOutline, makeIsInTableHeader, tableAreaOfFilledBody, tablesInViewToFormat } from '../tables/tables-in-view.ts';
 import { looksWithoutHeaderGray } from './header-gray-fill.ts';
-import {
-  makeIsCellMarkedForAttention,
-  withEndsNotUnderFrozenLines,
-  drawnBoxOfSpans,
-  BIG_BOX_MARGIN_PAST_SIGHT,
-  boxInScrolledPane,
-  indentToCenterIn,
-  textColorNameOf,
-  checkboxMiddleInBox,
-  clipSpanToShown,
-  BOX_MARGIN_PAST_SIGHT,
-  paneWithExtraReach,
-  editorBoxOfSpans,
-  NO_EDITOR_LAYOUT,
-  clipBoxToShown,
-  startAndSizeOf,
-  cellDrawKey,
-  makeIsAreaMarkedByEntry,
-} from './view-boxes.ts';
+import { makeIsCellMarkedForAttention, withEndsNotUnderFrozenLines, drawnBoxOfSpans, BIG_BOX_MARGIN_PAST_SIGHT, boxInScrolledPane, indentToCenterIn, textColorNameOf, checkboxMiddleInBox, clipSpanToShown, BOX_MARGIN_PAST_SIGHT, paneWithExtraReach, editorBoxOfSpans, NO_EDITOR_LAYOUT, clipBoxToShown, startAndSizeOf, cellDrawKey, makeIsAreaMarkedByEntry, widthAtActiveCell, rowsClearOfSideCard } from './view-boxes.ts';
 import { shownLineAtOrAfter, isLineShown } from '../model/line-sizes.ts';
 import { cellWithFormulaShown } from './formulas-shown.ts';
 import {
@@ -109,29 +53,13 @@ import { readCellLink } from '../links/cell-links.ts';
 import { resolvedHorizontalAlignment } from '../format/toolbar-choices.ts';
 import { shownCellText } from '../format/shown-text.ts';
 import { textOverflowAround, cellTextLayout, cellsJoinForOverflow, shareOverflowWidth, NO_TEXT_OVERFLOW, mayCellTextFade, wrappingOfWrapText, flattenLineBreaks } from './text-overflow.ts';
-import {
-  chipPersonOf,
-  doColumnSpansOverlap,
-  NO_LINES_IN_TEXT_BOX,
-  NO_OTHER_PEOPLE,
-  NO_BORDER_LINES,
-  linesAroundIndexes,
-  selectionSummaryPlace,
-  errorsOfferCornerPlace,
-  ERRORS_OFFER_WIDTH,
-  FIX_PILL_REACH,
-  FIX_PILL_ROOM_ABOVE,
-  ERRORS_OFFER_HEIGHT,
-  rectOfSpans,
-  sideForExplainedCard,
-  NO_NUMBERS_OF_LINES,
-  isBoxShownOrEmpty,
-  COMMENT_CARD_ROOM_AT_FOOT,
-} from './cards-place.ts';
+import { chipPersonOf, doColumnSpansOverlap, NO_LINES_IN_TEXT_BOX, NO_OTHER_PEOPLE, NO_BORDER_LINES, linesAroundIndexes, errorsOfferCornerPlace, ERRORS_OFFER_WIDTH, FIX_PILL_REACH, FIX_PILL_ROOM_ABOVE, rectOfSpans, sideForExplainedCard, NO_NUMBERS_OF_LINES, isBoxShownOrEmpty, COMMENT_CARD_ROOM_AT_FOOT, NO_CARDS_PLACED, doesCellShowAnything, ERRORS_OFFER_TOP_PART, SELECTION_SUMMARY_HEIGHT, boxWithRoomForFlag, frozenCardsBox } from './cards-place.ts';
 import { isCheckboxFormat, booleanOfValue } from '../chips/checkboxes.ts';
 import { isFormulaCell, areasOverlap } from '../model/workbook.ts';
 import { dropdownAtCell } from '../chips/dropdown-options.ts';
 import { NO_COLOR } from '../model/colors.ts';
+import { dropdownOptionsOfCell } from '../model/cell-text.ts';
+import { doesDropdownTakeSeveral } from '../format/conditional/descriptions.ts';
 import { dropdownChipColors, cellColorsOfFormat, NO_CELL_COLORS, defaultTextColorsOnFill, contrastingShades } from '../format/cell-colors.ts';
 import { dropdownChipExtraWidth } from './chip-metrics.ts';
 import { cellShownText } from '../clipboard/text-escaping.ts';
@@ -156,11 +84,11 @@ import { areaOfFilteredTable } from '../tables/finding.ts';
 import { dropdownEditorOfPane } from '../state/queries.ts';
 import { spillOutlineOfEntry, endOfWrappedTextIfCut, isCellEntryBlank, entryHintRoomOf, GRID_PIXEL_SLACK } from './entry-hints.ts';
 import { areaToA1AsStored } from '../formulas/from-words/where.ts';
-import { placedViewsToDraw, chartInputAreasWithHue } from '../charts/placed-views.ts';
+import { placedViewsToDraw } from '../charts/placed-views.ts';
 import { stuckHeadersOfView, stuckHeadersBottom, isRowUnderStuckHeader } from './sticky-headers.ts';
 import { startOfAreaToChart } from '../selection/table-select.ts';
 import { FLAG_HEIGHT, placeSelectionFlag, AGENT_FLAG_WIDTH, layOutSelectionFlags } from '../presence/flags.ts';
-import { fillHandleBox, fillAreaOfDrag } from '../selection/fill-handle.ts';
+import { fillHandleBox, fillAreaOfDrag, endFillDrag } from '../selection/fill-handle.ts';
 import { areaCoveringChanges, MAX_CHANGE_GROUPS_APART, changesSpanWholeLines } from '../agent/changes-by-agent.ts';
 import { cellsShownByAgent } from '../agent/shown-by-agent.ts';
 import { movingLinesDropIndex, selectedWholeLines } from '../selection/move-lines.ts';
@@ -181,7 +109,7 @@ import { dropdownAtActiveCell } from '../chips/dropdowns.ts';
 import { isTimeCell } from '../editor/time-list.ts';
 import { addRowsControlBox, rowsAddableAtEnd, addColumnsControlBox } from './lines-at-end.ts';
 import { landingAreaOfMovingCells, moveGrabStrips, tableHandles, tableHandleBox } from '../selection/move-cells.ts';
-import { errorsOfferShown } from '../formulas/fix/errors-offer.ts';
+import { errorsOfferShown } from '../formulas/fix/errors-offer.tsx';
 import {
   mayOfferAtSelection,
   isAreaJustActiveCell,
@@ -193,7 +121,6 @@ import { areCellLinesCut, hasCellSeveralLines } from './wrapped-rows.ts';
 import { isSumWithFormulaCell } from '../selection/figures.ts';
 import { lastShownColumnEdge } from './resize-lines.ts';
 import { isIdleOrTapping } from '../state/transitions.ts';
-import { markImportedCells } from '../import/marks-of-import.ts';
 import { filteredTableOutlines, outlineOfFilterNotDrawnYet, foundTableOutlines, isAreaInFilteredTable } from '../tables/table-outlines.ts';
 import { ownFilterSeamPositions, hiddenLineSeamPositions } from './outline-groups.ts';
 import { shownChartBeingMade } from '../charts/chart-being-made-state.ts';
@@ -201,8 +128,9 @@ import { POINTER_DRAG_KINDS } from '../selection/pointer.ts';
 import { doesEntryReadSigns } from '../editor/start-entry.ts';
 import { workingCardRoom } from '../agent/turn-of-agent.ts';
 import { newMovedCellsParts, movedCellsCopy, windowOfLines } from './moved-cells-copy.ts';
+import { NO_COLORS_OF_CELLS, formatsDrawnForBars, type ColorsOfCells } from './cells-behind-bars.ts';
 import type { SelectionHandle } from '../kit/selection-frame.tsx';
-import type { CellContents, ColumnId, RowId } from '@openartifactsai/sheets-core';
+import type { CellContents, ColumnId, DropdownOption, RowId } from '@openartifactsai/sheets-core';
 import type { ChangeJoinedInMark, FontMark, OwnFilter, PageState } from '../state/initial-state.ts';
 import type { ReadsWithTextMeasurer, ShiftOfView } from '../state/controller.ts';
 import type { PointerPressed } from '../state/event-reducer.ts';
@@ -271,9 +199,9 @@ type LiteralsOfGridView = Record<string, unknown> & {
 export function gridViewOf(
   state: PageState,
   reads: ReadsWithTextMeasurer,
-  selectionSummary: FigureOfCells | null,
   isReadOnly: boolean,
   shift: ShiftOfView | null = null,
+  areNumbersCutAtView = false,
 ) {
   let columnsMoving = columnsOfTableMoving(state, reads);
   let moveUnanswered = state.moveOfColumnsUnanswered?.before === reads ? state.moveOfColumnsUnanswered.moved : null;
@@ -291,8 +219,13 @@ export function gridViewOf(
   let ownRowOrder = ownRowOrderOfSheet(readsNow, sheetId);
   let layout = layoutOfView(state, readsMoved);
   let [rowReach, columnReach] = [extraReachOfShift(shift?.y ?? 0), extraReachOfShift(shift?.x ?? 0)];
-  let [rowPaneSpans, columnPaneSpans] = [rowPanes(state, layout, state, rowReach), columnPanes(state, layout, state, columnReach)];
+  let viewBesideSideCard = withSideCardWidthGiven(state);
+  let [rowPaneSpans, columnPaneSpans] = [rowPanes(state, layout, state, rowReach), columnPanes(state, layout, viewBesideSideCard, columnReach)];
   let spansOfArea = (area: CellArea) => rangeSpansOnScreen(area, state, layout, state);
+  let drawnBoxOfArea = (area: CellArea) =>
+    drawnBoxOfSpans(spansOfArea(area)) === null
+      ? null
+      : drawnBoxOfSpans(rangeSpansOnScreen(area, state, layout, viewBesideSideCard));
   let isActiveCellInSheet = state.activeCell.sheetId === sheetId;
   let activeArea = isActiveCellInSheet ? mergedAreaOrCellOf(readsNow, state.activeCell) : null;
   const areaOfSelection = isActiveCellInSheet ? selectedArea(state, readsNow) : null;
@@ -342,7 +275,8 @@ export function gridViewOf(
   let isInTableHeader = makeIsInTableHeader(outlinedTables);
   let isHeading = tableHeadingsAtActiveCell(state, readsNow, layout);
   let headerGroundOf = (area: CellArea) => (isFilterHeaderArea(area) ? 'header' : isInTableHeader(area) ? 'foundHeader' : 'sheet');
-  let looks = looksWithoutHeaderGray(drawnFormatsMoved, readsNow, (area: CellArea) => headerGroundOf(area) !== 'sheet');
+  let looks = makeIsInTableHeader(tablesInViewToFormat(state, readsNow));
+  let looksOfCells = looksWithoutHeaderGray(drawnFormatsMoved, readsNow, (area: CellArea) => headerGroundOf(area) !== 'sheet' || looks(area),);
   let isInTable = makeIsInTable(state, readsNow, outlinedTables);
   let tableEdgeColumnsOfRow = makeTableEdgeColumnsOfRow(state, readsNow, layout, outlinedTables);
   let cornersOfTable = makeCornersOfTable(state, readsNow, layout, outlinedTables);
@@ -357,7 +291,7 @@ export function gridViewOf(
     })?.includes('left') === true;
   let formatAt = (rowIndex: number, columnIndex: number): WholeCellFormat => {
     let key = rowIndex * layout.columnCount + columnIndex;
-    let format = formatsByIndex.get(key) ?? looks.formatOf(cellIdAt(rowIndex, columnIndex));
+    let format = formatsByIndex.get(key) ?? looksOfCells.formatOf(cellIdAt(rowIndex, columnIndex));
     formatsByIndex.set(key, format);
     return format;
   };
@@ -696,7 +630,10 @@ export function gridViewOf(
       };
       let cellRect = boxOfCellRange(area, layout);
       let footBorderHidden = hiddenByBorderAtFoot(state, readsNow, layout, area);
-      let mergedSpans = mergedArea === undefined ? null : withEndsNotUnderFrozenLines(spansOfArea(mergedArea));
+      let mergedSpans =
+        mergedArea === undefined
+          ? null
+          : withEndsNotUnderFrozenLines(rangeSpansOnScreen(mergedArea, state, layout, viewBesideSideCard));
       let mergedBox = mergedSpans === null ? null : drawnBoxOfSpans(mergedSpans, BIG_BOX_MARGIN_PAST_SIGHT);
       let cellBox = mergedSpans === null ? boxInScrolledPane(scroll, cellRect) : mergedBox;
       if (cellBox === null) continue;
@@ -714,7 +651,7 @@ export function gridViewOf(
             }
           : cellIdAt(position.rowIndex, position.columnIndex);
       let cell = readsNow.cellOf(cellId);
-      let { format, paints, isTextColorFromRule } = looks.lookOf(cellId, position);
+      let { format, paints, isTextColorFromRule } = looksOfCells.lookOf(cellId, position);
       let { formula: fixFormula = null, shownWhileItWaits = null }: Partial<FixOnCell> = fixByCellKey.get(cellKeyText(cellId)) ?? {};
       let cellShown: CellContents | FormulaShownAsText | null =
         fixFormula === null
@@ -764,8 +701,10 @@ export function gridViewOf(
       let isActive = position.rowIndex === activeArea?.topRowIndex && position.columnIndex === activeArea.leftColumnIndex;
       let opensDropdownList = isOfDropdown && !isReadOnly && dropdownAtCell(readsNow, cellId) !== null;
       let placeholderColor = opensDropdownList && valueSource === null ? NO_COLOR : null;
-      let pillColor = cell?.dropdownOption?.color ?? placeholderColor;
-      let pill = pillColor === null ? null : dropdownChipColors(paints.fill, pillColor);
+      let dropdownOptions = dropdownOptionsOfCell(cell);
+      let takesSeveralOptions = doesDropdownTakeSeveral(readsNow, cellId, dropdownOptions);
+      let pillColorShown = dropdownOptions[0]?.color ?? placeholderColor;
+      let pill = pillColorShown === null ? null : dropdownChipColors(paints.fill, pillColorShown);
       let pillRoom = dropdownChipExtraWidth(pill !== null, opensDropdownList);
       let shownText = shownCellText(
         valueSource,
@@ -775,19 +714,20 @@ export function gridViewOf(
           pillRoom === 0 && readsNow.widthOfCharacters(textShown, format.font) > textRoomPastPadding(cellWidth - filterButtonRoom),
       );
       let textColor = isTextColorFromRule ? null : shownText.textColor;
-      let text = checkboxState === null ? (firstPerson?.name ?? shownText.text) : '';
+      let text = takesSeveralOptions ? dropdownOptions[0]?.label : undefined;
+      let textShown = checkboxState === null ? (firstPerson?.name ?? text ?? shownText.text) : '';
       let spokenValue =
         firstPerson === null
           ? cellShownText(valueSource, readsNow.decimalSign)
           : joinPeopleNames(people.map(({ name }) => name));
-      let spokenText = checkboxState === null ? spokenValue : text;
+      let spokenText = checkboxState === null ? spokenValue : textShown;
       let alignment = isFormulaShown ? 'left' : resolvedHorizontalAlignment(format.alignment.horizontal, value);
-      let parts = cellTextLinks(cell, format, text, linkUrl).parts;
+      let parts = cellTextLinks(cell, format, textShown, linkUrl).parts;
       let listLines = parts.length === 0 ? NO_LIST_LINES : listLinesOfCell(cell);
       let textReach = textOverflowAround(
         textFlow,
         alignment,
-        text,
+        textShown,
         cellWidth - listIndentOfLines(listLines, format.font.size),
         format.font.size,
       );
@@ -818,13 +758,13 @@ export function gridViewOf(
       if (keyOfFixPill === cellKeyText(cellId))
         fixPillTexts.push({
           left: textBox.left,
-          width: Math.ceil(readsNow.widthOfCharacters(text, format.font)) + CELL_TEXT_PADDING_X,
+          width: Math.ceil(readsNow.widthOfCharacters(textShown, format.font)) + CELL_TEXT_PADDING_X,
           room: textBox.width - (isOverflowing ? 0 : pillRoom + filterButtonRoom),
         });
       if (isOverflowing && fixFormula !== null)
         fixTextEnds.set(
           `${rowIndex} ${columnIndex}`,
-          Math.min(textBox.left + textBox.width, cellBox.left + Math.ceil(readsNow.widthOfCharacters(text, format.font)) + CELL_TEXT_PADDING_X),
+          Math.min(textBox.left + textBox.width, cellBox.left + Math.ceil(readsNow.widthOfCharacters(textShown, format.font)) + CELL_TEXT_PADDING_X),
         );
       if (isOverflowing) {
         nextFreeColumn = overflowSpan!.leftColumnIndex + overflowSpan!.columnCount;
@@ -852,10 +792,10 @@ export function gridViewOf(
           : 0;
       let looksLikeError = fixFormula === null && showsRealError(cell ?? valueSource);
       let isCellInTable = isInTable(area);
-      let cutByViewAt = cellBox.left + cellBox.width - 1 > cellsAreaWidth(state) ? Math.max(0, cellsAreaWidth(state) - cellBox.left) : null;
+      let cutByViewAt = cellBox.left + cellBox.width - 1 > cellsAreaWidth(viewBesideSideCard) ? Math.max(0, cellsAreaWidth(viewBesideSideCard) - cellBox.left) : null;
       let textCutByViewAt =
-        cutByViewAt === null && isOverflowing && textBox.left + textBox.width >= cellsAreaWidth(state)
-          ? Math.max(0, cellsAreaWidth(state) - textBox.left)
+        cutByViewAt === null && isOverflowing && textBox.left + textBox.width >= cellsAreaWidth(viewBesideSideCard)
+          ? Math.max(0, cellsAreaWidth(viewBesideSideCard) - textBox.left)
           : null;
       cells.push({
         key: cellId.columnId,
@@ -875,8 +815,8 @@ export function gridViewOf(
         mergedColumnCount: mergedArea?.columnCount ?? null,
         hiddenAtLeft: mergedBox === null ? 0 : Math.max(0, mergedBox.showsIn.left - cellBox.left),
         hiddenAtTop: mergedBox === null ? 0 : Math.max(0, mergedBox.showsIn.top - cellBox.top),
-        text,
-        spokenText: spokenText === text ? null : spokenText,
+        text: textShown,
+        spokenText: spokenText === textShown ? null : spokenText,
         textColor: textColor === null ? null : textColorNameOf(textColor),
         opensCalendar: !isReadOnly && isCalendarFormat(format, readsNow, cellId),
         isCalendarOpen: isActive && state.calendar !== null,
@@ -903,10 +843,10 @@ export function gridViewOf(
         alignment,
         isCutAtEndOnly: value?.kind === 'number' && pillRoom === 0,
         mayTextFade:
-          (isCellInTable || textCutByViewAt !== null) &&
+          (isCellInTable || textCutByViewAt !== null || (areNumbersCutAtView && value?.kind === 'number')) &&
           mayCellTextFade(
             {
-              text,
+              text: textShown,
               format,
               textWidth: textBox.width,
               textCutByViewAt,
@@ -984,6 +924,15 @@ export function gridViewOf(
               },
         avatarUrl: firstPerson?.avatarUrl ?? null,
         otherPeople: people.length < 2 ? NO_OTHER_PEOPLE : people.slice(1),
+        otherOptions:
+          dropdownOptions.length < 2
+            ? NO_CARDS_PLACED
+            : dropdownOptions.slice(1).map(({ optionId, label, color }: DropdownOption) => ({
+                optionId,
+                label,
+                pill: dropdownChipColors(paints.fill, color),
+              })),
+        hasChipForEachOption: takesSeveralOptions,
         linkUrl,
         linkDrawnAs,
         linkCellKey: linkDrawnAs === 'words' || parts.length > 0 ? cellKeyText(cellId) : null,
@@ -1006,8 +955,6 @@ export function gridViewOf(
         shownForFixThatWaits: shownWhileItWaits,
         areKeysForFix: keyOfFixWithKeys === cellKeyText(cellId),
         isFixAskedFor: values.has(cellKeyText(cellId)),
-        markOfImport: null,
-        markOfImportDelayMs: 0,
       });
     }
     return cells;
@@ -1021,7 +968,6 @@ export function gridViewOf(
       key: rowId,
       headerText: String(rowNumberAsStored(rowIndex, ownRowOrder)),
       rowNumber: rowIndex + 1,
-      rowNumberWritten: rowNumberAsStored(rowIndex, ownRowOrder),
       top,
       height,
       outOfViewAbove: shownTop - top,
@@ -1072,7 +1018,7 @@ export function gridViewOf(
   let selectionBox =
     areaOfSelection === null || (activeArea !== null && isSameArea(areaOfSelection, activeArea) && !hasOtherRanges(state))
       ? null
-      : drawnBoxOfSpans(spansOfArea(areaOfSelection));
+      : drawnBoxOfArea(areaOfSelection);
   let lastColumnsWithText = [
     ...rowIndexes.map(
       (rowIndex) =>
@@ -1101,7 +1047,7 @@ export function gridViewOf(
   ].filter((columnIndex) => columnIndex !== null);
   let otherRangeBoxes = (isActiveCellInSheet ? state.otherRanges : []).flatMap((range) => {
     let area = selectedArea(range, readsNow);
-    let box = area === null ? null : drawnBoxOfSpans(spansOfArea(area));
+    let box = area === null ? null : drawnBoxOfArea(area);
     let { activeCell, selectionCorner } = range;
     let key = `${activeCell.rowId} ${activeCell.columnId} ${selectionCorner.rowId} ${selectionCorner.columnId}`;
     return box === null
@@ -1157,10 +1103,10 @@ export function gridViewOf(
         rowCount: bottomPosition.rowIndex - topPosition.rowIndex + 1,
         columnCount: 1,
       };
-      return [drawnBoxOfSpans(spansOfArea(area))].filter((box) => box !== null);
+      return [drawnBoxOfArea(area)].filter((box) => box !== null);
     }),
     ...areasOfRuleBeingEdited(state, readsNow)
-      .map((area) => drawnBoxOfSpans(spansOfArea(area)))
+      .map((area) => drawnBoxOfArea(area))
       .filter((box) => box !== null),
   ];
   let isFixAwaited = fixCells.some(({ formula }) => formula === null);
@@ -1217,7 +1163,7 @@ export function gridViewOf(
   let entryCellId = activeAnchorCell(state, readsNow);
   let spill = isActiveCellInSheet ? spillOutlineOfEntry(state, readsNow, entryCellId) : null;
   let tableOfSpill = spill?.kind === 'fills' ? tableAreaOfFilledBody(spill.area, outlinedTables, state, readsNow) : null;
-  let spillBox = spill === null || tableOfSpill !== null ? null : drawnBoxOfSpans(spansOfArea(spill.area));
+  let spillBox = spill === null || tableOfSpill !== null ? null : drawnBoxOfArea(spill.area);
   let referenceMarks = new Map<string, ReferenceMark>();
   let { stage: formulaFromWords } = state.formulaFromWords;
   let arrivingFormula = formulaFromWords?.kind === 'proposed' && formulaFromWords.isArriving ? formulaFromWords : null;
@@ -1225,7 +1171,7 @@ export function gridViewOf(
     let { sheetId: referenceSheetId, area: referenceArea, hue: referenceHue } = reference;
     if (reference.pieces !== undefined) {
       for (let piece of referenceSheetId === sheetId ? reference.pieces : []) {
-        let pieceBox = drawnBoxOfSpans(spansOfArea(piece));
+        let pieceBox = drawnBoxOfArea(piece);
         if (pieceBox === null) continue;
         let pieceKey = areaToA1AsStored(piece, null);
         if (!referenceMarks.has(pieceKey))
@@ -1247,7 +1193,7 @@ export function gridViewOf(
       columnIndex: referenceArea.leftColumnIndex,
     };
     let areaShown = (isOneCell ? readsNow.mergedAreaAt(sheetId, position) : null) ?? referenceArea;
-    let refBox = drawnBoxOfSpans(spansOfArea(areaShown));
+    let refBox = drawnBoxOfArea(areaShown);
     let leavesTextAsItIs = reference.isNamedInWords === true;
     let arrivesAtPart = arrivingFormula?.lightsAtPart[refKey] ?? null;
     if (refBox !== null)
@@ -1261,8 +1207,8 @@ export function gridViewOf(
   }
   for (let { area: inputArea, hue: inputHue } of state.referencesInEntry.length > 0
     ? []
-    : chartInputAreasWithHue(state, readsNow)) {
-    let [inputKey, inputBox] = [areaToA1AsStored(inputArea, null), drawnBoxOfSpans(spansOfArea(inputArea))];
+    : endFillDrag(state, readsNow)) {
+    let [inputKey, inputBox] = [areaToA1AsStored(inputArea, null), drawnBoxOfArea(inputArea)];
     if (inputBox !== null && !referenceMarks.has(inputKey))
       referenceMarks.set(inputKey, {
         cells: inputKey,
@@ -1274,7 +1220,7 @@ export function gridViewOf(
   }
   let stuckHeaders = stuckHeadersOfView(state, readsNow, layout, shift?.y);
   let tableOutlineOf = (area: CellArea): TableOutlineDrawn | null => {
-    let box = drawnBoxOfSpans(spansOfArea(area));
+    let box = drawnBoxOfArea(area);
     if (box === null) return null;
     let stuckHeader = stuckHeaders.find(
       (header) => header.firstRowIndex === area.topRowIndex && header.firstColumnIndex === area.leftColumnIndex,
@@ -1386,7 +1332,7 @@ export function gridViewOf(
     return areaOfSelection !== null && area !== null && isSameArea(unionOfAreas(areaOfSelection, area), area);
   });
   let selectionsOfOthers = state.selectionsOfOthers.flatMap((selectionOfOther) => {
-    let { tabKey, userId, selection, movedAtMs } = selectionOfOther;
+    let { tabKey, userId, selection, movedAtMs, isEntryOpen: isEntryOpen } = selectionOfOther;
     if (selection.activeCell.sheetId !== sheetId) return [];
     let area = selectedAreaAsSeen(selection, readsNow);
     let box = area === null ? null : boxWithFlagRoom(spansOfArea(area));
@@ -1401,10 +1347,17 @@ export function gridViewOf(
         ...flagRoomOf(area),
         movedAtMs,
         isUnderOwnOutline,
+        ...(isEntryOpen === true && {
+          isEntryOpen: isEntryOpen,
+        }),
         ...flagLook,
       },
     ];
   });
+  let selectionsOfOthersInOrder = [
+    ...selectionsOfOthers.filter(({ isEntryOpen }) => isEntryOpen === true),
+    ...selectionsOfOthers.filter(({ isEntryOpen }) => isEntryOpen !== true),
+  ];
   let marksOfChangesByAgent = state.changesByAgent
     .filter(({ isOfLayoutAlone }) => isOfLayoutAlone !== true)
     .flatMap(
@@ -1481,7 +1434,7 @@ export function gridViewOf(
           },
         ];
   let copiedArea = state.copiedCells?.activeCell.sheetId === sheetId ? selectedArea(state.copiedCells, readsNow) : null;
-  let outlinesOfOthers = [...selectionsOfOthers];
+  let outlinesOfOthers = [...selectionsOfOthersInOrder];
   outlinesOfOthers.reverse();
   let lineResize = lineResizeOfView(state, readsNow);
   let { dragging } = state;
@@ -1509,7 +1462,7 @@ export function gridViewOf(
           };
   let entryPosition = readsNow.positionOfCell(entryCellId);
   let entryLooks =
-    entryCellId.sheetId === sheetId ? looks : drawnFormatsOf(readsNow, entryCellId.sheetId, readsNow.formatsGivenIn(entryCellId.sheetId));
+    entryCellId.sheetId === sheetId ? looksOfCells : drawnFormatsOf(readsNow, entryCellId.sheetId, readsNow.formatsGivenIn(entryCellId.sheetId));
   let { format: entryFormat, paints: entryPaints } =
     entryPosition === null
       ? {
@@ -1574,7 +1527,7 @@ export function gridViewOf(
     };
   };
   let clearPageSize = {
-    width: body.width,
+    width: widthAtActiveCell(state, activeCellBox),
     height: cellsHeightAboveFloats(withRoomUnderNoticesAtFoot(state, readsNow)),
   };
   let editorScale = editorScaleOf(state, readsNow, editorFormat.font.size);
@@ -1601,32 +1554,33 @@ export function gridViewOf(
       ? expandedEntryLayout(
           state.mode,
           activeCellBox ?? editorBoxOfSpans(spansOfArea(activeArea)),
-          clearPageSize,
+          {
+            ...clearPageSize,
+            width: body.width,
+          },
           editorFormatWithLooks.font,
           readsNow,
         )
       : null;
-  let {
-    editorBox,
-    editorLineCount,
-    editorFoldsAt,
-  } = expandedLayout !== null
-    ? {
-        editorBox: {
-          ...expandedLayout.text,
-          showsIn: {
-            left: 0,
-            top: 0,
-            ...clearPageSize,
+  let { editorBox, editorLineCount, editorFoldsAt } =
+    expandedLayout !== null
+      ? {
+          editorBox: {
+            ...expandedLayout.text,
+            showsIn: {
+              left: 0,
+              top: 0,
+              ...clearPageSize,
+              width: body.width,
+            },
           },
-        },
-        editorLineCount: expandedLayout.lineCount,
-        editorFoldsAt: {
-          width: expandedLayout.text.width,
-          isLineFolded: true,
-        },
-      }
-    : state.mode.kind === 'editing' && activeCellBox !== null
+          editorLineCount: expandedLayout.lineCount,
+          editorFoldsAt: {
+            width: expandedLayout.text.width,
+            isLineFolded: true,
+          },
+        }
+      : state.mode.kind === 'editing' && activeCellBox !== null
       ? editorLayoutOf(
           state.mode,
           activeCellBox,
@@ -1651,7 +1605,7 @@ export function gridViewOf(
           ...pageSize,
           height: Math.min(pageSize.height, addRowsControl.top),
         };
-  let summaryPlace = selectionSummary === null || selectionBox === null ? null : selectionSummaryPlace(selectionBox, roomForSummary);
+
   let fillArea = fillAreaOfDrag(stateWithDragHeld, readsNow);
   let landingAreaOfCells = landingAreaOfMovingCells(stateWithDragHeld, readsNow);
   let explainedCellBoxUnclipped = explainedArea === null ? null : drawnBoxOfSpans(spansOfArea(explainedArea));
@@ -1676,7 +1630,7 @@ export function gridViewOf(
       : rows.flatMap(
           (row) =>
             row.cells
-              .filter(({ text, pill, checkbox }) => text !== '' || pill !== null || checkbox !== null)
+              .filter(doesCellShowAnything)
               .flatMap((cell) => {
                 let { left, width, height, frozenBy } = cell;
                 let isInError = cell.looksLikeError || cell.isFormulaOfFix;
@@ -1709,7 +1663,7 @@ export function gridViewOf(
         );
   let placedViews = placedViewsToDraw(state, readsNow, isReadOnly);
   let placedViewBoxes = placedViews.flatMap(({ box, isInView }) => (isInView ? [clipBoxToShown(box)] : []));
-  let errorsOfferCornerOf = (explainedCard: PaneRect | null) => {
+  let errorsOfferCornerOf = (explainedCard: PaneRect | null, explainedCardCovers: 'line' | 'all' = 'line') => {
     let lastArea = offeredErrors === null ? null : mergedAreaOrCellOf(readsNow, offeredErrors.last);
     let askedAreas = (fixCellsAsked ?? []).flatMap((cellId: CellId) => mergedAreaOrCellOf(readsNow, cellId) ?? []);
     let firstArea = askedAreas[0] ?? firstErrorArea;
@@ -1724,13 +1678,26 @@ export function gridViewOf(
         leftOfFirst: spansOfArea(firstArea).across.start,
         rightOfFixes: Math.max(0, ...fixAreas.map(({ box }) => box.left + box.width)),
       },
-      state.zoom,
+      state,
+      explainedCardCovers,
       explainedCard,
       cellBoxesForOffer,
       placedViewBoxes,
     );
   };
+  let middleOfWaitingBox =
+    boxUnderWaitingBox === null
+      ? null
+      : {
+          left: boxUnderWaitingBox.left + boxUnderWaitingBox.width / 2 - ERRORS_OFFER_TOP_PART / state.zoom,
+          top: boxUnderWaitingBox.top + boxUnderWaitingBox.height / 2 - ERRORS_OFFER_TOP_PART / state.zoom,
+          width: (2 * ERRORS_OFFER_TOP_PART) / state.zoom,
+          height: (2 * ERRORS_OFFER_TOP_PART) / state.zoom,
+        };
   let cornerOfErrorsOffered =
+    (state.fixesOnCells.stage === null
+      ? null
+      : (errorsOfferCornerOf(boxUnderWaitingBox, 'all') ?? errorsOfferCornerOf(middleOfWaitingBox, 'all'))) ??
     errorsOfferCornerOf(activeCellBox) ??
     (state.fixesOnCells.stage === null
       ? null
@@ -1747,7 +1714,8 @@ export function gridViewOf(
     fixPillBox.left + fixPillBox.width < cornerOfErrorsOffered.left + ERRORS_OFFER_WIDTH / state.zoom &&
     cornerOfErrorsOffered.left < fixPillBox.left + fixPillBox.width + FIX_PILL_REACH / state.zoom &&
     fixPillBox.left < cornerOfErrorsOffered.left &&
-    fixPillBox.top - (isFixPillTextWhole ? 0 : FIX_PILL_ROOM_ABOVE / state.zoom) < cornerOfErrorsOffered.top + ERRORS_OFFER_HEIGHT / state.zoom &&
+    fixPillBox.top - (isFixPillTextWhole ? 0 : FIX_PILL_ROOM_ABOVE / state.zoom) <
+      cornerOfErrorsOffered.top + SELECTION_SUMMARY_HEIGHT(state.areListRowsTall) / state.zoom &&
     cornerOfErrorsOffered.top < fixPillBox.top + fixPillBox.height;
   let explainedRect = explainedArea === null ? null : rectOfSpans(spansOfArea(explainedArea));
   let sideOfExplainedCell =
@@ -1772,26 +1740,37 @@ export function gridViewOf(
     activeDrawnCell !== undefined &&
     isExpandOfferedAtActiveCell(state, readsNow) &&
     (endOfTextCut !== null || hasCellSeveralLines(state.activeCell, layout, readsNow));
-  let offerPlaceBeside = (side: SelectionOfferSide) => {
+  let offerPlaceBeside = () => {
     let place = !offersAtSelection
       ? null
-      : placeOfSelectionOffer(spansOfArea(areaOfSelection), roomForSummary, state.zoom, {
-          side,
-          endOfCutText,
-        });
-    return place !== null && isSelectionOfferCovered(place, placedViewBoxes, state.zoom, side) ? null : place;
+      : placeOfSelectionOffer(spansOfArea(areaOfSelection), roomForSummary, state.zoom, endOfCutText);
+    let isOfferCoveredBy = (boxes: readonly PaneRect[]) => place !== null && isSelectionOfferCovered(place, boxes, state.zoom);
+    if (place === null || isOfferCoveredBy(placedViewBoxes)) return null;
+    if (isSingleCellSelected) return place;
+    let errorsOfferBoxes =
+      cornerOfErrorsOffered === null
+        ? []
+        : [
+            {
+              ...cornerOfErrorsOffered,
+              width: ERRORS_OFFER_WIDTH / state.zoom,
+              height: SELECTION_SUMMARY_HEIGHT(state.areListRowsTall) / state.zoom,
+            },
+          ];
+    let shownFrom = {
+      left: wholeInViewRect.left,
+      top: state.scrollTop === 0 ? 0 : frozenRowsHeight(layout),
+    };
+    return isOfferCoveredBy(marksOfComments) ||
+      isOfferCoveredBy(errorsOfferBoxes) ||
+      isOfferCoveredBy([...selectionsOfOthersInOrder, ...marksOnChangesByAgent].map(boxWithRoomForFlag)) ||
+      rows.some((row) => row.cells.some((cell) => doesCellShowAnything(cell) && isOfferCoveredBy(frozenCardsBox(cell, row, shownFrom))))
+      ? null
+      : place;
   };
   let explainedCellBox = explainedCellBoxUnclipped === null ? null : clipBoxToShown(explainedCellBoxUnclipped);
   let explainedTop = explainedCell?.link?.box.y ?? (explainedCellBox === null ? null : body.top + explainedCellBox.top);
   let roomAboveExplainedCell = explainedTop === null ? 0 : Math.max(0, explainedTop - Math.max(body.top, roomAboveGridForFind(state)));
-  let selectionSummaryView =
-    selectionSummary === null || summaryPlace === null || state.menu !== null
-      ? null
-      : {
-          summary: selectionSummary,
-          opensMenu: !isReadOnly && isSumWithFormulaCell(selectionSummary),
-          ...summaryPlace,
-        };
   return {
     body,
     yetToGlide: shift,
@@ -1850,13 +1829,13 @@ export function gridViewOf(
             between: landingLine.between,
             offset: landingLine.offset,
           },
-    rows: markImportedCells(rows, state),
+    rows,
     endOfFrozenRows:
       layout.frozenRowCount === 0
         ? null
         : {
             at: frozenRowsHeight(layout),
-            length: Math.min(cellsAreaWidth(state), Math.max(frozenColumnsWidth(layout), columnsEndOnScreen(state, layout))),
+            length: Math.min(cellsAreaWidth(viewBesideSideCard), Math.max(frozenColumnsWidth(layout), columnsEndOnScreen(state, layout))),
             isOverCells: state.scrollTop > 0,
           },
     endOfFrozenColumns:
@@ -1884,7 +1863,7 @@ export function gridViewOf(
               rowIndex: mergedArea.topRowIndex,
               columnIndex: mergedArea.leftColumnIndex,
             };
-      let { fill } = looks.lookOf(cellIdAt(position.rowIndex, position.columnIndex), position).paints;
+      let { fill } = looksOfCells.lookOf(cellIdAt(position.rowIndex, position.columnIndex), position).paints;
       let doesTextOverflow = doesTextOverflowCell(rowIndex, columnIndex);
       let hasGround = format.alignment.wrap === true || mergedArea !== null || doesTextOverflow;
       let area = mergedArea ?? {
@@ -1971,7 +1950,22 @@ export function gridViewOf(
             },
           ];
     }),
-    copiedCellsBox: copiedArea === null ? null : drawnBoxOfSpans(spansOfArea(copiedArea)),
+    placeLitByLink: state.cellsLinkedTo?.kind === 'lit' ? state.cellsLinkedTo.place : null,
+    copiedCellsBox: copiedArea === null ? null : drawnBoxOfArea(copiedArea),
+    otherCopiedBoxes: (copiedArea === null ? [] : (state.copiedCells?.otherRanges ?? [])).flatMap(
+      (copiedRange, index) => {
+        let otherCopiedArea = selectedArea(copiedRange, readsNow);
+        let box = otherCopiedArea === null ? null : drawnBoxOfArea(otherCopiedArea);
+        return box === null
+          ? []
+          : [
+              {
+                key: `${index}`,
+                box,
+              },
+            ];
+      },
+    ),
     fillHandleBox: fillHandle,
     isFlagInSquareOfFillHandle: fillHandle !== null && marksOfComments.some(({ endsWith }) => endsWith === 'selection'),
     offersAtSelection: !offersAtSelection
@@ -1982,10 +1976,9 @@ export function gridViewOf(
           isOneCell: isSingleCellSelected,
           isTextCutOff: endOfCutText !== null,
           comes: state.offersAtSelection.areCellsSelectedByPointer ? 'atOnce' : 'afterRest',
-          beside: offerPlaceBeside('full'),
-          besideIfShort: isSingleCellSelected ? offerPlaceBeside('short') : null,
+          beside: offerPlaceBeside(),
         },
-    fillPreviewBox: fillArea === null ? null : drawnBoxOfSpans(spansOfArea(fillArea)),
+    fillPreviewBox: fillArea === null ? null : drawnBoxOfArea(fillArea),
     isFillHandleHeld: state.dragging?.kind === 'filling',
     edgesToMoveCellsBy: moveGrabStrips(state, readsNow, isReadOnly, outlinedTables),
     handlesOfTables: canCommentModePickNow(state) ? [] : tableHandles(outlinedTables, state, readsNow, isReadOnly),
@@ -2014,9 +2007,10 @@ export function gridViewOf(
     editorScale,
     expandedEntryCard: expandedLayout?.card ?? null,
     expandButtonStandsIn: isExpanded && editorBox !== null ? 'entry' : isExpandOfferedAtCell ? 'cell' : null,
-    isExpandButtonAfterPress: isExpandOfferedAtCell && state.offersAtSelection.areCellsSelectedByPointer,
     editorFlagStands: null,
     clearBodyHeight: clearPageSize.height,
+    widthUnderSideCard: state.widthUnderSideCard,
+    footOfSideCard: state.footOfSideCard,
     editorFormat,
     editorLooks: state.mode.kind === 'editing' ? state.mode.looks : undefined,
     doesEntryReadSigns: doesEntryReadSigns(state, readsNow),
@@ -2030,7 +2024,7 @@ export function gridViewOf(
     waitingBoxKeepsClear,
     editorPaints,
     isEditorAComboBox,
-    isEntryAmongPeople: isEntryAmongPeople(state, readsNow),
+    isEntryAmongChips: isEntryAmongPeople(state, readsNow) || isSearchingSeveralOptions(state, readsNow),
     isEditorOverCalendar: doesCellTakeCalendar(readsNow, activeAnchorCell(state, readsNow)),
     entryHintRoom:
       editorBox === null ||
@@ -2076,7 +2070,11 @@ export function gridViewOf(
     areCellsOfErrorsOfferInView:
       errorsOfferArea !== null &&
       (isBoxShownOrEmpty(spansOfArea(errorsOfferArea)) ||
-        rows.some(({ cells }) => cells.some((cell) => cell.looksLikeError && cell.text !== '#N/A'))),
+        rowsClearOfSideCard({
+          ...state,
+          rows,
+          body,
+        }).some(({ cells }) => cells.some((cell) => cell.looksLikeError && cell.text !== '#N/A'))),
     roomAboveExplainedCell: roomAboveExplainedCell * state.zoom,
     boxesReachedByEditor,
     marksOfFixes,
@@ -2111,7 +2109,7 @@ export function gridViewOf(
           : tableOutlineOf(chartAreaStart),
     marksOfReferences: [...referenceMarks.values()],
     outlinesOfOthers,
-    nameFlagsOfOthers: layOutSelectionFlags(selectionsOfOthers, pageSize.height, frozenRowsHeight(layout), rows),
+    nameFlagsOfOthers: layOutSelectionFlags(selectionsOfOthersInOrder, pageSize.height, frozenRowsHeight(layout), rows),
     marksOfComments,
     markOfNewComment: state.newCommentOn === null ? null : commentBoxOf(state.newCommentOn),
     lowestFootWithRoomForCommentCard:
@@ -2124,7 +2122,7 @@ export function gridViewOf(
     mayCommentBePreviewed: !wouldCommentBeInTheWay && !(state.comments ?? []).some(({ isOpen }) => isOpen),
     marksOfProtections: protectedAreasOf(state, readsNow, state.sheetId).flatMap((protection) => {
       let { area, isKeptFromViewer, isOfWholeSheet } = protection;
-      let box = isOfWholeSheet && !isKeptFromViewer ? null : drawnBoxOfSpans(spansOfArea(area));
+      let box = isOfWholeSheet && !isKeptFromViewer ? null : drawnBoxOfArea(area);
       return box === null || box.height === 0
         ? []
         : [
@@ -2135,7 +2133,7 @@ export function gridViewOf(
           ];
     }),
     marksOfChangedCells: cellsChangedFromDefaults(readsNow, state.sheetId).flatMap(({ cellId, area }) => {
-      let box = drawnBoxOfSpans(spansOfArea(area));
+      let box = drawnBoxOfArea(area);
       return box === null || box.height === 0 || box.width === 0
         ? []
         : [
@@ -2148,7 +2146,7 @@ export function gridViewOf(
     defaultThatActiveCellIsChangedFrom: defaultOfActiveCell,
     tintsOfFind: (state.find?.hits ?? []).flatMap(({ cellId }) => {
       let area = cellId.sheetId === state.sheetId ? mergedAreaOrCellOf(readsNow, cellId) : null;
-      let box = area === null ? null : drawnBoxOfSpans(spansOfArea(area));
+      let box = area === null ? null : drawnBoxOfArea(area);
       return box === null || box.height === 0
         ? []
         : [
@@ -2180,7 +2178,6 @@ export function gridViewOf(
     }),
     latestRevisionByAgent: state.changesByAgent.at(-1)?.revision ?? 0,
     changesAskedFor: state.changesAskedFor,
-    selectionSummary: selectionSummaryView,
     roomOfAgentAtWork: workingCardRoom(state, readsNow, isReadOnly),
     roomOfWhatAddsRows: addRowsControl,
     mostRowsToAdd: addRowsControl === null ? 0 : rowsAddableAtEnd(state, readsNow, layout),
@@ -2210,12 +2207,11 @@ export function keptHeaderViewsOf(
         ...state,
         scrollTop: stuckHeader.topInSheet - stuckHeader.showFrom,
         gridHeight: stuckHeader.showFrom === 0 ? COLUMN_HEADER_HEIGHT + stuckHeader.height : state.gridHeight,
+        widthUnderSideCard: 0,
         selectionsOfOthers: [],
         changesByAgent: [],
-        marksOfImport: null,
       },
       reads,
-      null,
       isReadOnly,
     );
     return {
@@ -2343,7 +2339,7 @@ export function movedCellsView(stateAsGiven: PageState, reads: ReadsWithTextMeas
       },
       state,
       reads,
-      (stateOfCopy, readsOfCopy) => gridViewOf(stateOfCopy, readsOfCopy, null, isReadOnly),
+      (stateOfCopy, readsOfCopy) => gridViewOf(stateOfCopy, readsOfCopy, isReadOnly),
     );
   let inHeaderKept = (part: CopyOfHeldCells, isOfFoundTable: boolean) => {
     let kept = start.inHeaderKept.get(part);
@@ -2358,11 +2354,14 @@ export function movedCellsView(stateAsGiven: PageState, reads: ReadsWithTextMeas
         }),
       ),
     };
-    return (start.inHeaderKept.set(part, made), made);
+    start.inHeaderKept.set(part, made);
+    return made;
   };
+  let { down: landingDown } = rangeSpansOnScreen(landingArea, state, layout, state);
+  let viewBesideSideCard = gridAtRowBelowSideCard(state, Math.min(landingDown.end, landingDown.showTo) - 1);
   let panes = rowPanes(state, layout, state).flatMap(
     (rowPane) =>
-      columnPanes(state, layout, state).flatMap((columnPane) => {
+      columnPanes(state, layout, viewBesideSideCard).flatMap((columnPane) => {
         let rowsInPane = linesOfPaneWithin(rowPane, landingArea.topRowIndex, landingArea.rowCount);
         let columnsInPane = linesOfPaneWithin(columnPane, landingArea.leftColumnIndex, landingArea.columnCount);
         if (rowsInPane === null || columnsInPane === null) return [];
@@ -2439,7 +2438,7 @@ export function movedCellsView(stateAsGiven: PageState, reads: ReadsWithTextMeas
     handleBox.top + handleBox.height <= landingSpans.down.showTo &&
     (headerShown !== null || landingSpans.down.start + firstRow.height > landingSpans.down.showFrom);
   return {
-    panes,
+    panes: panes,
     home: drawnBoxOfSpans(homeSpans),
     homeAt: {
       left: homeSpans.across.start,
@@ -2450,6 +2449,34 @@ export function movedCellsView(stateAsGiven: PageState, reads: ReadsWithTextMeas
     scroll: `${state.scrollLeft} ${state.scrollTop}`,
   };
 }
+
+/** The colors the selected cells in view are drawn with, kept the same object while they do not change. */
+export function selectedCellsInView(
+  { sheetId, activeCell, selectionCorner, otherRanges }: Pick<PageState, 'sheetId' | 'activeCell' | 'selectionCorner' | 'otherRanges'>,
+  reads: ReadsWithTextMeasurer,
+  rows: readonly Pick<DrawnRow, 'cells'>[],
+): ColorsOfCells {
+  let cached = SELECTED_CELLS_CACHE.get(activeCell),
+    selectedCells = rows.flatMap(({ cells }) => cells.filter(({ isSelected, isActive }) => isSelected || isActive));
+  if (selectedCells.length === 0)
+    return cached?.selectionCorner === selectionCorner && cached.otherRanges === otherRanges ? cached.answer : NO_COLORS_OF_CELLS;
+  let colors = formatsDrawnForBars(reads, sheetId, selectedCells),
+    colorsBefore = cached?.answer ?? NO_COLORS_OF_CELLS,
+    answer = JSON.stringify(colors) === JSON.stringify(colorsBefore) ? colorsBefore : colors;
+  return (
+    SELECTED_CELLS_CACHE.set(activeCell, {
+      selectionCorner,
+      otherRanges,
+      answer,
+    }),
+    answer
+  );
+}
+/** The last colors of selected cells worked out for an active cell, and the selection they were for. */
+interface SelectedCellsColors extends Pick<PageState, 'selectionCorner' | 'otherRanges'> {
+  answer: ColorsOfCells;
+}
+export const SELECTED_CELLS_CACHE = new WeakMap<PageState['activeCell'], SelectedCellsColors>();
 export const isKeptHeaderUnderEditor = (
   { top, height, parts }: Pick<KeptHeaderDrawn, 'top' | 'height' | 'parts'>,
   editorBox: Pick<PaneRect, 'left' | 'top' | 'width' | 'height'> | null,

@@ -28,9 +28,12 @@ export interface FlagToPlace extends FlagRoom, PeerFlagLook {
   box: BoxShownIn;
   movedAtMs: number;
   isUnderOwnOutline: boolean;
+  /** Whether they are typing in a cell; their flag then has room for the mark that tells so. */
+  isEntryOpen?: boolean;
 }
 export interface NameFlag extends PeerFlagLook {
   key: string;
+  isEntryOpen?: true;
 }
 /** Name flags at one corner, drawn as one row. */
 export interface NameFlagGroup extends PlacedFlag {
@@ -200,7 +203,8 @@ export function layOutSelectionFlags(
       outlineKeys: [...outlineKeys, shownFlag.key],
       lastMoveAtMs: Math.max(existing?.lastMoveAtMs ?? 0, shownFlag.movedAtMs),
       isAllThatShows: existing?.isAllThatShows === true || shownFlag.isUnderOwnOutline,
-      areAllAsWide: atCorner.every((other) => boxRight(other.box) === boxRight(box)) && existing?.areAllAsWide !== false,
+      areAllAsWide:
+        atCorner.every((other) => boxRight(other.box) === boxRight(box)) && existing?.areAllAsWide !== false,
       areAllHeld: box.left > request.box.left && existing?.areAllHeld !== false,
     });
   }
@@ -214,9 +218,10 @@ export function layOutSelectionFlags(
         },
       ];
     let rightEdge = Math.max(...atCorner.map(({ box }) => boxRight(box)));
-    if (isFlagPastEdge(rightEdge, first.box.showsIn, flagWidthOf(first.name))) return [];
+    let firstFlagWidth = flagWidthOf(first.name, first.isEntryOpen);
+    if (isFlagPastEdge(rightEdge, first.box.showsIn, firstFlagWidth)) return [];
     let widestFlagRow = Math.max(...atCorner.map(({ widthOfAll }) => widthOfAll));
-    let left = Math.min(first.box.left, rightEdge - flagLeftInset(flagWidthOf(first.name), widestFlagRow));
+    let left = Math.min(first.box.left, rightEdge - flagLeftInset(firstFlagWidth, widestFlagRow));
     let heldBox = {
       ...first.box,
       left,
@@ -247,13 +252,15 @@ export function layOutSelectionFlags(
       (other) => other.edge === edge && isInSpan(other.atCorner[0]?.box.left ?? box.left, box.left + 1, width - 1),
     );
     let runningWidth = 0;
-    let flagEnds = atCorner.map(({ name }) => (runningWidth += flagWidthOf(name)));
+    let flagEnds = atCorner.map(({ name, isEntryOpen }) => (runningWidth += flagWidthOf(name, isEntryOpen)));
     let fitsWithBadge = (flagEnd: number, index: number) =>
       index === 0 || flagEnd + moreBadgeWidth(atCorner.length - index - 1) <= width;
     let shownCount = runningWidth <= width ? atCorner.length : flagEnds.filter(fitsWithBadge).length;
     let shownFlags = atCorner.slice(0, shownCount);
     let foldedCount = atCorner.length - shownFlags.length;
     let badgeWidth = foldedCount > 0 ? moreBadgeWidth(foldedCount) : 0;
+    // The room the row keeps after its flags: the badge of those folded, and the typing mark of the last flag shown.
+    let roomAfterFlags = badgeWidth + (shownFlags.at(-1)?.isEntryOpen === true ? FLAG_ENTRY_ROOM : 0);
     return [
       {
         key: first.key,
@@ -269,16 +276,27 @@ export function layOutSelectionFlags(
                 shownCells,
               )
             : 'left',
-        flags: shownFlags.map(
-          ({ key, name, color, inkColor }) => ({
-            key,
-            name,
-            color,
-            inkColor,
-          }),
+        flags: shownFlags.map(({ key, name, color, inkColor, isEntryOpen }): NameFlag =>
+          isEntryOpen === true
+            ? {
+                key,
+                name,
+                color,
+                inkColor,
+                isEntryOpen,
+              }
+            : {
+                key,
+                name,
+                color,
+                inkColor,
+              },
         ),
         countFolded: foldedCount,
-        flagsWidth: Math.max(Math.min(width, (flagEnds[shownCount - 1] ?? 0) + badgeWidth), foldedCount > 0 ? 2 * FLAG_PADDING + badgeWidth : 0),
+        flagsWidth: Math.max(
+          Math.min(width, (flagEnds[shownCount - 1] ?? 0) + badgeWidth),
+          roomAfterFlags > 0 ? 2 * FLAG_PADDING + roomAfterFlags : 0,
+        ),
       },
     ];
   });
@@ -288,10 +306,13 @@ export const FLAG_HEIGHT = 18;
 export const FLAG_PADDING = 6;
 export const FLAG_BORDER = 1;
 export const MORE_BADGE_PADDING = 3;
+/** The room a flag keeps for the mark that tells its person is typing in a cell. */
+export const FLAG_ENTRY_ROOM = 16 + MORE_BADGE_PADDING;
 export const FLAG_MAX_WIDTH = 240;
 export const WIDE_CHAR_PATTERN = /[\p{scx=Han}\p{scx=Hiragana}\p{scx=Katakana}\p{scx=Hangul}\u3000\uFF01-\uFF60]/u;
-export const flagWidthOf = (flagName: string): number =>
-  Math.min(2 * FLAG_PADDING + estimateTextWidth(flagName), FLAG_MAX_WIDTH) + FLAG_BORDER;
+export const flagWidthOf = (flagName: string, isEntryOpen?: boolean): number =>
+  Math.min(2 * FLAG_PADDING + estimateTextWidth(flagName) + (isEntryOpen === true ? FLAG_ENTRY_ROOM : 0), FLAG_MAX_WIDTH) +
+  FLAG_BORDER;
 export const moreBadgeWidth = (count: number): number => MORE_BADGE_PADDING + estimateTextWidth(`+${count}`);
 export const AGENT_FLAG_WIDTH = flagWidthOf('Agent');
 export const flagRoomTop = ({ top, showsIn }: Pick<BoxShownIn, 'top' | 'showsIn'>, topLimit: number): number =>

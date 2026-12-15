@@ -5,6 +5,7 @@
  * shaped like the DOM (tests pass plain objects).
  */
 
+import { uiFormat, uiText } from '../i18n/locale.ts';
 import { getElementSourceIds } from '@openartifactsai/data-core';
 import {
   ALLOWED_HTML_ATTRIBUTES,
@@ -32,7 +33,7 @@ const LOCAL_SVG_REFERENCE_PATTERN = /^url\(["']?#([^"')\s]+)["']?\)$/;
 export const HTML_EXPORT_CONTENT_SECURITY_POLICY = "default-src 'none'; img-src data:; base-uri 'none'; form-action 'none'";
 /** The page element's `lang` when nothing says otherwise; the copy drops it. */
 export const DEFAULT_COPY_LANGUAGE = 'en';
-export const PAGE_NOT_COPYABLE_MESSAGE = 'This page can’t be copied here.';
+export const PAGE_NOT_COPYABLE_MESSAGE = uiText('This page can\u2019t be copied here.');
 
 export interface CopyAttribute {
   readonly name: string;
@@ -223,7 +224,7 @@ export function formatExportDateTime(at: number): string {
 
 /** The footer line under the copy. */
 export function staticCopyNote(title: string, when: string): string {
-  return `A copy of “${title}” as it was on ${when}. Its numbers do not update.`;
+  return uiFormat`A copy of \u201c${title}\u201d as it was on ${when}. Its numbers do not update.`;
 }
 
 /** The whole document around a copied page element. */

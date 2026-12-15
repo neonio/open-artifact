@@ -11,6 +11,86 @@ export const MIN_TITLE_SECONDS = 0.3;
 /** How long a title added at the playhead shows, in played seconds. */
 export const DEFAULT_TITLE_SECONDS = 3;
 
+type Times = Pick<HandTitle, 'from' | 'to'>;
+
+/** How much later than the latest a title may start and still count as starting in the scene. */
+const START_SLACK = 0.006;
+
+/**
+ * When the scene now ends before some of its titles start (it got shorter), the times that bring them back into it:
+ * the empty stretches between titles go first, from the last one back, then everything after the last title that
+ * still has room is scaled down to fit. Times up to that title stay. `null` when every title starts in the scene.
+ */
+export function titleTimeSqueeze(titles: readonly Times[], length: number): ((time: number) => number) | null {
+  const startOf = (title: Times): number => title.from ?? 0;
+  const endOf = (title: Times): number => title.to ?? startOf(title) + DEFAULT_TITLE_SECONDS;
+  const late = (title: Times): boolean => startOf(title) > length - MIN_TITLE_SECONDS + START_SLACK;
+  if (!(length > 0) || !titles.some(late)) return null;
+  // The latest start of a title in time from which every title on gets its shortest run before the scene ends.
+  const onFrom = (start: number): number => titles.filter((title) => startOf(title) >= start).length;
+  let fixed = 0;
+  for (const start of titles.filter((title) => !late(title)).map(startOf).sort((one, other) => other - one)) {
+    if (length - start < MIN_TITLE_SECONDS * onFrom(start)) continue;
+    fixed = start;
+    break;
+  }
+  const reach = titles.filter(late).reduce((furthest, title) => Math.max(furthest, endOf(title)), -Infinity);
+  let over = reach - length;
+  if (!(over > 0)) return null;
+  const spans: Array<[number, number]> = titles.map((title) => [startOf(title), endOf(title)]);
+  spans.sort((one, other) => one[0] - other[0]);
+  const empty: [number, number][] = [];
+  let covered = 0;
+  for (const [start, end] of spans) {
+    if (start > covered) empty.push([Math.max(covered, fixed), Math.min(start, reach)]);
+    covered = Math.max(covered, end);
+  }
+  const removed: Array<{ at: number; by: number }> = [];
+  for (let index = empty.length - 1; index >= 0 && over > 0; index--) {
+    const [start, end] = empty[index]!;
+    if (end <= start) continue;
+    const by = Math.min(over, end - start);
+    removed.push({ at: end, by });
+    over -= by;
+  }
+  const scale = (length - fixed) / (length - fixed + over);
+  return (time) => {
+    if (time <= fixed) return time;
+    const closed = removed.reduce((value, gap) => (time >= gap.at - HAIR ? value - gap.by : value), time);
+    return Math.round((fixed + (closed - fixed) * scale) * 1e9) / 1e9;
+  };
+}
+
+/** The title's times brought into a scene `length` seconds long, along with the other titles shown on it. */
+export function fitTitleTimes<T extends Times>(title: T, length: number, sceneTitles: readonly Times[] = [title]): T {
+  const squeeze = titleTimeSqueeze(sceneTitles, length);
+  if (squeeze === null) return title;
+  const from = title.from === undefined ? undefined : squeeze(title.from);
+  const to = title.to === undefined ? undefined : squeeze(title.to);
+  if (from === title.from && to === title.to) return title;
+  return { ...title, ...(from !== undefined ? { from } : {}), ...(to !== undefined ? { to } : {}) };
+}
+
+/** The titles shown on the title's scene, the title last (hidden ones take no room). */
+export const titlesOnScene = <T extends Pick<HandTitle, 'id' | 'scene' | 'hidden'>>(titles: readonly T[], title: T): T[] => [
+  ...titles.filter((other) => other.scene === title.scene && other.id !== title.id && other.hidden !== true),
+  title,
+];
+
+/**
+ * The titles with those on `scenes` brought into their scene's whole length alongside the others shown there, as they
+ * play: what the lane shows while one of them moves to or from those scenes. A title made to fit keeps an end.
+ */
+export function refitSceneTitles<T extends Pick<HandTitle, 'id' | 'scene' | 'hidden' | 'from' | 'to'>>(titles: readonly T[], parts: readonly TitlePart[], scenes: ReadonlySet<string>): T[] {
+  return titles.map((title) => {
+    const part = parts.find((each) => each.scene === title.scene);
+    if (part === undefined || !scenes.has(title.scene) || title.hidden === true) return title;
+    const whole = part.whole ?? part.own + part.nat;
+    const fitted = fitTitleTimes(title, whole, titlesOnScene(titles, title));
+    return fitted === title || fitted.to !== undefined ? fitted : { ...fitted, to: whole };
+  });
+}
+
 /** A part of the film as the title times see it. */
 export interface TitlePart {
   /** The scene it plays: its id, or `_<index>`. */
@@ -22,14 +102,25 @@ export interface TitlePart {
   /** Where it starts and how long it plays, in played seconds. */
   p0: number;
   dur: number;
+  /** Its whole scene's length in its own seconds, when the part shows only some of it (trimmed or split). */
+  whole?: number;
 }
 
 /**
  * The title times' parts from the film's parts (each named by id, or by place where it has none). `start` is where a
  * part begins in its scene's own seconds, when it is played from later on.
  */
-export function titleParts(parts: ReadonlyArray<{ key: string | null; nat: number; p0: number; dur: number; start?: number }>): TitlePart[] {
-  return parts.map((part, index) => ({ scene: sceneKeyOrIndex(part.key, index), own: part.start ?? 0, nat: part.nat, p0: part.p0, dur: part.dur }));
+export function titleParts(
+  parts: ReadonlyArray<{ key: string | null; nat: number; p0: number; dur: number; start?: number; whole?: number; trim?: { was: number }; split?: { was: number } }>,
+): TitlePart[] {
+  return parts.map((part, index) => ({
+    scene: sceneKeyOrIndex(part.key, index),
+    own: part.start ?? 0,
+    nat: part.nat,
+    p0: part.p0,
+    dur: part.dur,
+    ...((part.whole ?? part.split?.was ?? part.trim?.was) !== undefined ? { whole: part.whole ?? part.split?.was ?? part.trim?.was } : {}),
+  }));
 }
 
 /** Kept in hundredths. */
@@ -88,9 +179,16 @@ function runClock(parts: readonly TitlePart[], index: number): RunClock {
 const runStart = (parts: readonly TitlePart[], index: number): number => runAround(parts, index)[0];
 
 /** Where the title shows as played: the part it starts in, and its start and end. `null` when it does not show. */
-export function titleSpan(title: Pick<HandTitle, 'scene' | 'from' | 'to'>, parts: readonly TitlePart[]): { part: number; at: number; end: number } | null {
+export function titleSpan(
+  shown: Pick<HandTitle, 'scene' | 'from' | 'to'>,
+  parts: readonly TitlePart[],
+  sceneTitles: readonly Times[] = [shown],
+): { part: number; at: number; end: number } | null {
+  const places = parts.flatMap((part, index) => (part.scene === shown.scene ? [index] : [])).sort((a, b) => parts[a]!.own - parts[b]!.own);
+  // A scene made shorter than its titles brings them in to end with it.
+  const first = places[0] === undefined ? undefined : parts[places[0]];
+  const title = first === undefined ? shown : fitTitleTimes(shown, first.whole ?? first.own + first.nat, sceneTitles);
   const from = title.from ?? 0;
-  const places = parts.flatMap((part, index) => (part.scene === title.scene ? [index] : [])).sort((a, b) => parts[a]!.own - parts[b]!.own);
   const index = places.find((each) => lastOwn(parts[each]!) - TINY > from);
   if (index === undefined) return null;
   const clock = runClock(parts, index);
@@ -98,6 +196,26 @@ export function titleSpan(title: Pick<HandTitle, 'scene' | 'from' | 'to'>, parts
   const end = Math.min(clock.hi, title.to ?? Infinity);
   if (end - start < TINY) return null;
   return { part: index, at: clock.played(start), end: clock.played(end) };
+}
+
+/**
+ * Where a title shown from `at` to `end` (played seconds) goes when its own scene has left the timeline: onto the run
+ * of parts it overlaps most (the first, when none does), as near those played seconds as the run allows, keeping at
+ * least {@link MIN_TITLE_SECONDS}.
+ */
+export function titleTimesOnParts(parts: readonly TitlePart[], at: number, end: number): TitleTimes {
+  const overlap = (index: number): number => {
+    const run = titleRunBounds(parts, index);
+    return Math.min(end, run.hi) - Math.max(at, run.lo);
+  };
+  let best = 0;
+  for (let index = 1; index < parts.length; index++) if (overlap(index) > overlap(best) + TINY) best = index;
+  const { lo, hi } = titleRunBounds(parts, best);
+  const clock = runClock(parts, runStart(parts, best));
+  const shownFrom = at < hi ? at : hi - (end - at);
+  const from = Math.max(clock.lo, Math.min(roundTitleTime(clock.ownAt(Math.max(lo, shownFrom))), roundTitleTime(clock.hi - MIN_TITLE_SECONDS)));
+  const to = Math.min(clock.hi, Math.max(roundTitleTime(from + MIN_TITLE_SECONDS), roundTitleTime(clock.ownAt(Math.min(hi, end)))));
+  return { scene: parts[best]!.scene, from, to };
 }
 
 /** A title's new place in time: its scene and its own seconds. */

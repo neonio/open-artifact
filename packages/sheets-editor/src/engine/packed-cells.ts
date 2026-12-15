@@ -19,7 +19,7 @@ interface KeptRow {
   count: { ofCells: number };
 }
 
-/** A stored formula as the engine writes it, with `r: null` in references to the formula's own row. */
+/** A stored formula as the engine writes it, its references not fixed written from the formula's own cell. */
 interface StoredFormulaWritten {
   textBetweenReferences: string[];
   references: JsonWritten;
@@ -65,6 +65,26 @@ export function rowsOfPackedCells(blocks: Iterable<CellsPacked>): Map<RowId, Pac
   let rows = new Map<RowId, PackedRowCells>();
   forEachPackedRow(blocks, (rowId, cells) => rows.set(rowId, cells));
   return rows;
+}
+
+/** A stored line number (`<id>.<offset>`) moved by another's offset; an offset alone keeps the base's id. */
+export function addToStoredNumber(base: string, offset: string): string {
+  let [baseDot, offsetDot] = [base.lastIndexOf('.'), offset.lastIndexOf('.')],
+    id = offsetDot === 0 ? base.slice(0, baseDot) : offset.slice(0, offsetDot),
+    sum = Number(base.slice(baseDot + 1)) + Number(offset.slice(offsetDot + 1));
+  return `${id}.${sum >>> 0}`;
+}
+
+/** Written references with their relative rows and columns moved from the given row and column. */
+export function shiftRelativeRefs(written: JsonWritten, row: string, column: string): JsonWritten {
+  if (Array.isArray(written)) return written.map((part) => shiftRelativeRefs(part, row, column));
+  if (typeof written !== 'object' || written === null) return written;
+  let shifted: { [key: string]: JsonWritten } = {};
+  for (let key in written) shifted[key] = shiftRelativeRefs(written[key]!, row, column);
+  // A reference that is not absolute writes its row and column as stored numbers.
+  if (written.isRowAbsolute === !1) shifted.r = addToStoredNumber(row, written.r as string);
+  if (written.isColumnAbsolute === !1) shifted.c = addToStoredNumber(column, written.c as string);
+  return shifted;
 }
 
 export const NO_CELLS: readonly never[] = Object.freeze([]);
@@ -131,19 +151,22 @@ export const PackedCellBlock = class PackedCellBlock {
   rowIds(): RowId[] {
     return this.#textsAt(this.#rowTexts);
   }
-  #formulaInput(textIndex: number, rowId: RowId): { kind: 'formula'; formula: StoredFormula } {
+  #formulaInput(textIndex: number, rowId: RowId, columnId: ColumnId): { kind: 'formula'; formula: StoredFormula } {
     let [json, cache] = [this.#text(textIndex), this.#parsedJson];
     let formula: StoredFormula | undefined;
     return {
       kind: 'formula',
       get formula(): StoredFormula {
         if (formula === undefined) {
-          let { textBetweenReferences, references } = parsedJsonCached<StoredFormulaWritten>(json, textIndex, cache);
-          formula = {
-            textBetweenReferences,
-            // The written references, with the formula's own row put in, are the formula's references.
-            references: withRowOfReferences(references, rowId) as Reference[],
-          };
+          let written = parsedJsonCached<StoredFormulaWritten | [StoredFormula]>(json, textIndex, cache);
+          // A formula written in a list is the formula as it stands; otherwise its references not fixed are written
+          // from the cell, and the cell is added back.
+          formula = Array.isArray(written)
+            ? written[0]
+            : {
+                ...written,
+                references: shiftRelativeRefs(written.references, rowId, columnId) as Reference[],
+              };
         }
         return formula;
       },
@@ -210,6 +233,20 @@ export const PackedCellBlock = class PackedCellBlock {
     if (textIndex === 0 || otherTextIndex === 0) return textIndex === otherTextIndex;
     return this.#text(textIndex) === other.#text(otherTextIndex);
   }
+  /** Whether a formula's number (form 11) in [from, to) differs from the same column's in `other` at otherFrom. */
+  doNumbersOfFormulasDiffer(from: number, to: number, other: PackedCellBlock, otherFrom: number): boolean {
+    for (let index = from; index < to; index += 1) {
+      let otherIndex = otherFrom + index - from;
+      if (
+        this.forms[index] === 11 &&
+        other.forms[otherIndex] === 11 &&
+        !Object.is(this.#values[index], other.#values[otherIndex]) &&
+        this.columnIdAt(index) === other.columnIdAt(otherIndex)
+      )
+        return true;
+    }
+    return false;
+  }
   isCellAsIn(index: number, other: PackedCellBlock, otherIndex: number): boolean {
     let form = this.forms[index];
     if (form !== other.forms[otherIndex]) return false;
@@ -268,7 +305,7 @@ export const PackedCellBlock = class PackedCellBlock {
         cell = {
           r: rowId,
           c: columnId,
-          input: this.#formulaInput(this.#formulas[index], rowId),
+          input: this.#formulaInput(this.#formulas[index], rowId, columnId),
         };
         if (editedText !== 0) cell.formulaText = this.#text(editedText);
         break;
@@ -410,7 +447,10 @@ export const PackedRowCells = class PackedRowCells implements ReadonlyMap<Column
     return columnIds;
   }
   goesOnAs(other: PackedRowCells): boolean {
-    let isSame = this.size === other.size && this.columnsThatReadOtherwiseIn(other).length === 0;
+    let isSame =
+      this.size === other.size &&
+      !(#block in other && this.#block.doNumbersOfFormulasDiffer(this.#start, this.#end, other.#block, other.#start)) &&
+      this.columnsThatReadOtherwiseIn(other).length === 0;
     if (isSame) {
       this.#block = other.#block;
       this.#start = other.#start;

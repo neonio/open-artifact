@@ -11,6 +11,7 @@ import { noteBounds } from '../lib/notes.ts';
 import { useDocument } from '../state/document.ts';
 import { MIN_ZOOM, useView, type Camera } from '../state/view.ts';
 import { useAgent } from './agent.ts';
+import { stopFollowingPeer } from './peer-follow.ts';
 import { glideTo, haltGlide, viewportSize } from './viewport.ts';
 
 /** Height of an artboard's title above it, framed with the artboard. */
@@ -110,6 +111,13 @@ export function startFollow(): () => void {
 /** canvas.json changed from elsewhere (called by sync after the merge). */
 export function remoteCanvasChanged(): void {
   follower?.remoteChanged();
+}
+
+/** A gesture in a playing frame or over the floating tools misses the canvas listeners. */
+export function frameTouched(): void {
+  if (useView.getState().mode !== 'canvas') return;
+  stopFollowingPeer();
+  follower?.touched();
 }
 
 /** A key pressed inside an artboard frame also takes over. */

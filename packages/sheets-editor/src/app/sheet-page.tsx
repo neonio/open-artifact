@@ -1,11 +1,16 @@
 import { DEFAULT_TOAST_TIMEOUT_MS, useToasts } from '../kit/toast.tsx';
+import { focusAnnotateToolbar } from '@openartifactsai/editor-kit';
 import { isComposingKey } from '@openartifactsai/ui/keys';
-import { Surface } from '../kit/surface.tsx';
+import { insertIntoTextSelection, textCaretAfterKey, type TextSelection } from '../editor/text-caret.ts';
+import { WaitOnPersonContext } from '../kit/wait-on-person.ts';
+import { getHeaderWindowHeight } from '../shell/header-window.ts';
+import type { ScenarioRowShared } from '../words/table-holds.ts';
+import type { WaitOnPerson } from '../agent/activity.ts';
 import { UiRoot } from '../kit/theme.tsx';
 import { useStore } from 'zustand';
 import { useConnectionProblem } from '../shell/connection-news.ts';
 import { rotatedResizeCursor } from '../kit/selection-frame.tsx';
-import { likelyHasKeyboard, subscribeSheetMedia } from '../kit/platform.ts';
+import { likelyHasKeyboard, subscribeSheetMedia, usesCoarsePointer } from '../kit/platform.ts';
 import { Button } from '../kit/button.tsx';
 import { Icon, type IconName } from '../kit/icon.tsx';
 import { TooltipGroup } from '../kit/tooltip.tsx';
@@ -72,21 +77,20 @@ import {
   connectedTableRowCountWords,
 } from '../tables/connected-table-messages.ts';
 import { ConnectedTableBar } from '../tables/connected-table-bar.tsx';
-import { CallConfirmDialog } from '../tables/call-confirm-dialog.tsx';
-import { SourceOfTablePane } from '../tables/table-source-pane.tsx';
+import { isConnectedTableBarShown } from '../tables/connected-table-view.ts';
+import { TableSourcePane } from '../tables/table-source-pane.tsx';
 import type { ActInSortPane } from '../tables/sort-pane-view.tsx';
-import type { SortPaneAsked, VersionHistoryAct } from '../state/event-reducer.ts';
+import type { VersionHistoryAct } from '../state/event-reducer.ts';
 import type { ItemLitInMenu } from '../tables/table-handle-menu.ts';
 import type { FieldOfChipsBox } from '../chips/field-of-chips.tsx';
 import type { FixPillAct } from '../formulas/fix/fix-pill.tsx';
-import type { HowActBegan } from '../format/answer-holds.ts';
 import type { CellsToSortChosen } from '../state/event-reducer.ts';
 import type { GroupLevelChosen, OwnFiltersCleared } from '../state/event-reducer.ts';
 import type { CellHistoryScope } from '../state/initial-state.ts';
 import type { ColumnId, SheetId, SortDirection } from '@openartifactsai/sheets-core';
 import type { OwnFilterListActs } from '../tables/own-filter-list-view.tsx';
 import type { FilterButtonPressed } from '../tables/filter-buttons-layer.tsx';
-import type { BorderChoice, BorderLine } from '../format/borders.ts';
+import type { BorderChoice } from '../format/borders.ts';
 import type { FormatCommand } from '../format/format-commands.ts';
 import type { FileOrWhyNotRead } from '../import/csv-file.tsx';
 import type { RulesPaneAction } from '../format/conditional/pane-state.ts';
@@ -98,19 +102,11 @@ import type { ChartMaking } from '../charts/chart-making.ts';
 import type { AskSentToChat, ChartChangeOutcome } from '../messages/charts.ts';
 import type { ChartNodeSwap } from '../charts/widget-nodes.ts';
 import type { SendToAgentAboutView } from '../charts/placed-views-layer.tsx';
-import type { OpenerOwed } from '../tables/own-filter-bar-view.tsx';
 import type { OfferAtSelection } from '../ui/offers-at-selection.tsx';
-import type { PressToSwallow } from '../ui/press-swallow.ts';
 import type { ContextToolsState } from '../ui/toolbar/context-tools.ts';
 import type { ConnectionBackSay } from '../ui/save-status.tsx';
 import type { FontMark } from '../state/initial-state.ts';
 import type { SelectionForAgent } from '../state/initial-state.ts';
-import type { BarPicker } from '../ui/search-menu/bar-commands.tsx';
-import type { ThemeMode } from '../kit/theme.tsx';
-import type { SheetSearchEvent } from '../ui/search-menu/sheet-commands.ts';
-import type { MenuCommand } from '../ui/search-menu/matching.ts';
-import type { CommandsUnderHeading } from '../ui/search-menu/command-groups.ts';
-import type { CommandsOfTypedWords } from '../ui/cell-menu/cell-menu.tsx';
 import type { LinkExplainedView } from '../view/page-view.ts';
 import type { BlankCellWords, StyleWithVariables } from '../grid/cell-drawing.tsx';
 import type { CalendarUnderCellProps } from '../chips/calendar-under-cell.tsx';
@@ -124,7 +120,7 @@ import type { ColumnWidthDialogProps } from '../grid/column-width-dialog.tsx';
 import type { GroupMarginProps } from '../grid/group-margin.tsx';
 import type { RowHeightDialogProps } from '../grid/row-height-dialog.tsx';
 import type { ImportDialogProps } from '../import/import-dialog.tsx';
-import type { OwnFilterBarViewProps } from '../tables/own-filter-bar-view.tsx';
+import type { CaretTarget, OwnFilterBarViewProps } from '../tables/own-filter-bar-view.tsx';
 import type { SortFilterCardListProps } from '../tables/sort-filter-card.tsx';
 import type { CellContextMenuProps } from '../ui/cell-menu/cell-menu.tsx';
 import type { FormattingToolbarProps } from '../ui/format-toolbar.tsx';
@@ -159,67 +155,25 @@ import {
   ColumnButtonsShownContext,
   USE_HIDDEN_CELL_TEXT,
 } from '../grid/grid-drawing.tsx';
-import { pointInZoomedElement, unzoomLength, boxOnScreen, clampZoom, zoomToFit, zoomForFitting, withFitZoom, zoomedStyle, useZoom } from '../grid/zoom.ts';
+import { registerMarkingGrid } from '../comments/annotate.ts';
+import { pointInZoomedElement, unzoomLength, boxOnScreen, clampZoom, zoomToFit, zoomForFitting, withFitZoom, zoomedStyle, useZoom, zoomToFitWidth, cellsWidthWithMargins } from '../grid/zoom.ts';
 import { sheetMessages } from '../i18n/sheet-messages.ts';
-import {
-  BlankCellWordsContext,
-  BLANK_CELL_WORDS_BY_PLATFORM,
-  textClearanceStyle,
-  fillPaintStyle,
-  textPaintStyle,
-  paintDataAttributes,
-  TextWidthProvider,
-  SELECTION_SUMMARY_ID,
-  peopleListKeepsToColumn,
-  personChipLinesOfCell,
-  useInvisibleGridText,
-  KeyboardLikelyContext,
-} from '../grid/cell-drawing.tsx';
-import { useCellsAsBefore, useChangesComingIn } from '../agent/changes-coming-in.ts';
+import { CHARTS_ALWAYS_KEPT } from '../charts/agent-edits.ts';
+import { BlankCellWordsContext, BLANK_CELL_WORDS_BY_PLATFORM, textClearanceStyle, fillPaintStyle, textPaintStyle, paintDataAttributes, TextWidthProvider, peopleListKeepsToColumn, personChipLinesOfCell, KeyboardLikelyContext } from '../grid/cell-drawing.tsx';
+import { useInvisibleGridText } from '../grid/cell-drawing-values.ts';
+import { useCellsAsBefore, useChangesComingIn, useChangesComingInClock, ChangesComingInLayer } from '../agent/changes-coming-in.tsx';
 import { useLingeringRows } from '../ui/lingering-rows.ts';
-import { IS_IOS_BROWSER, IS_MAC_SAFARI } from '../grid/cell-drawing-values.ts';
+import { IS_IOS_BROWSER } from '../grid/cell-drawing-values.ts';
 import { useLineKeys } from '../grid/line-keys.ts';
 import { NO_WORDS_OF_LOAD } from '../shell/load-announcer.ts';
 import { NO_CHAT_WITH_AGENT, cleanAskWords } from '../agent/chat-with-agent.ts';
 import { NO_CHART_MAKER, insertChartWrittenByAgent, insertChartWrittenForTables } from '../charts/new-charts.ts';
 import { NO_AGENT_AI_COMMENTS } from '../comments/agent-ai-comments.ts';
 import { noMouseAroundComments } from '../comments/mouse-around.ts';
-import {
-  CHARTS_RUN_ON_NOTHING,
-  findPlacedViewCaret,
-  PLACED_VIEW_CARET_SELECTOR,
-  isPlacedViewAskInput,
-  placementIdOfElement,
-  findPlacedViewAskInput,
-  doesCaretStayWithPlacement,
-  isInPlacedViewAskBox,
-  isInPlacedViewControls,
-  getPlacedViewRect,
-  isInPlacedViewCardOrTools,
-  placementIdAttributes,
-  howCaretComesToPlacedView,
-  PlacedViewsLayer,
-} from '../charts/placed-views-layer.tsx';
+import { CHARTS_RUN_ON_NOTHING, findPlacedViewCaret, PLACED_VIEW_CARET_SELECTOR, isPlacedViewAskInput, placementIdOfElement, findPlacedViewAskInput, doesCaretStayWithPlacement, isInPlacedViewAskBox, isInPlacedViewControls, getPlacedViewRect, isInPlacedViewCardOrTools, howCaretComesToPlacedView, PlacedViewsLayer, placedViewDrawingId } from '../charts/placed-views-layer.tsx';
 import { DRAG_START_DISTANCE } from '../grid/geometry.ts';
-import {
-  useIsTrueForVisibleMs,
-  LONG_RETRY_WARNING_MS,
-  saveStatusCard,
-  LONG_SAVE_NOTICE_DELAY_MS,
-  nextIsLongSaveTold,
-  lossNewsAtAllSaved,
-  nextAllSavedSay,
-  areEditsNewlyDropped,
-  SAID_NOTICE_SHOWN_MS,
-  nextLongCalculationSay,
-  doesStepOutLeaveNotice,
-  nextConnectionBackSay as nextConnectionBackSayImported,
-  isNoticeApartFromSaveCard,
-  SaveStatusToast,
-  isSavingStoppedRefusal,
-  calculatingWords,
-} from '../ui/save-status.tsx';
-import { useKeysOffCells, getKeysOffCellsState } from './keys-off-cells.ts';
+import { useIsTrueForVisibleMs, LONG_RETRY_WARNING_MS, saveStatusCard, LONG_SAVE_NOTICE_DELAY_MS, nextIsLongSaveTold, lossNewsAtAllSaved, nextAllSavedSay, areEditsNewlyDropped, SAID_NOTICE_SHOWN_MS, nextLongCalculationSay, doesStepOutLeaveNotice, nextConnectionBackSay as nextConnectionBackSayImported, isNoticeApartFromSaveCard, SaveStatusToast, isSavingStoppedRefusal, calculatingWords } from '../ui/save-status.tsx';
+import { useKeysOffCells, doCellsTakeNoText } from './keys-off-cells.ts';
 import { preventMouseDownDefault, IS_APPLE_PLATFORM, isContextMenuClick, isTouchOrPenPointer, opensMenuAtPointer } from '../ui/dom-events.ts';
 import { preventPageScrollOverField } from '../shell/touch-scroll-under-keyboard.ts';
 import { isEntryEditor, entryEditorOf, isTextInputOrEntryEditor } from '../dom/entry-editor.ts';
@@ -231,34 +185,9 @@ import {
   WordsOffered,
   WordsOfferedButton,
 } from '../editor/words-offered-view.tsx';
-import {
-  useEntryBoxes,
-  giveEntryBoxOfItsOwn,
-  caretInEntryPatch,
-  typingBoxOf,
-  giveEntryBoxToFormat,
-  forgetCaretPlacement,
-  isPastingIntoEntryNow,
-} from '../editor/entry-boxes.ts';
-import { useTypingHoldForPanes } from '../ui/typing-hold.ts';
-import {
-  initialSidePaneWidth,
-  focusPaneStart,
-  focusSidePaneOrTitle,
-  sheetBesideSidePaneProps,
-  SHEET_BEHIND_SIDE_PANE_CLASS,
-  SidePaneShutContext,
-  isPanePropertyRow,
-} from '../ui/side-pane/side-pane.tsx';
-import {
-  useWaysInWaitedFor,
-  useAnnouncementsUnderWay,
-  useAgentAskedFromWaysIn,
-  useWaysInShown,
-  useWaysInOutOfSightReport,
-  useEscapeSendsWaysInAway,
-  useWaysInFocusKeeping,
-} from '../ui/ways-in/ways-in-state.ts';
+import { useEntryBoxes, giveEntryBoxOfItsOwn, caretInEntryPatch, typingBoxOf, giveEntryBoxToFormat, forgetCaretPlacement, isPastingIntoEntryNow, writeIntoBox } from '../editor/entry-boxes.ts';
+import { initialSidePaneWidth, focusPaneStart, focusSidePaneOrTitle, SHEET_BEHIND_SIDE_PANE_CLASS, SidePaneShutContext, isPanePropertyRow, besideSidePaneProps } from '../ui/side-pane/side-pane.tsx';
+import { useWaysInWaitedFor, useAnnouncementsUnderWay, useAgentAskedFromWaysIn, useWaysInShown, useWaysInOutOfSightReport, useEscapeSendsWaysInAway, useWaysInFocusKeeping } from '../ui/ways-in/ways-in-state.tsx';
 import { setWaysInShown } from '../ui/toolbar/ways-in-shown.ts';
 import {
   TOAST_SELECTOR,
@@ -280,15 +209,7 @@ import {
   noticeLiftToClearCells,
   NOTICE_STACK_STEP_PX,
 } from '../shell/notice-placement.ts';
-import {
-  takePressesAfterDelay,
-  useColumnGripCalled,
-  cellOfGripPressed,
-  ColumnGrips,
-  ColumnsRiding,
-  UndoAgentTurnCard,
-  DoneByAgentCard,
-} from '../agent/done-by-agent.tsx';
+import { useColumnGripCalled, cellOfGripPressed, ColumnGrips, ColumnsRiding, UndoAgentTurnCard, DoneByAgentCard, useLingeringValue } from '../agent/done-by-agent.tsx';
 import { useCommentMode } from '../comments/comment-mode.ts';
 import { commentCornerKeyOf, commentCardPlaces, markCommentLayersUnderMouse, didMouseLeaveIntoOverlay } from '../comments/card-places.ts';
 import {
@@ -308,19 +229,7 @@ import {
   ADD_MORE_COLUMNS_BUTTON_ID,
   AddAtEndOfSheet,
 } from '../grid/add-at-end.tsx';
-import {
-  ERRORS_OFFERED_ATTRIBUTE,
-  isPlainTabWhileNavigating,
-  didFocusLeaveByTab,
-  partStepOfTabInEntry,
-  hasShortcutModifier,
-  askAgentToFixOfferedErrors,
-  areMoreErrorsThanKnown,
-  noteErrorsKnownOf,
-  doesKeyStepBackIntoCellsButF6,
-  isTrustedPlainTab,
-  ErrorsOfferNotice,
-} from '../formulas/fix/errors-notice.tsx';
+import { ERRORS_OFFERED_ATTRIBUTE, isPlainTabWhileNavigating, didFocusLeaveByTab, partStepOfTabInEntry, hasShortcutModifier, askAgentToFixOfferedErrors, areMoreErrorsThanKnown, noteErrorsKnownOf, doesKeyStepBackIntoCellsButF6, isTrustedPlainTab, ErrorsNotice } from '../formulas/fix/errors-notice.tsx';
 import {
   useIsComposing,
   withoutOfferWhenComposing,
@@ -330,16 +239,9 @@ import {
   FormulaFromWordsHelp,
 } from '../formulas/from-words/offer-list.tsx';
 import { watchWindowFocusLeft, createScrollGestureTimer, holdProgrammaticFocus, isTrustedPointerDownEvent } from './focus-guards.ts';
-import {
-  areFocusLeftChecksHeld,
-  whenWindowBlurred,
-  isFocusWithinSameMenu,
-  whenBlurredToNothing,
-  GOES_TO_CELL_BEHIND_ATTRIBUTE,
-  CellBehindBar,
-  CellAddressAnnouncement,
-} from '../grid/focus-left.ts';
+import { areFocusLeftChecksHeld, whenWindowBlurred, isFocusWithinSameMenu, whenBlurredToNothing, GOES_TO_CELL_BEHIND_ATTRIBUTE, CellBehindBar, CellAddressAnnouncement, whenBlurredToNothingChecked } from '../grid/focus-left.tsx';
 import { RecordsTable, RECORD_HEIGHT_PX } from '../tables/records-view.tsx';
+import { scrollByDelta } from '../ui/overlay-scrollbar.tsx';
 import { cornerStyleOnTables } from '../agent/agent-at-work.tsx';
 import { joinMessageParts, sheetLanguageMarker } from '../i18n/messages.ts';
 import type { RecordsTableProps } from '../tables/records-view.tsx';
@@ -351,7 +253,7 @@ import { NamedRangesPane } from '../ui/side-pane/named-ranges-pane.tsx';
 import type { NamedRangesPaneProps } from '../ui/side-pane/named-ranges-pane.tsx';
 import { ChangedCellsPane } from '../ui/side-pane/changed-cells-pane.tsx';
 import type { ChangedCellsPaneProps } from '../ui/side-pane/changed-cells-pane.tsx';
-import { hasElementAwaitingKeyboard, offerKeyboardWhenReady } from '../ui/keyboard-handoff.ts';
+import { copyKeyEventForHandOver, HANDED_OVER_KEY_EVENTS } from '../ui/keyboard-handoff.ts';
 import { focusMoveOfKey, isActLeftToCtrlAlt, keyActOf, doesPopupLetLineBreak, listKindOfShortcut, movesCaretInEntry } from '../keys/key-acts.ts';
 import { slideOffsetNow, useTabsAway, watchKeyboardSlides } from '../shell/tabs-away.ts';
 import {
@@ -363,23 +265,13 @@ import {
   useFootInsetOf,
   getCoveredUnderCells,
 } from '../shell/bottom-insets.ts';
-import {
-  isOnPhone,
-  isNarrowByTouch,
-  isCoarsePointerNow,
-  useNarrowPhone,
-  useOnPhone,
-  isTouchBelowSm,
-  useCoarsePointer,
-  useNarrowByTouch,
-} from './media-queries.ts';
+import { isOnPhone, isNarrowByTouch, isCoarsePointerNow, useNarrowPhone, useOnPhone, isTouchBelowSm, useCoarsePointer, useNarrowByTouch, isPhoneWide, useIsPhoneWide } from './media-queries.ts';
 import { defaultRowHeightAtDensity } from '../grid/cell-metrics-values.ts';
 import { useFormulaBarRemountKey } from '../editor/formula-bar-remount.ts';
-import { isModalOpen } from '../ui/find.ts';
+import { isModalOpen, FIND_BAR_INSET } from '../ui/find.ts';
 import { groupLevelCount, gridHeaderRoomStyle, groupMarginRoomStyle, GroupMargin } from '../grid/group-margin.tsx';
-import { useFormulaBarLines, firstLineWidthStyle } from '../editor/formula-bar-folding.ts';
+import { useFormulaBarLines, firstLineWidthStyle } from '../editor/formula-bar-folding.tsx';
 import { isFormulaText, DROPDOWN_SCROLL_SLOP } from '../chips/dropdown-pane-edits.ts';
-import { watchAnotherRangeKey } from '../selection/another-range-key.ts';
 import { useAnnouncedLastDone, announcementOfLastDone } from '../ui/last-done-announcer.ts';
 import { afterNextFrameOrTimeout } from '../utils/next-frame.ts';
 import { useNameFlagsAtPointer } from '../presence/flags-at-pointer-hook.ts';
@@ -392,10 +284,9 @@ import {
   activeTableHandleKey,
   rowNumberUnderTableHandle,
 } from '../tables/table-handle.tsx';
-import { useGridZoomGestures } from '../grid/zoom-gestures.ts';
+import { useGridZoomGestures, isMomentumWheel, readZoomLeftToPage, writeZoomLeftToPage } from '../grid/zoom-gestures.ts';
 import { useStepBackIntoCells, ReaderPageAnnouncer, ReadersScroller } from '../state/step-back-into-cells.tsx';
 import type { ReaderScrollerForm } from '../state/step-back-into-cells.tsx';
-import { useMarksOfImportExpiry } from '../import/marks-of-import-expiry.ts';
 import {
   useErrorCardHover,
   errorCellUnderMouse,
@@ -411,26 +302,12 @@ import {
   linkAtPointerPoint,
   LinkCard,
 } from '../links/link-hover-card.tsx';
-import { findStepShortcut, isFindShortcut, isReplaceShortcut, FindBarUnlessGivenUp } from '../ui/find-bar.tsx';
+import { findStepShortcut, isFindShortcut, isReplaceShortcut, FindBarUnlessGivenUp, MAX_FIND_SEED_LENGTH } from '../ui/find-bar.tsx';
 import { isKeyboardShortcutsKey, isElementLiveAndNotInert, KeyboardShortcutsDialog } from '../ui/keyboard-shortcuts-dialog.tsx';
-import {
-  isAllCommandsMenuKey,
-  allCommandsMenuKeyAction,
-  HideKeyboardButton,
-  isGoToCellKey,
-} from '../keys/all-commands-menu-key.tsx';
-import { usePressGuardAfterViewMove } from '../ui/press-guard-after-view-move.ts';
+import { HideKeyboardButton, isGoToCellKey } from '../keys/all-commands-menu-key.tsx';
 import { CELL_HISTORY_CARD_ATTRIBUTE, CellHistoryPopover } from '../history/cell-history-popover.tsx';
 import { INITIAL_FOCUS_IS_SAFE_ATTRIBUTE } from '../import/discard-import-dialog.tsx';
-import {
-  refocusInContextBar,
-  useCaretAfterComment,
-  createWindowFocusCheck,
-  createFingerPressTracker,
-  createFingerTapCaret,
-  pickFocusTarget,
-  isFocusOutsideSearchOrErrors,
-} from '../grid/focus-keeping.ts';
+import { refocusInContextBar, createWindowFocusCheck, createFingerPressTracker, createFingerTapCaret, isFocusOutsideSearchOrErrors, useFocusKeptOnLeave, caretOffsetAtPoint } from '../grid/focus-keeping.ts';
 import {
   shownSheetIdOf,
   dropAddedChartMaking,
@@ -444,7 +321,7 @@ import {
   isAddedChartStillAtPress,
 } from '../charts/chart-making.ts';
 import { EMPTY_CLIPBOARD_CONTENT } from '../clipboard/formats.ts';
-import { pasteChosenFrom, wasExecCommandHandled, pasteOfLastPutHere } from '../clipboard/page-clipboard.ts';
+import { pasteChosenFrom, wasExecCommandHandled, pasteOfLastPutHere, isEmptyDocsPaste, listPasteAsText } from '../clipboard/page-clipboard.ts';
 import { normalizeLineBreaks, flattenEnteredText, trimTrailingNewlines } from '../format/shown-text.ts';
 import { isOneLineEditor, NAVIGATING_MODE, isMenuHoldingField } from '../state/transitions.ts';
 import { MODIFIER_KEYS } from '../state/escape.ts';
@@ -458,54 +335,29 @@ import {
   isAlignRightKey,
 } from '../keys/key-press.ts';
 import { createPressTracker } from './press-tracker.ts';
-import { giveUpPopupAround, CanTakeFocusContext } from '../ui/popup-given-up-on-blur.ts';
+import { tellPopupOfPlaceholder } from '../charts/chart-placeholders.tsx';
 import { createPasteKeyTracker } from '../clipboard/paste-keys.ts';
 import { TABLE_CARD_WIDTH, useHungTableCardPlace } from '../tables/hung-card-place.ts';
-import { BLANK_AND_FORMULA_ENTRY_MODES, entryTextAfterKey } from '../editor/typed-keys.ts';
+import { BLANK_AND_FORMULA_ENTRY_MODES } from '../editor/typed-keys.ts';
 import { isOpenLinkShortcut } from '../links/url-display.ts';
-import { swallowRepeatedDeleteKeys, swallowRestOfPress } from '../ui/press-swallow.ts';
-import { CONTEXT_BAR_PART_ATTRIBUTE, isInClosingContextBar } from '../ui/toolbar-tooltip.tsx';
-import { isRepeatedEnterOrSpace } from '../ui/repeated-key-guards.ts';
+import { isInClosingContextBar, watchCompositionAfterFocus, InFormatMenuContext } from '../ui/toolbar-tooltip.tsx';
+import { CONTEXT_BAR_PART_ATTRIBUTE } from '../ui/toolbar-tooltip-values.ts';
+import { isRepeatedEnterOrSpace, LayerFocusContext, type LayerFocus, type LayerFocusGiveBack, type LayerFocusOptions } from '../ui/repeated-key-guards.tsx';
 import { placedViewKeyAct, isUndoOrFormulasToggle } from '../charts/placed-views.ts';
-import { fontMarkOfShortcut } from '../editor/text-looks.ts';
+import { fontMarkOfShortcut, IS_APPLE_SYSTEM_FONT, OPEN_OVERLAYS_SELECTOR, isPointerPressed } from '../editor/text-looks.ts';
 import { defaultSheetName } from '../i18n/sheet-names.ts';
-import {
-  fixFieldsOfKeyPress,
-  fixWaitingUnderPointer,
-  pointClampedToRight,
-  useFixPointer,
-  useWhenKeyCame,
-  FixPill,
-} from '../formulas/fix/fix-pill.tsx';
-import { eventTimeMs, isBeforeAnswerSeen, AgentsAnswerHolds } from '../agent/answer-holds.tsx';
+import { fixWaitingUnderPointer, pointClampedToRight, useFixPointer, FixPill } from '../formulas/fix/fix-pill.tsx';
 import { useOverscrollBounce, overscrollOf } from '../ui/overscroll-bounce.ts';
 import { useFingerFling } from '../grid/finger-fling.ts';
 import { usePinchZoom } from '../grid/pinch-zoom.ts';
 import { createChartTapTracker } from '../charts/chart-taps.ts';
 import { createLineBoxPresses, undoOfferToShow, LingeringEntryInput, CalculatingSpinner } from '../editor/entry-field.tsx';
-import {
-  NO_TAPS,
-  isTapOnGrid,
-  TAP_HOLD_LIMIT_MS,
-  isSoonAfterCellTap,
-  tapsAfterPress,
-  tapsPressedOnLastTap,
-  tapOnGrid,
-  gridSpotAt,
-  settleTaps,
-  DOUBLE_TAP_GAP_MS,
-  TAP_SLOP_PX,
-  mayTapBeTold,
-  tapsAfterLift,
-  isWithinCellTapWindow,
-} from '../selection/finger-taps.ts';
-import { keyActOnOpenedPage } from '../state/caret-memory.ts';
-import { armCellMenuTouchGuard, MENU_ON_CELLS_ATTRIBUTE, CellContextMenu } from '../ui/cell-menu/cell-menu.tsx';
-import { isSumWithFormulaCell } from '../selection/figures.ts';
+import { NO_TAPS, isTapOnGrid, TAP_HOLD_LIMIT_MS, isSoonAfterCellTap, tapsAfterPress, tapOnGrid, gridSpotAt, settleTaps, DOUBLE_TAP_GAP_MS, TAP_SLOP_PX, mayTapBeTold, tapsAfterLift } from '../selection/finger-taps.ts';
+import { armCellMenuTouchGuard, MENU_ON_CELLS_ATTRIBUTE, CellMenu, type CellTypesOfMenu } from '../ui/cell-menu/cell-menu.tsx';
 import { historyStepOfInputType, isHistoryOrDropInputType, isTypingInputType } from '../editor/commit-entry.ts';
-import { isFilterBarAskOpen, whatHasCaretAfterOwnFilterCard, SortFilterCardPopover, OwnFilterBarView } from '../tables/own-filter-bar-view.tsx';
+import { isFilterBarAskOpen, SortFilterCardPopover, OwnFilterBarView, SheetChangesBar } from '../tables/own-filter-bar-view.tsx';
 import { isPaneMenuOfContextBar } from '../state/context-bar.ts';
-import { SORT_BUTTON_ATTRIBUTE, CustomSortPane } from '../tables/sort-pane-view.tsx';
+import { CustomSortPane } from '../tables/sort-pane-view.tsx';
 import { contextBarMenuHandlers } from '../ui/context-bar-menus.ts';
 import { isFormatMenuKeepingEntrySelection, isFormatChoiceKeepingEntrySelection } from '../ui/toolbar-entry-selection.ts';
 import { sheetPrefixForFormula } from '../formulas/references.ts';
@@ -516,58 +368,36 @@ import { POPUP_EDGE_GAP } from '../ui/popup-placement.ts';
 import { exampleOfChoice, CUSTOM_FORMAT_PRESS } from '../format/number-format-choices.ts';
 import { isDialogAskBeyondFormats } from '../format/custom-number-format.ts';
 import { browserTimeZone } from './browser-locale.ts';
-import {
-  doesSelectionShowError,
-  fixOfferInMenu,
-  askAgentAboutSelection,
-  askFixFromMenu,
-  askFixesOfSelectedCellsFromMenu,
-} from '../agent/ask-agent-menu.tsx';
-import { shouldEnterCommentForAgent, watchAgentAskedUnderAt } from '../agent/chat-or-comment.ts';
+import { doesSelectionShowError, fixOfferInMenu, askAgentAboutSelection, isCommentAskOfSelectionLit, rangeAskedOfAgent, askAgentOfSelection, askFixOfCellShut, askFixesOfSelection, askFixErrorOfActiveCell, type AskOfSelectedRecords } from '../agent/ask-agent-menu.tsx';
+import { watchAgentAskedUnderAt } from '../agent/chat-or-comment.ts';
 import { storeDensity } from './density-preference.ts';
 import { readTablesNotFormatted, writeTablesNotFormatted } from '../tables/tables-not-formatted.ts';
-import { whatHasCaretAfterFilterList, OwnFilterList } from '../tables/own-filter-list-view.tsx';
+import { OwnFilterListView } from '../tables/own-filter-list-view.tsx';
 import { askPersonActions } from '../chips/people-list.ts';
-import { insertCellControl, cellControlInsertChoices } from '../ui/toolbar/number-format-menu.tsx';
+import { insertCellControl, cellControlInsertChoices, type CellControlInsertCalls } from '../ui/toolbar/number-format-menu.tsx';
 import { ConditionalAskCard } from '../format/conditional/ask-list.tsx';
 import { closeOpenMenusAndPopovers } from './page-guards.ts';
 import { canSwitchSheetWhileEditing } from '../formulas/sheet-pointed-in.ts';
 import { isFormulaAskedOrProposed } from '../formulas/from-words/actions.ts';
-import { EVENTS_BEFORE_FILE_IMPORT } from '../import/text-file.ts';
 import { useImportFilePicker, importFileChoices } from '../import/csv-file.tsx';
-import { PageFileDrop, canTakeDroppedFile, isExcelFileName } from '../import/page-file-drop.tsx';
+import { PageFileDrop, canTakeDroppedFile, isExcelFileName, isUnimportableFile } from '../import/page-file-drop.tsx';
 import { NO_FILES_FOR_AGENT, type AgentFileSource } from '../agent/files-for-agent.ts';
-import {
-  trackCellsAddedToChat,
-  CellsAddedAnnouncer,
-  AddedToMessageToast,
-  isGridHiddenFromVoiceOver,
-  HiddenFromVoiceOverOnIos,
-  USE_MOBILE_KEYBOARD_HIDE,
-  keyboardHideTarget,
-  type KeyboardHidePart,
-} from '../agent/added-to-message-notices.tsx';
+import { AGENT_NOT_AT_WORK } from '../debug/start.ts';
+import { trackCellsAddedToChat, CellsAddedAnnouncer, AddedToMessageToast } from '../agent/added-to-message-notices.tsx';
 import { newInteractiveSitting } from '../charts/interactive-frame-talk.ts';
-import { resetToDefaultsLabel } from '../messages/defaults-and-limits.ts';
-import { askAgentForRulesInChat, askAgentAboutRule } from '../format/conditional/ask-agent-about-rule.tsx';
+import { askAgentForRulesInChat, askAgentAboutRule, translateYOf, useBarsPulledByFinger, BarSurface } from '../format/conditional/ask-agent-about-rule.tsx';
+import { FOOT_ROOM_OF_SIDE_CARD_PROPERTY, SIDE_CARD_ROOM_CHANGED_EVENT } from '../ui/toolbar/more-menu.tsx';
 import { createPressForFixesTracker } from '../formulas/fix/press-for-fixes.ts';
 import { chartMessages, chartChangeOutcomeWords } from '../messages/charts.ts';
-import { tabStopBefore } from '../ui/last-tab-stop-focus.ts';
-import {
-  useWalkthroughAnnouncement,
-  GUIDE_STEP_ATTRIBUTE,
-  WalkthroughControlStrip,
-  WalkthroughStopNote,
-} from '../links/walkthrough-card.tsx';
-import { pageInputHoldBack } from '../debug/input-hold-back.ts';
+import { tabStopBefore, tabStopsIn } from '../ui/last-tab-stop-focus.ts';
+import { GUIDE_STEP_ATTRIBUTE, useGuideControls, WAY_TO_CELLS_ATTRIBUTE, isShortOfGuideRoom, WalkthroughNote, WalkthroughCard, isGuideOutOfSight, type WalkOfGuide } from '../links/walkthrough-card.tsx';
 import { pivotTableMessages, PivotTableOutOfDateBar, pivotOutOfDateWords } from '../tables/pivot-table-messages.tsx';
 import { PivotTablePane } from '../tables/pivot-table-pane.tsx';
 import type { PivotTablePaneProps } from '../tables/pivot-table-pane.tsx';
 import { personChipLinesInRowHeight } from '../grid/chip-metrics.ts';
 import type { GuideFromStream } from '../shell/sheet-links.ts';
-import { InteractiveSheetBar, InteractiveSheetSection } from '../charts/interactive-sheet-view.tsx';
+import { InteractiveSheetSection } from '../charts/interactive-sheet-view.tsx';
 import type { InteractivesRunOn } from '../charts/interactive-sheet-view.tsx';
-import { interactiveSheetMessages } from '../messages/import.ts';
 import type { NamedViewsMenuProps } from '../tables/named-views-menu.tsx';
 import type { PlacedViewFix } from '../charts/fix-of-placed-view.tsx';
 import { SettledWordsAnnouncer, OpenedWordsAnnouncer, UndoOfferAnnouncer } from '../ui/settled-announcers.tsx';
@@ -587,25 +417,17 @@ import {
 import { CHART_END_WORDS, chartEndWordOfAgent, countChartAsk, chartAskKindWord } from '../agent/changes-by-agent.ts';
 import { isSingleCellSample } from '../charts/cells-held.ts';
 import { STOCK_CHART_PROGRAMS } from '../charts/stock-programs.ts';
-import { isChartMadeByPage, INSERT_CHART_LABEL, chartAskPayload, chartOffersForPage, chartOfferAtSelection } from '../charts/chart-offers.ts';
+import { isChartMadeByPage, INSERT_CHART_LABEL, chartAskPayload, chartOffersForPage } from '../charts/chart-offers.ts';
 import { shouldAskInChatInstead, chartAskFaultShown } from '../charts/ask-to-change-chart.ts';
 import { ChartAskMenu } from '../charts/chart-ask-menu.tsx';
 import { SortFilterCardList } from '../tables/sort-filter-card.tsx';
+import { rootFontScale } from '../agent/agent-rows.tsx';
 import { tableCardPlacement, hungCardUnderFilterButton } from '../tables/table-outlines.ts';
 import { wrapTextTool } from '../ui/toolbar/wrap-text-tool.tsx';
 import { chartThumbnailIcon } from '../charts/chart-thumbnail.tsx';
 import { focusControlInWrapper, disabledByViewOnly, isWrapperOfDisabledControl } from '../ui/why-not.tsx';
-import { useImportOnGrid } from '../import/import-on-grid.tsx';
-import {
-  saveStatusText,
-  savingChangesText,
-  allChangesSavedText,
-  editingBackOnText,
-  reconnectedText,
-  formulasCalculatedText,
-  noticeText,
-  agentMissedMessageText,
-} from '../i18n/notice-labels.ts';
+import { useImportOnGrid, addPeopleOrOptionsLabel, ChipPickerList } from '../import/import-on-grid.tsx';
+import { saveStatusText, savingChangesText, allChangesSavedText, editingBackOnText, reconnectedText, formulasCalculatedText, noticeText } from '../i18n/notice-labels.ts';
 import { noticeGivesWay } from '../state/queries.ts';
 import {
   highlightedOptionAnnouncement,
@@ -616,56 +438,46 @@ import {
   isRowFocusOnIos,
   isInListUnderCell,
 } from '../ui/list-under-cell.tsx';
-import { dropdownListIds, dropdownListIdsForVoiceOver, dropdownListWordsToSay, DropdownListUnderCell } from '../chips/dropdown-list.tsx';
-import {
-  peopleListCardIds,
-  peopleListIdsForVoiceOver,
-  isPeopleListShown,
-  peopleListLabel,
-  peopleListRowWords,
-  PeopleList,
-} from '../chips/people-list-view.tsx';
-import { timeListActiveDescendant, TimeListPopup } from '../editor/time-list-popup.tsx';
+import { dropdownListIds, dropdownListIdsForVoiceOver, dropdownListWordsToSay, DropdownListUnderCell, openAboutInteractiveChart } from '../chips/dropdown-list.tsx';
+import { peopleListCardIds, peopleListIdsForVoiceOver, peopleListLabel, peopleListRowWords, PeopleList } from '../chips/people-list-view.tsx';
+import { timeListActiveDescendant, TimeListPopup, isOnFaceElement } from '../editor/time-list-popup.tsx';
 import { functionListActiveDescendant, OPENS_FUNCTION_LIST_ATTRIBUTE, FunctionHelp } from '../formulas/function-list.tsx';
-import { editingCellLabel, editingCellOnSheetLabel, keysPausedByUpdateText } from '../i18n/grid-action-labels.ts';
+import { editingCellLabel, editingCellOnSheetLabel } from '../i18n/grid-action-labels.ts';
 import { calendarCellComboboxProps, CalendarUnderCell } from '../chips/calendar-under-cell.tsx';
-import { entryEditorLineStyle, entryEditorStyle } from '../editor/ios-grown-editor.ts';
+import { entryEditorLineStyle, entryEditorStyle, growEditorOnIos } from '../editor/ios-grown-editor.ts';
 import { CHIP_FIELD_LINE_HEIGHT } from '../chips/field-of-chips.tsx';
 import { NO_REFERENCES, isEntryUntouched } from '../formulas/reference-pointing.ts';
-import { addPeopleHint, PeopleField } from '../chips/people-field.tsx';
 import { contextToolsShapeOf, nextContextToolsState } from '../ui/toolbar/context-tools.ts';
 import { FormattingToolbar } from '../ui/format-toolbar.tsx';
-import { searchMenuBarCommands, functionCommandsForFormula, functionCommandsForPrefix } from '../ui/search-menu/bar-commands.tsx';
-import { ViewMenu, viewCommands } from '../ui/view-menu.tsx';
-import { asThemeMode, THEME_CHOSEN_ATTRIBUTE, chooseSheetsTheme } from '../shell/root-theme.ts';
-import { sheetSearchCommands } from '../ui/search-menu/sheet-commands.ts';
-import { blankSheetChooser, dispatchFromSheetList, SheetPicker } from '../ui/sheet-tabs/sheet-picker.tsx';
-import { insertTools } from '../tools/insert-tools.ts';
-import { atMenuOffers, personChipRemoveHint } from '../i18n/menu-labels.ts';
-import { pickFunctionWhenSettled } from '../formulas/function-picked.ts';
-import { goToSheetAndColumnCommands, goToCellsCommands, goToLabel } from '../ui/go-to-commands.ts';
-import { hexColorCommands, borderCommandsFromWords, typedFontSizeCommands } from '../ui/search-menu/typed-format-commands.ts';
-import { commandsUnderHeading } from '../ui/search-menu/command-groups.ts';
-import { autocompleteFunctionsHeading, functionListLabel } from '../messages/formula-autocomplete.ts';
+import { rangeOfLinesOf } from '../agent/shown-by-agent.ts';
+import { INTERACTIVE_SHEET_WORDS } from '../messages/line-groups.ts';
+import { ViewMenu, isNavigationKeyEvent, DRAG_AFTER_PRESS_MS, VIEW_SETTLE_MS, describedByOfCellEditor } from '../ui/view-menu.tsx';
+import { HARD_RELOAD_KEY_ROW_ATTRIBUTE } from '../ui/toolbar/text-menus.tsx';
+import { SheetPicker, useSheetPickerKeys } from '../ui/sheet-tabs/sheet-picker.tsx';
+import { personChipRemoveHint } from '../i18n/menu-labels.ts';
+import { functionListLabel } from '../messages/formula-autocomplete.ts';
 import { filterBarToAnnounce, FilterBarAnnouncer } from '../tables/filter-bar-announcer.tsx';
 import { isFieldInList } from '../ui/field-in-list.tsx';
 import { LINK_FORM_ATTR, LinkEditPopup } from '../links/link-edit-popup.tsx';
 import { formulaBarPlaceholder, CellEntryHint } from '../editor/entry-hint.tsx';
 import { FormulaBarReferenceHues } from '../editor/formula-bar-hues.tsx';
 import { versionHistoryMessages } from '../history/version-text.ts';
-import { ThemeChangeNotice } from '../ui/theme-change-notice.tsx';
+import { ThemeChangeNotice, useGridHiddenFromReaders } from '../ui/theme-change-notice.tsx';
+import { useNarrowLayout, RowsInView } from '../ui/sheet-tabs/tab-menu.tsx';
 import { SelectedRangeAnnouncer, PointedCellsAnnouncer } from '../ui/selection-announcers.tsx';
 import { AgentSaidAnnouncer } from '../agent/agent-said-announcer.tsx';
-import { EarlierVersionAnnouncer, EarlierVersionBar } from '../history/earlier-version-bar.tsx';
+import { RuleEditorCursor } from '../format/conditional/rule-editor.tsx';
+import { EarlierVersionAnnouncer, EarlierVersionBar, VersionNameField } from '../history/earlier-version-bar.tsx';
 import { WaysInHintAnnouncer, WaysInToolbar } from '../ui/ways-in/ways-in-toolbar.tsx';
 import { describeLastDone } from '../i18n/last-done-labels.ts';
 import { shortcutListMessages } from '../messages/shortcut-labels.ts';
 import { LiveAnnouncer, askAgentInWords } from '../ui/live-announcer.tsx';
 import { formulasTookTooLongWords, ERROR_DESCRIPTION_ID, errorExplanationWords } from '../messages/formula-errors.ts';
 import { PeopleListAnnouncer } from '../chips/people-list-announcer.tsx';
-import { linkPositionText, commentModeHint, builtLinkAddressLabel } from '../i18n/status-labels.ts';
-import { UndoOfferToast } from '../ui/undo-offer-toast.tsx';
+import { linkPositionText, commentModeHint, builtLinkAddressLabel, cellWithSelectionLabel } from '../i18n/status-labels.ts';
+import { UndoOfferToast, isHangulTypingOnIos, useSheetSwitchMotion, SHEET_COMES_GROUND_CLASS, SHEET_COMES_VEIL_CLASS, SHEET_COMES_STILL_CLASS } from '../ui/undo-offer-toast.tsx';
 import { MountedToast } from '../ui/mounted-toast.tsx';
+import { PlacedViewFixAsk } from '../charts/fix-of-placed-view.tsx';
 import { AgentUnavailableToast } from '../agent/agent-unavailable-toast.tsx';
 import { LeaveCellsHint } from '../ui/leave-cells-hint.tsx';
 import { CellsHeld } from '../tables/cells-held-copy.tsx';
@@ -680,23 +492,23 @@ import { ColumnWidthDialog } from '../grid/column-width-dialog.tsx';
 import { RowHeightDialog } from '../grid/row-height-dialog.tsx';
 import { SortScopeDialog } from '../tables/sort-scope-dialog.tsx';
 import { CustomNumberFormatDialog } from '../format/custom-number-format-dialog.tsx';
-import { HiddenTextPasteDialog } from '../clipboard/hidden-text-paste-dialog.tsx';
+import { HiddenTextPasteDialog, HiddenTextPasteCard } from '../clipboard/hidden-text-paste-dialog.tsx';
 import { LocaleTimeZoneDialog } from '../ui/locale-time-zone-dialog.tsx';
 import { ImportDialog } from '../import/import-dialog.tsx';
-import { ExportReadyDialog } from '../export/export-ready-dialog.tsx';
-import { DateInputLocaleContext } from '../chips/date-input.tsx';
+import { ExportReadyDialog, useZoomKeys } from '../export/export-ready-dialog.tsx';
+import { DateInputLocaleContext, readDateInputShown } from '../chips/date-input.tsx';
 import { DRAG_SLOP } from '../selection/pointer.ts';
 import { DangerWarningIcon } from '../ui/warning-icon.tsx';
 import { isoDayOfDate } from '../chips/calendar.ts';
+import { canDownloadFromHost } from '../export/file-export.ts';
 import { rowsWithFrozenCoverage } from '../view/frozen-cell-coverage.ts';
 import { rowsAtTopLast, accessibleGridHeaderKey, headersMissingFromRows, accessibleColumnNumbers } from '../view/accessible-grid-rows.ts';
 import { ReplaceableRowsHost } from '../grid/replaceable-rows.tsx';
 import type { ReplaceableRowsHostProps } from '../grid/replaceable-rows.tsx';
 import { ConnectedTableIssueMessage } from '../export/google-sheets-send-notice.tsx';
-import { ADDRESS_FIELD_ATTRIBUTE, isAddressField, AddressField } from '../ui/address-field.tsx';
+import { ADDRESS_FIELD_ATTRIBUTE, isAddressField, AddressField, isAddressComposing, useActiveCellHighlight } from '../ui/address-field.tsx';
 import { isRedirectedGridTapEvent } from '../ui/grid-tap-stops.ts';
-import { useOverlayMeasurements, rowsOutsideOverlays } from '../view/overlay-measurements.ts';
-import { markFooterResizePending, holdCoveredFooterInset } from './footer-insets.ts';
+import { useOverlayMeasurements, overlayCutouts } from '../view/overlay-measurements.ts';
 import { IS_ANDROID_SHEET_BROWSER } from '../agent/changes-by-agent-marks.tsx';
 import { OpenedSheetAnnouncer } from '../ui/sheet-tabs/tab-strip.tsx';
 import { TableLookTransitions } from '../grid/table-look-transitions.tsx';
@@ -732,12 +544,13 @@ interface FieldInput {
 }
 /** The filter button or chip a column's own filter list was opened from, and where the list hangs. */
 interface FilterListOpener {
-  opener: HTMLElement | null;
   isChip: boolean;
   anchor: Pick<Element, 'getBoundingClientRect'>;
   tableKey: string;
   c: ColumnId;
 }
+/** Which part of the page the side pane, drawn as a card, lies over. */
+type SidePaneCardOver = 'cells' | 'whatStandsForCells';
 /** A toast that offers to undo a change kept on a chart: what came of keeping it, and the nodes swapped. */
 interface ChartChangeUndoNotice {
   says: ChartChangeOutcome;
@@ -821,9 +634,13 @@ export function createDragHoldTracker(store: SheetController) {
     },
   };
 }
+/** Something on the page that may hold the focused node. */
+interface HoldsNodes {
+  contains(node: Node | null): boolean;
+}
 /** The tool parts that may hold a menu, and the bar a reader sees in place of the format tools. */
-export interface ToolPartsOfPage extends Record<ToolPartWithMenu['part'], HTMLElement | null> {
-  barOfReader: HTMLElement | null;
+export interface ToolPartsOfPage extends Record<ToolPartWithMenu['part'], HoldsNodes | null> {
+  barOfReader: HoldsNodes | null;
 }
 export function toolPartWithMenuHolding(target: Node, { barOfReader, ...parts }: ToolPartsOfPage) {
   return TOOL_PARTS_WITH_MENUS.find(
@@ -876,30 +693,8 @@ export function keepCaretAtEndOnTyping({
   keyCode,
   nativeEvent,
 }: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) {
-  let isComposing = nativeEvent.isComposing || keyCode === 229;
-  if ((key.length === 1 || key === 'Dead') && !ctrlKey && !metaKey && !isComposing)
+  if ((key.length === 1 || key === 'Dead') && !ctrlKey && !metaKey && !isComposingKey(nativeEvent))
     currentTarget.setSelectionRange(currentTarget.value.length, currentTarget.value.length);
-}
-export function guardFieldHistoryUndo(field: HTMLElement & Pick<HTMLInputElement, 'value'>) {
-  let undoneToEmpty = false;
-  let onBeforeInput = (event: InputEvent) => {
-    if (!event.inputType.startsWith('history')) return void (undoneToEmpty = false);
-    let isUndo = event.inputType === 'historyUndo';
-    let isBlocked = isUndo ? field.value === '' : undoneToEmpty;
-    if (!field.hasAttribute('data-is-waiting') && !isBlocked) return;
-    undoneToEmpty ||= isUndo;
-    event.preventDefault();
-  };
-  field.addEventListener('beforeinput', onBeforeInput);
-  return () => field.removeEventListener('beforeinput', onBeforeInput);
-}
-export function redispatchKeyToFocused(event: KeyboardEvent) {
-  let isComposing = event.isComposing || event.keyCode === 229 || event.key === 'Dead';
-  if (event.key === 'Tab' || isComposing) return;
-  ReactDOM.flushSync(() => {
-    return;
-  });
-  if ((event.view?.document.activeElement ?? null)?.dispatchEvent(redispatchedKeydown(event)) === false) event.preventDefault();
 }
 export function cellTextUnderPointer(
   textElement: Element,
@@ -1005,17 +800,20 @@ export function ReloadPageButton({ reload }: ReloadPageButtonProps) {
 }
 /** What the page hands the grid when its rows are drawn into a grid element swapped for each new set of rows. */
 export type FreshGridHost = Omit<ReplaceableRowsHostProps, 'places' | 'children'>;
+type LightOfAgent = ReturnType<typeof useChangesComingInClock>;
 export interface SheetGridDrawingProps
-  extends Omit<GridDrawingProps, 'cellsAsBefore' | 'rows' | 'keysOfColumns' | 'areRowsNamed' | 'doAllRowsHoldTheSamePlaces'> {
+  extends Omit<GridDrawingProps, 'cellsAsBefore' | 'rows' | 'keysOfColumns' | 'areRowsNamed' | 'doAllRowsHoldTheSamePlaces' | 'isAgentShownAsLight'> {
   /** `null` draws the rows into the page's own grid element. */
   freshGrid: FreshGridHost | null;
+  lightOfAgent: LightOfAgent;
+  isAgentWorking: boolean;
 }
-export function SheetGridDrawing({ freshGrid, ...props }: SheetGridDrawingProps) {
+export function SheetGridDrawing({ freshGrid, lightOfAgent, isAgentWorking, ...props }: SheetGridDrawingProps) {
   let { rowsDrawn, columnHeaders, pagesTurnedForReader, headingsForReaders } = props.grid;
   let blankCellWords: BlankCellWords = BLANK_CELL_WORDS_BY_PLATFORM === 'all' && pagesTurnedForReader > 0 ? 'allAndText' : BLANK_CELL_WORDS_BY_PLATFORM;
   let rowsForReaders = BLANK_CELL_WORDS_BY_PLATFORM === 'allByName' ? rowsWithFrozenCoverage(rowsDrawn, props.grid) : rowsDrawn;
   let rows = useLingeringRows(freshGrid === null ? rowsForReaders : rowsAtTopLast(rowsForReaders), pagesTurnedForReader, IS_IOS_BROWSER);
-  let drawing = <BlankCellWordsContext value={blankCellWords}><GridDrawing {...props} cellsAsBefore={useCellsAsBefore(props.grid)} rows={rows} doAllRowsHoldTheSamePlaces={freshGrid !== null} keysOfColumns={useLineKeys(columnHeaders.map(({ key }) => key), pagesTurnedForReader, IS_IOS_BROWSER)} areRowsNamed={USE_HIDDEN_CELL_TEXT} /></BlankCellWordsContext>;
+  let drawing = <BlankCellWordsContext value={blankCellWords}>{lightOfAgent !== 'off' && <ChangesComingInLayer grid={props.grid} isAgentWorking={isAgentWorking} light={lightOfAgent} />}<GridDrawing {...props} cellsAsBefore={useCellsAsBefore(props.grid)} rows={rows} doAllRowsHoldTheSamePlaces={freshGrid !== null} keysOfColumns={useLineKeys(columnHeaders.map(({ key }) => key), pagesTurnedForReader, IS_IOS_BROWSER)} areRowsNamed={USE_HIDDEN_CELL_TEXT} isAgentShownAsLight={lightOfAgent === 'on' || lightOfAgent === 'stopped'} /></BlankCellWordsContext>;
   if (freshGrid === null) return drawing;
   let places = accessibleGridHeaderKey(rows, headersMissingFromRows(headingsForReaders.lastRowsOfHeaders, rows, true), accessibleColumnNumbers(columnHeaders, rows));
   return <ReplaceableRowsHost {...freshGrid} places={places}>{drawing}</ReplaceableRowsHost>;
@@ -1055,22 +853,18 @@ interface FocusPresence {
 }
 /** What the page asks of the frame around it. */
 export interface SheetsPageShell extends Pick<FrameChrome, 'drawsHistory' | 'offerFind' | 'offerImport' | 'offerHistory'> {
+  askForCommands: CellContextMenuProps['askForCommands'];
   /** The cells have been measured, so they can be shown. */
   cellsAreMeasured(): void;
 }
 /** Where the caret goes as the page opens, from what was kept of the last visit. */
 export interface CaretAtFirst {
   mayCellsTake(): boolean;
-  mustCellsWait(): boolean;
   /** Whether the rules that let the cells take the keyboard at the start still hold, with nothing pressed since the page started. */
   doRulesStillHold(rules: PressesHeardAtStart): boolean;
-  doCellsTakeOncePainted(): boolean;
+  /** Whether the cells are drawn in the same step that hands them the caret. */
+  areCellsDrawnInThisStep(): boolean;
   wasPointerPressedLast: boolean;
-  /** Whether something the person did for the cells was lost while the page opened. */
-  wasActForCellsLost(): boolean;
-  /** The page has begun to wait for a key after something was lost. */
-  waitAfterLossHasBegun(): void;
-  mayKeyEndWait(key: Pick<KeyboardEvent, 'key' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey'>, isHandedOver: boolean): boolean;
   actsHeard: PersonInputWatch;
 }
 /** What the page has heard of the person since it started, as the keyboard comes to it. */
@@ -1096,9 +890,10 @@ export interface SheetsPageProps {
   shell: SheetsPageShell;
   atEndOfSheetBar?: React.ReactNode;
   isInStaffTrials?: () => boolean;
-  isAgentForToolsExpected?: boolean;
   connectionNews: ConnectionNews;
   isRefreshOffered?: RefreshOffered;
+  /** Whether charts the agent changed are kept as they are, and word when that changes. */
+  areChartsKept?: ChartsKept;
   wordsOfLoad?: Pick<WordsOfLoad, 'areWordsToCome' | 'onChanged'>;
   caretAtFirst?: CaretAtFirst;
   isEarlierVersionLeft?: boolean;
@@ -1119,6 +914,12 @@ export interface SheetsPageProps {
   filesForAgent?: FilesForAgent;
   gridZoom: ZoomStore;
   isAgentWorkingNow?: () => boolean;
+  waitOnPerson?: WaitOnPerson;
+}
+/** Whether charts the agent changed are kept as they are, and word when that changes. */
+export interface ChartsKept {
+  now(): boolean;
+  onChanged(listener: () => void): () => void;
 }
 export function SheetsPage({
   store,
@@ -1128,9 +929,9 @@ export function SheetsPage({
   shell,
   atEndOfSheetBar,
   isInStaffTrials = isNeverInStaffTrials,
-  isAgentForToolsExpected = false,
   connectionNews,
   isRefreshOffered = NO_REFRESH_OFFER,
+  areChartsKept = CHARTS_ALWAYS_KEPT,
   wordsOfLoad = NO_WORDS_OF_LOAD,
   caretAtFirst,
   isEarlierVersionLeft = false,
@@ -1151,13 +952,22 @@ export function SheetsPage({
   filesForAgent = NO_FILES_FOR_AGENT,
   gridZoom,
   isAgentWorkingNow = isAgentNeverWorking,
+  waitOnPerson = AGENT_NOT_AT_WORK,
 }: SheetsPageProps) {
   const view = useStore(store.viewStore, store.getView);
   let zoom = useZoom(gridZoom);
   let [isColumnCountCardOpen, setIsColumnCountCardOpen] = React.useState(false);
   let wasColumnCountCardOpenRef = React.useRef(false);
   if (isColumnCountCardOpen && view.grid.headerThatAddsColumns === null) setIsColumnCountCardOpen(false);
-  let pointInGrid = (event: React.MouseEvent<Element>) => pointInZoomedElement(event.currentTarget, zoom, event);
+  let zoomedGridRef = React.useRef<HTMLDivElement | null>(null);
+  let edgeStretch = useOverscrollBounce(zoomedGridRef, gridZoom.now, IS_APPLE_PLATFORM);
+  let pointInGrid = ({ currentTarget, clientX, clientY }: React.MouseEvent<Element>) => {
+    let { x: stretchX, y: stretchY } = edgeStretch.heldAway();
+    return pointInZoomedElement(currentTarget, zoom, {
+      clientX: clientX - stretchX,
+      clientY: clientY - stretchY,
+    });
+  };
   let cellPointOf = (cell: Element, event: React.MouseEvent<Element>) => {
     let at = pointInGrid(event);
     let link = cellTextUnderPointer(cell, event.currentTarget, zoom, view.grid.scroll, event);
@@ -1215,7 +1025,7 @@ export function SheetsPage({
   let isViewOnly = view.viewOnlyBecause !== null;
   let versionLook = view.versionHistory?.look ?? null;
   let [isRestoreInBar, setIsRestoreInBar] = React.useState(false);
-  let { doCellsTakeNoText: doCellsTakeNoText, wasSomethingKeptOff } = useKeysOffCells();
+  let { isBoxAwaited } = useKeysOffCells();
   let canPersonEdit = view.viewOnlyBecause !== 'readOnly';
   let cellsRef = React.useRef<HTMLDivElement | null>(null);
   let filesOfferedToAgent = React.useSyncExternalStore<readonly AgentFileSource[]>(filesForAgent.onChanged, filesForAgent.offered, filesForAgent.offered);
@@ -1227,18 +1037,27 @@ export function SheetsPage({
       ),
     [filesForAgent, toastsOfPage],
   );
-  let zoomedGridRef = React.useRef<HTMLDivElement | null>(null);
-  let cellEditorRef = React.useRef<HTMLInputElement | null>(null);
+  let cellEditorRef = React.useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   let pendingTypingRef = React.useRef<TypingHeldAhead | null>(null);
   let typingFieldRef = React.useRef<HTMLTextAreaElement | EntryEditorElement | null>(null);
   let activeEditorRef = React.useRef<EntryBox | null>(null);
   let cellEditorCleanupRef = React.useRef<(() => void) | null>(null);
-  let setCellEditorElement = React.useCallback((element: HTMLInputElement | null) => {
-    cellEditorCleanupRef.current?.();
-    cellEditorCleanupRef.current = element === null ? null : guardFieldHistoryUndo(element);
-    cellEditorRef.current = element;
-    activeEditorRef.current = typingFieldRef.current ?? element;
-  }, []);
+  let setCellEditorElement = React.useCallback(
+    (element: HTMLInputElement | HTMLTextAreaElement | null) => {
+      let undoOrRedoInCells = (direction: 'undo' | 'redo') => {
+        if (store.getView().mode.kind !== 'editing')
+          store.dispatch({
+            kind: 'undoOrRedoChosen',
+            direction,
+          });
+      };
+      cellEditorCleanupRef.current?.();
+      cellEditorCleanupRef.current = element === null ? null : watchHistoryInputOfField(element, undoOrRedoInCells);
+      cellEditorRef.current = element;
+      activeEditorRef.current = typingFieldRef.current ?? element;
+    },
+    [store],
+  );
   let typingFieldCleanupRef = React.useRef<(() => void) | null>(null);
   let setTypingFieldElement = React.useCallback((element: HTMLTextAreaElement | EntryEditorElement | null) => {
     typingFieldCleanupRef.current?.();
@@ -1295,27 +1114,32 @@ export function SheetsPage({
     [],
   );
   let entryBoxes = useEntryBoxes(store, entryFieldRefs);
-  let shownViewToolsRef = React.useRef<HTMLDivElement | null>(null);
-  let viewToolsRef = React.useRef<HTMLDivElement | null>(null);
-  let setViewToolsInRowElement = React.useCallback((element: HTMLDivElement | null) => {
-    viewToolsRef.current = element;
-    shownViewToolsRef.current = element;
-  }, []);
-  let getViewToolsButton = React.useCallback(() => shownViewToolsRef.current?.querySelector('button') ?? null, []);
+  let rowViewToolsRef = React.useRef<HTMLDivElement | null>(null);
+  let footViewToolsRef = React.useRef<HTMLDivElement | null>(null);
+  let getZoomButton = React.useCallback(
+    () => (footViewToolsRef.current ?? rowViewToolsRef.current)?.querySelector('button') ?? null,
+    [],
+  );
+  let underNameRef = React.useRef<HTMLSpanElement | null>(null);
+  let getThemeNoticeAnchor = React.useCallback(
+    (): HTMLElement | null => underNameRef.current ?? getZoomButton(),
+    [getZoomButton],
+  );
+  let isInViewTools = React.useCallback(
+    (node: Node | null) => rowViewToolsRef.current?.contains(node) === true || footViewToolsRef.current?.contains(node) === true,
+    [],
+  );
   let formulaRowRef = React.useRef<HTMLDivElement | null>(null);
   let boxAtStartRef = React.useRef<HTMLSpanElement | null>(null);
   let formatToolsRef = React.useRef<HTMLDivElement | null>(null);
   let readerBarRef = React.useRef<HTMLDivElement | null>(null);
   let versionBarRef = React.useRef<HTMLDivElement | null>(null);
   let sidePaneRef = React.useRef<HTMLElement | null>(null);
-  let isFindFieldToCome = React.useCallback(() => store.getView().find?.isReplaceShown !== true, [store]);
-  let sidePaneTakesNoTyping = useTypingHoldForPanes({
-    store,
-    paneRef: sidePaneRef,
-    always: cellsRef,
-    isFieldToCome: isFindFieldToCome,
-  });
-  let [sidePaneWidth, setSidePaneWidth] = React.useState(initialSidePaneWidth);
+  let sideCardOverlapRef = React.useRef(0);
+  React.useEffect(() => {
+    document.documentElement.toggleAttribute('data-prints-cells-only', true);
+  }, []);
+  let [sidePaneWidth, setSidePaneWidth] = React.useState(() => initialSidePaneWidth(true));
   let sheetTabsRef = React.useRef<HTMLDivElement | null>(null);
   let addSheetButtonRef = React.useRef<HTMLElement | null>(null);
   let calendarPopupRef = React.useRef<HTMLDivElement | null>(null);
@@ -1323,12 +1147,13 @@ export function SheetsPage({
   let overGridRef = React.useRef<HTMLDivElement | null>(null);
   let [footNotice, setFootNotice] = React.useState<HTMLDivElement | null>(null);
   let [undoOfTurnCard, setUndoOfTurnCard] = React.useState<HTMLDivElement | null>(null);
-  let isInteractiveWritable = view.interactive?.hasBar === true && view.viewOnlyBecause === null;
-  let areToolsAtFoot = view.formatOfSelection !== null || isInteractiveWritable || versionLook !== null;
+  let areToolsAtFoot = view.formatOfSelection !== null || versionLook !== null;
   let [guideControls, setGuideControls] = React.useState<HTMLElement | null>(null);
   let [heightOfControlsOverBars, setHeightOfControlsOverBars] = React.useState(0);
-  let walkthrough = useWalkthroughAnnouncement(guide ?? null, store);
+  let [isGuideShortOfRoom, setIsGuideShortOfRoom] = React.useState(false);
+  let walkthrough = useGuideControls(guide ?? null, store, countsNothing);
   let isWalkthroughOn = walkthrough.onShow !== null;
+  let [guideLastUsedIn, setGuideLastUsedIn] = React.useState<WalkOfGuide | null>(null);
   let footNoticeRef = React.useRef<HTMLDivElement | null>(null);
   let setFootNoticeElement = React.useCallback((element: HTMLDivElement | null) => {
     footNoticeRef.current = element;
@@ -1341,7 +1166,7 @@ export function SheetsPage({
   let { isAgentAsked, noteAgentAsked } = useAgentAskedFromWaysIn({
     areWaysInDue: areWaysInUp,
     isDraftWaiting: false,
-    doCellsTakeNoText: doCellsTakeNoText,
+    isBoxAwaited,
   });
   let isSidePaneDrawn = view.isSidePaneOpen || view.find?.isReplaceShown === true;
   let heldBackLayersRef = React.useRef(new Set<HeldBackLayer>());
@@ -1361,7 +1186,11 @@ export function SheetsPage({
     let root = cells?.ownerDocument.documentElement;
     let toasts = root?.querySelector<HTMLElement>(TOAST_SELECTOR) ?? null;
     if (cells === null || root === undefined || toasts === null) return;
-    let cellsBox = cells.getBoundingClientRect();
+    let { top: cellsTop, right: cellsRight } = cells.getBoundingClientRect();
+    let cellsBox = {
+      top: cellsTop,
+      right: cellsRight - sideCardOverlapRef.current,
+    };
     let topBelowHeaders = cellsBox.top + cells.clientTop + COLUMN_HEADER_HEIGHT * gridZoom.now();
     let findBox = isFindShown ? root.querySelector('.sheet-find-parts')?.getBoundingClientRect() : undefined;
     let roomOverToasts = Math.max(topBelowHeaders, findBox?.bottom ?? 0);
@@ -1375,7 +1204,8 @@ export function SheetsPage({
       right: rightOfToasts - rem,
     };
   });
-  React.useLayoutEffect(() => placeToastRoom(isFindBarShown), [isFindBarShown]);
+  let findBarPlace = isFindBarShown ? `${view.find?.liftOfBar} ${view.find?.sizeOfBar?.height}` : null;
+  React.useLayoutEffect(() => placeToastRoom(findBarPlace !== null), [findBarPlace]);
   let [seenDialogs] = React.useState(() => new WeakSet<Element>());
   let placeNotices = React.useEffectEvent((gridPlaced: GridOfPage, placedZoom: number, reason?: 'measure' | 'toasts') => {
     let cells = cellsRef.current;
@@ -1435,7 +1265,7 @@ export function SheetsPage({
         roomUnder: Number.parseFloat(toasts.style.getPropertyValue('--sheet-room-under-notices')),
         rem: Number.parseFloat(getComputedStyle(root).fontSize),
         topOfPinnedCard: pinnedCard?.getBoundingClientRect().top ?? null,
-        rightOfCells: cells.getBoundingClientRect().right,
+        rightOfCells: cells.getBoundingClientRect().right - sideCardOverlapRef.current,
         width: toastsWidth,
         height: frontDialogHeight,
       }),
@@ -1473,7 +1303,6 @@ export function SheetsPage({
     footBar?.style.setProperty('--sheet-guide-controls-above-card', `${room}px`);
     return room;
   });
-  let stopUndoCardJumpRef = React.useRef(() => {});
   let liftUndoCard = React.useEffectEvent((card: HTMLDivElement | null, { activeCellElementId }: Pick<GridOfPage, 'activeCellElementId'>) => {
     let cells = cellsRef.current;
     if (cells === null || card === null || !card.isConnected) return;
@@ -1506,9 +1335,6 @@ export function SheetsPage({
     let jumps = Number.isNaN(currentLift) || isRising;
     card.toggleAttribute('data-jumps', jumps);
     card.style.setProperty(UNDO_OF_TURN_LIFT_PROPERTY, `${nextLift}px`);
-    if (!jumps || ownerDocument.defaultView === null) return;
-    stopUndoCardJumpRef.current();
-    stopUndoCardJumpRef.current = takePressesAfterDelay(card, ownerDocument.defaultView);
   });
   React.useLayoutEffect(() => {
     placeGuideControls();
@@ -1527,7 +1353,28 @@ export function SheetsPage({
       });
   });
   let canEndCommentMode = React.useCallback(() => commentsOfHost.canEndMode(), [commentsOfHost]);
-  useCommentMode(store, cellsRef, canEndCommentMode);
+  useCommentMode(store, cellsRef, canEndCommentMode, noCommentButton);
+  // The cells the annotation tools draw on, while this page shows the workbook comments are on (not an earlier version).
+  let hasCommentsLayer = commentsLayer !== null;
+  React.useEffect(
+    () =>
+      hasCommentsLayer
+        ? registerMarkingGrid({
+            controller: store,
+            cells: () => cellsRef.current,
+            zoom: () => gridZoom.now(),
+            subscribe(listener) {
+              let stopView = store.subscribe(listener);
+              let stopZoom = gridZoom.subscribe(() => listener());
+              return () => {
+                stopView();
+                stopZoom();
+              };
+            },
+          })
+        : undefined,
+    [store, gridZoom, hasCommentsLayer],
+  );
   let commentCornerKeyAtTarget = ({ target }: Pick<Event, 'target'>) =>
     store.getView().mode.kind === 'navigating' ? commentCornerKeyOf(target) : null;
   let mousePointOverCellsRef = React.useRef<Pick<MouseEvent, 'clientX' | 'clientY'> | null>(null);
@@ -1537,6 +1384,7 @@ export function SheetsPage({
     if (cells === null) return;
     if (!view.grid.mayCommentBePreviewed || isAnyLayerHeldBack)
       mouseAroundComments.putAwayAtDraw(!view.grid.wouldCommentBeInTheWay && !isAnyLayerHeldBack);
+    else mouseAroundComments.isNothingInTheWayAtDraw();
     let placement = {
       grid: view.grid,
       gridElement: cells,
@@ -1552,8 +1400,9 @@ export function SheetsPage({
     );
     markCommentLayersUnderMouse(placement, mousePointOverCellsRef.current);
   });
-  let isKeyboardLikely = React.useSyncExternalStore(subscribeSheetMedia, likelyHasKeyboard, () => false);
+  let isKeyboardLikely = React.useSyncExternalStore(subscribeSheetMedia, likelyHasKeyboard, likelyHasKeyboard);
   let isOfferKeyDrawn = isWordsOfferedKeyDrawn(view.wordsOffered, isKeyboardLikely);
+  let [isKeyboardSeenInMoves, setIsKeyboardSeenInMoves] = React.useState(false);
   let lastPutHereHolds = React.useSyncExternalStore(clipboard.onLastPutHereChange, clipboard.whatLastPutHereHolds, () => null);
   let valuesOfLastPutHere = React.useSyncExternalStore(clipboard.onLastPutHereChange, clipboard.valuesOfLastPutHere, () => null);
   let doesCommentModePickCells = view.doesCommentModePickCells;
@@ -1576,6 +1425,7 @@ export function SheetsPage({
   let chooseFileButtonRef = React.useRef<HTMLElement | null>(null);
   let ownFilterBarRef = React.useRef<HTMLFieldSetElement | null>(null);
   let pivotTableBarRef = React.useRef<HTMLFieldSetElement | null>(null);
+  let changesBarRef = React.useRef<HTMLFieldSetElement | null>(null);
   let connectedTableMessageRef = React.useRef<HTMLDivElement | null>(null);
   let connectedTableBarRef = React.useRef<HTMLFieldSetElement | null>(null);
   let isNotComeToByTabRef = React.useRef(true);
@@ -1607,9 +1457,11 @@ export function SheetsPage({
           if (isFocused) wasFormulaBarFocusedRef.current = true;
           return isFocused || focusFirstMatching(formulaRowRef.current, `[${GOES_TO_CELL_BEHIND_ATTRIBUTE}]`);
         },
-        viewTools: () => focusFirstMatching(viewToolsRef.current, 'button'),
+        viewTools: () => focusFirstMatching(rowViewToolsRef.current, 'button'),
         findBar: () => store.getView().find?.isReplaceShown !== true && focusFirstMatching(findBarRef.current, ':scope'),
         cells: () => focusFirstMatching(getCaretElement(), ':scope'),
+        guideCard: () =>
+          focusFirstMatching(cellsRef.current?.ownerDocument.querySelector<HTMLElement>(`[${WAY_TO_CELLS_ATTRIBUTE}]:not([data-ending-style] *)`) ?? null, ':scope'),
         guide: () => focusFirstMatching(guideControls, `[${GUIDE_STEP_ATTRIBUTE}]`),
         offersAtSelection: () => focusFirstMatching(cellsRef.current, OFFERS_AT_SELECTION_BUTTONS_SELECTOR),
         charts: () => focusFirstMatching(cellsRef.current, PLACED_VIEW_CARET_SELECTOR),
@@ -1621,14 +1473,16 @@ export function SheetsPage({
           ),
         undoOfTurn: () => focusFirstMatching(undoOfTurnCard, 'button'),
         waysIn: () => focusFirstControl(footNoticeRef.current),
-        formatTools: () => focusFirstControl(formatToolsRef.current ?? readerBarRef.current ?? versionBarRef.current),
+        // In comment mode the annotation toolbar takes the formatting bar's place.
+        formatTools: () => focusAnnotateToolbar(cellsRef.current?.ownerDocument) || focusFirstControl(versionBarRef.current) || focusFirstControl(formatToolsRef.current ?? readerBarRef.current),
         toasts: () =>
           focusFirstMatching(
             cellsRef.current?.ownerDocument.querySelector(TOAST_SELECTOR) ?? null,
             ':is(a[href], button):not([data-ending-style] *)',
           ),
-        ownFilterBar: () => focusFirstMatching(ownFilterBarRef.current, 'button'),
+        ownFilterBar: () => focusFirstMatching(ownFilterBarRef.current, 'button:enabled'),
         pivotTableBar: () => focusFirstMatching(pivotTableBarRef.current, 'button'),
+        changesBar: () => focusFirstMatching(changesBarRef.current, 'button'),
         connectedTableBar: () =>
           focusFirstMatching(connectedTableMessageRef.current, 'button:enabled') ||
           focusFirstMatching(connectedTableBarRef.current, 'button:enabled'),
@@ -1637,7 +1491,7 @@ export function SheetsPage({
       };
       let index = PAGE_PARTS_IN_F6_ORDER.indexOf(fromPart) + step;
       for (let part = PAGE_PARTS_IN_F6_ORDER[index]; part !== undefined; part = PAGE_PARTS_IN_F6_ORDER[index]) {
-        if (!(skipOffersAtSelection && part === 'offersAtSelection') && focusPart[part]()) return true;
+        if (!(skipOffersAtSelection && (part === 'offersAtSelection' || part === 'guideCard')) && focusPart[part]()) return true;
         index += step;
       }
       return false;
@@ -1657,7 +1511,7 @@ export function SheetsPage({
     let isTowardFormulaBar = event.shiftKey === (part !== 'functionsButton');
     if (event.defaultPrevented || event.key !== 'Tab' || !isTowardFormulaBar) return false;
     if (hasShortcutModifier(event)) return false;
-    if (part === 'viewTools' && event.target !== viewToolsRef.current?.querySelector('button')) return false;
+    if (part === 'viewTools' && event.target !== rowViewToolsRef.current?.querySelector('button')) return false;
     let formulaBar = formulaBarRef.current;
     if (formulaBar === null) return false;
     if (part === 'cells' && tabStopBefore(formulaBar.ownerDocument.body, gridFocusRef.current) !== formulaBar) return false;
@@ -1677,18 +1531,19 @@ export function SheetsPage({
   }, []);
   let typingTarget = whereTypingGoes(view);
   let isComposing = useIsComposing(entryFieldRefs);
+  let isComposingOverOffer = isComposing && !IS_ANDROID_SHEET_BROWSER;
   let formulaFromWords = React.useMemo(
-    () => withoutOfferWhenComposing(view.formulaFromWords, isComposing),
-    [view.formulaFromWords, isComposing],
+    () => withoutOfferWhenComposing(view.formulaFromWords, isComposingOverOffer),
+    [view.formulaFromWords, isComposingOverOffer],
   );
-  let isFormulaOfferDrawn = view.formulaFromWords.stage?.kind === 'offered' && view.formulaFromWords.stage.isDrawn;
+  let isFormulaOfferDrawn = view.formulaFromWords.stage?.kind === 'offered' ? view.formulaFromWords.stage.isDrawn : null;
   React.useEffect(() => {
-    if (isComposing && isFormulaOfferDrawn)
+    if (isFormulaOfferDrawn === isComposingOverOffer)
       store.dispatch({
         kind: 'formulaOfferDrawn',
-        isDrawn: false,
+        isDrawn: !isComposingOverOffer,
       });
-  }, [isComposing, isFormulaOfferDrawn, store]);
+  }, [isComposingOverOffer, isFormulaOfferDrawn, store]);
   let noteInputMethodIfKeyboard = React.useCallback(() => {
     if (likelyHasKeyboard()) store.noteInputMethodInUse();
   }, [store]);
@@ -1734,20 +1589,30 @@ export function SheetsPage({
     });
   let completeEditText = (
     { text, typingIn }: Pick<EditingMode, 'text' | 'typingIn'>,
-    complete: (text: string) => string | null,
+    complete: (selection: TextSelection) => TextSelection | null,
     isNotTyped: boolean = false,
   ) => {
     let field = (typingIn === 'cell' ? activeEditorRef : formulaBarRef).current;
-    let completed =
-      field?.value === text && field.selectionStart === text.length && field.selectionEnd === text.length ? complete(text) : null;
-    if (completed === null) store.dropWhatIsHeld();
-    else if (completed !== text)
-      dispatchEditText(typingIn, completed, {
-        caretAt: completed.length,
+    let selectionBefore: TextSelection =
+      field?.value === text
+        ? textSelectionOfField(field)
+        : {
+            text,
+            start: text.length,
+            end: text.length,
+          };
+    let completed = complete(selectionBefore);
+    if (completed === null) return;
+    if (completed.text !== text && !isNotTyped && field !== null && field === getActiveElement()) writeIntoBox(field, completed.text, completed.end);
+    else if (completed.text !== text)
+      dispatchEditText(typingIn, completed.text, {
+        caretAt: completed.end,
         ...(isNotTyped && {
           isNotTyped: true,
         }),
       });
+    else if (completed.start !== selectionBefore.start || completed.end !== selectionBefore.end)
+      field?.setSelectionRange(completed.start, completed.end, completed.isBackward === true ? 'backward' : 'forward');
   };
   let getActiveElement = () => cellsRef.current?.ownerDocument.activeElement ?? null;
   let isFocusInCells = () =>
@@ -1757,9 +1622,8 @@ export function SheetsPage({
       !isInOffersAtSelection(getActiveElement())) ||
     getActiveElement() === formulaBarRef.current;
   let whereIsFocus = (): PlaceOfKeyboard => {
-    if (getKeysOffCellsState().isNoticeOwed) return 'beforeNotice';
     if (cellsRef.current?.ownerDocument.hasFocus() !== true) return 'elsewhere';
-    if (isFocusInCells()) return doCellsTakeNoText && !wasSomethingKeptOff ? 'pausedAtCells' : 'inCells';
+    if (isFocusInCells()) return 'inCells';
     return (getActiveElement()?.closest('[role="menu"]') ?? null) === null ? 'elsewhere' : 'inMenu';
   };
   let hasPageFocus = React.useCallback(() => cellsRef.current?.ownerDocument.hasFocus() === true, []);
@@ -1769,7 +1633,7 @@ export function SheetsPage({
     return active === active?.ownerDocument.body || active?.matches(':disabled') === true || isInCalendarPopup;
   };
   let focusTrackerRef = React.useRef<PressTracker | null>(null);
-  let timesFocusBegun = React.useCallback(() => focusTrackerRef.current?.timesBegun() ?? 0, []);
+
   let isPageLeftUntouched = React.useCallback(
     () => cellsRef.current?.ownerDocument.hasFocus() !== true && focusTrackerRef.current?.hasPersonActedSinceFocusLeft() !== true,
     [],
@@ -1826,57 +1690,118 @@ export function SheetsPage({
     if (dispatchMode === 'mayDispatch') store.onceEventsAreFinished(check);
     else store.lookOnceEventsAreFinished(check);
   };
-  let focusChangesRef = React.useRef(0);
-  let pointerPressesRef = React.useRef(0);
-  let pendingBlurRef = React.useRef<ReturnType<SheetController['askForCommands']> | null>(null);
-  let isBlurPending = React.useCallback(() => pendingBlurRef.current !== null, []);
-  let afterFocusLeaves = (
-    keepCells: () => void,
-    leave: () => void = () => {},
-    shouldKeepEdit: (mode: EditingMode) => boolean = () => false,
-    keepInCalendar?: () => void,
-  ) => {
-    let focusChangesBefore = focusChangesRef.current;
-    let pointerPressesBefore = pointerPressesRef.current;
-    return () => {
-      let isMenuToClose = store.getView().menu !== null && isPageLeftUnpressed() && pendingBlurRef.current === null;
-      if (!isMenuToClose)
-        ReactDOM.flushSync(() => {
-          return;
+  let pressKeyOnFocused = (keyEvent: KeyboardEvent) => {
+    let press = copyKeyEventForHandOver(keyEvent);
+    REDISPATCHED_KEYDOWNS.add(press);
+    let pressedOn = getActiveElement();
+    let isCharacter = press.key.length === 1 && !isCommandHeld(press);
+    let isUnhandled = pressedOn?.dispatchEvent(press) === true && (!isCharacter || isTypingKey(press, IS_APPLE_PLATFORM));
+    let focused = getActiveElement();
+    if (isUnhandled && isTextInputOrEntryEditor(focused) && focused.selectionStart !== null) {
+      let isNewLine = focused instanceof HTMLTextAreaElement && press.key === 'Enter';
+      let keyPress = normalizedKeyEvent(press);
+      let after = textCaretAfterKey(
+        textSelectionOfField(focused),
+        isNewLine
+          ? {
+              ...keyPress,
+              key: '\n',
+            }
+          : keyPress,
+        isCommandPress(press),
+      );
+      if (after !== null && after.text !== focused.value) writeIntoBox(focused, after.text, after.end);
+      else if (after !== null) focused.setSelectionRange(after.start, after.end, after.isBackward === true ? 'backward' : 'forward');
+      else if (isCommandHeld(press) && /^[zy]$/i.test(press.key)) {
+        let direction = press.shiftKey || /y/i.test(press.key) ? 'redo' : 'undo';
+        let historyInput = new InputEvent('beforeinput', {
+          inputType: direction === 'undo' ? 'historyUndo' : 'historyRedo',
+          bubbles: true,
+          cancelable: true,
         });
-      let { mode: latestMode, menu: latestMenu, calendar } = store.getView();
-      let keepsEdit = isEditKeptOnBlurRef.current && latestMode.kind === 'editing' && shouldKeepEdit(latestMode);
-      let isSameFocus = focusChangesRef.current === focusChangesBefore;
-      let wasPressed = pointerPressesRef.current !== pointerPressesBefore;
-      let isFocusStill = isSameFocus && !wasPressed;
-      let ownerDocument = cellsRef.current?.ownerDocument;
-      let isInCells = isFocusInCells() && ownerDocument !== undefined && !hasElementAwaitingKeyboard(ownerDocument);
-      if (isFocusStill && (isInCells || keepsEdit) && latestMenu === null) return keepCells();
-      const calendarPopup = calendar !== null && latestMenu === null && latestMode.kind !== 'editing' ? calendarPopupRef.current : null;
-      const isInCalendar = calendarPopup !== null && (calendarPopup.contains(getActiveElement()) || hasElementAwaitingKeyboard(calendarPopup));
-      if (isFocusStill && isInCalendar && keepInCalendar !== undefined) {
-        keepInCalendar();
-        let { mode: modeAfter, calendar: calendarAfter } = store.getView();
-        let isCalendarLeft = calendarAfter !== null && !calendarPopup.contains(getActiveElement());
-        if (modeAfter.kind === 'editing' || !isCalendarLeft) return;
+        if (focused.dispatchEvent(historyInput)) focused.ownerDocument.execCommand(direction);
       }
-      leave();
-      store.dropWhatIsHeld();
-      if (isMenuToClose)
+    } else if (isUnhandled && isRadioInput(focused) && isArrowKeyPress(press)) {
+      let radios = Array.from(focused.ownerDocument.querySelectorAll('input')).filter(
+        (input) => isRadioInput(input) && input.name === focused.name && !input.disabled,
+      );
+      let nextRadio = radios.at((radios.indexOf(focused) + (/Up|Left/.test(press.key) ? -1 : 1)) % radios.length);
+      nextRadio?.focus();
+      nextRadio?.click();
+    } else if (isUnhandled && isRangeOrNumberInput(focused) && isArrowKeyPress(press)) {
+      if (/Up|Right/.test(press.key)) focused.stepUp();
+      else focused.stepDown();
+      focused.dispatchEvent(
+        new Event('input', {
+          bubbles: true,
+        }),
+      );
+    } else if (isUnhandled && focused instanceof HTMLElement && /^(?:Enter| )$/.test(press.key)) {
+      if (focused.matches(press.key === ' ' ? 'button,input,summary' : 'button,a[href],summary')) focused.click();
+    }
+    if (isUnhandled && press.key === 'Tab' && focused !== null && focused === pressedOn) {
+      let tabStops = Array.from(focused.ownerDocument.querySelectorAll<HTMLElement>('a[href],button,input,textarea,[tabindex]')).filter(
+        (stop) => stop === focused || (stop.tabIndex >= 0 && stop.getClientRects().length > 0 && !stop.matches(':disabled')),
+      );
+      tabStops[tabStops.findIndex((stop) => stop === focused) + (press.shiftKey ? -1 : 1)]?.focus();
+    }
+    focused?.dispatchEvent(new globalThis.KeyboardEvent('keyup', press));
+  };
+  let pressKeysOnFocused = (keys: Iterable<string>) => {
+    for (let key of keys)
+      pressKeyOnFocused(
+        new KeyboardEvent('keydown', {
+          key,
+          view: window,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+  };
+  let afterFocusLeaves = (keepCells: () => void, leave: () => void, shouldKeepEdit: (mode: EditingMode) => boolean = () => false) => {
+    let checkWhereFocusWent = () => {
+      if (isModalOpen(store.getView())) {
+        let stopWaiting = store.subscribe(() => {
+          if (isModalOpen(store.getView())) return;
+          stopWaiting();
+          store.onceEventsAreFinished(checkWhereFocusWent);
+        });
+        return;
+      }
+      if (store.getView().menu !== null && isPageLeftUnpressed())
         store.dispatch({
           kind: 'menuClosed',
         });
+      ReactDOM.flushSync(() => {
+        return;
+      });
+      let { mode: latestMode, menu: latestMenu } = store.getView();
+      let keepsEdit = isEditKeptOnBlurRef.current && latestMode.kind === 'editing' && shouldKeepEdit(latestMode);
+      let isWithCells = (isFocusInCells() || isFocusNowhere()) && placementIdOfElement(getActiveElement()) === null;
+      if (keepsEdit || (isWithCells && latestMenu === null)) keepCells();
+      else leave();
     };
+    return checkWhereFocusWent;
   };
-  let afterFocusLeavesTypedAhead = (
-    keepCells: () => void,
-    shouldKeepEdit: (mode: EditingMode) => boolean = () => false,
-    keepInCalendar?: () => void,
-  ) => {
+  let afterFocusLeavesTypedAhead = (keepCells: () => void, leave: () => void, shouldKeepEdit: (mode: EditingMode) => boolean = () => false) => {
     let timesLeft = focusTrackerRef.current?.timesFocusLeft();
     let hasFocusLeftSince = (mode: EditingMode) => focusTrackerRef.current?.timesFocusLeft() !== timesLeft && shouldKeepEdit(mode);
-    store.onceEventsAreFinished(afterFocusLeaves(keepCells, undefined, hasFocusLeftSince, keepInCalendar), undefined, 'asTypedAhead');
+    store.onceEventsAreFinished(afterFocusLeaves(keepCells, leave, hasFocusLeftSince));
   };
+  useSheetPickerKeys({
+    store,
+    paneRef: sidePaneRef,
+    always: cellsRef,
+    isFieldToCome: () => store.getView().find?.isReplaceShown !== true,
+    inTurn: (run: () => void) => afterFocusLeavesTypedAhead(run, run),
+    press: pressKeyOnFocused,
+    write: (written: string) => {
+      let field = getActiveElement();
+      if (!isTextInputOrEntryEditor(field) || field.selectionStart === null) return;
+      let after = insertIntoTextSelection(textSelectionOfField(field), written);
+      writeIntoBox(field, after.text, after.end);
+    },
+  });
   let refocusTypingTarget = () => {
     let target = whereTypingGoes(store.getView());
     focusTypingTarget(target);
@@ -1888,7 +1813,7 @@ export function SheetsPage({
     let active = ownerDocument?.activeElement;
     let isBehind =
       ((isInsideUnpinnedToast(active) ? active?.closest(DIALOG_ROLE_SELECTOR) : null)?.querySelector('[data-behind]') ?? null) !== null;
-    if (ownerDocument?.hasFocus() === true && isBehind && !hasElementAwaitingKeyboard(ownerDocument)) refocusTypingTarget();
+    if (ownerDocument?.hasFocus() === true && isBehind) refocusTypingTarget();
   });
   let hasFormulaOfFix = view.formulaOfFixOnEntryCell !== null;
   React.useEffect(() => {
@@ -1922,20 +1847,59 @@ export function SheetsPage({
   let wasPaneFullWidthRef = React.useRef(false);
   let pageSizeKeyRef = React.useRef<string | null>(null);
   let measureGridRef = React.useRef<(() => void) | null>(null);
+  let sidePaneCardOverRef = React.useRef<SidePaneCardOver | null>(null);
   React.useEffect(() => {
     let [cells, zoomedGrid] = [cellsRef.current, zoomedGridRef.current];
     if (cells === null || zoomedGrid === null) return;
     let root = cells.ownerDocument.documentElement;
     let observedDialogs = new WeakSet<Element>();
+    let measuredPane: HTMLElement | null = null;
     let measure = (entries: readonly ResizeObserverEntry[], isZoomAboutPointer: boolean = false) => {
       if (!cells.isConnected) return;
       let zoomNow = gridZoom.now();
       for (let { target } of entries) if (!target.isConnected) resizeObserver.unobserve(target);
-      let slideOffset = footBar === null ? 0 : slideOffsetNow(footBar);
-      let { top: cellsTop } = cells.getBoundingClientRect();
+      let cellsBox = cells.getBoundingClientRect();
+      let paneAsCard = sidePaneCardOverRef.current === null ? null : sidePaneRef.current;
+      if (paneAsCard !== measuredPane) {
+        if (measuredPane !== null) resizeObserver.unobserve(measuredPane);
+        if (paneAsCard !== null) resizeObserver.observe(paneAsCard);
+        measuredPane = paneAsCard;
+      }
+      let paneHolderBox = paneAsCard?.offsetParent?.getBoundingClientRect();
+      if (paneAsCard !== null && paneHolderBox !== undefined) {
+        paneAsCard.style.setProperty('--sheet-top-of-grid', `${cellsBox.top - paneHolderBox.top}px`);
+        paneAsCard.style.setProperty('--sheet-room-under-grid', `${paneHolderBox.bottom - cellsBox.bottom}px`);
+      }
+      let sideCardBox = paneAsCard?.hasAttribute('data-mc-card') === true ? paneAsCard.getBoundingClientRect() : null;
+      let sideCardOverlap =
+        sideCardBox === null || sideCardBox.left < cellsBox.left ? 0 : Math.max(0, Math.round(2 * cellsBox.right - sideCardBox.left - sideCardBox.right));
+      sideCardOverlapRef.current = sideCardOverlap;
+      let footOfSideCardOnPage = sideCardBox === null ? 0 : sideCardBox.bottom + cellsBox.right - sideCardBox.right;
+      let footOfSideCard =
+        sideCardBox === null || footOfSideCardOnPage >= cellsBox.bottom - 1
+          ? null
+          : Math.ceil(unzoomLength(footOfSideCardOnPage - cellsBox.top - cells.clientTop, zoomNow)) - COLUMN_HEADER_HEIGHT;
+      let slideOffset = footBar === null ? 0 : slideOffsetNow(footBar) + translateYOf(footBar);
+      if (footBar !== null && (sideCardOverlap > 0 || footBar.style.getPropertyValue(FOOT_ROOM_OF_SIDE_CARD_PROPERTY) !== '')) {
+        footBar.style.removeProperty('--sheet-foot-gives-way');
+        let roomBefore = footBar.style.getPropertyValue(FOOT_ROOM_OF_SIDE_CARD_PROPERTY);
+        if (sideCardOverlap === 0) footBar.style.removeProperty(FOOT_ROOM_OF_SIDE_CARD_PROPERTY);
+        else footBar.style.setProperty(FOOT_ROOM_OF_SIDE_CARD_PROPERTY, `${sideCardOverlap}px`);
+        if (footBar.style.getPropertyValue(FOOT_ROOM_OF_SIDE_CARD_PROPERTY) !== roomBefore) footBar.dispatchEvent(new Event(SIDE_CARD_ROOM_CHANGED_EVENT));
+        let { left: footLeft, right: footRight } = footBar.getBoundingClientRect();
+        let cardsAtFoot = footBar.querySelectorAll('.sheet-ways-in, .sheet-done-by-agent');
+        let footWidth = Math.max(footRight - footLeft, ...Array.from(cardsAtFoot, (card) => card.getBoundingClientRect().width));
+        let halfOfFoot = footWidth / 2 + parseFloat(getComputedStyle(footBar).right);
+        let overlapOfCard = (footLeft + footRight) / 2 + halfOfFoot - (cellsBox.right - sideCardOverlap);
+        if (sideCardOverlap > 0 && overlapOfCard > 0)
+          footBar.style.setProperty('--sheet-foot-gives-way', `${Math.min(Math.ceil(overlapOfCard), sideCardOverlap / 2)}px`);
+      }
+      let { top: cellsTop } = cellsBox;
       let cellsBottom = cellsTop + cells.clientTop + cells.clientHeight;
       let footBox = footBar?.getClientRects()[0] ?? null;
-      let footTop = footBox === null ? cellsBottom : footBox.top - slideOffset;
+      let barAtFoot = root.querySelector<HTMLElement>('[data-bars-at-foot] > .sheet-bar');
+      let isBarAway = (barAtFoot?.closest('[data-bars-at-foot="away"]') ?? null) !== null;
+      let footTop = isBarAway ? cellsBottom : footBox === null ? cellsBottom - (barAtFoot?.offsetHeight ?? 0) : footBox.top - slideOffset;
       let heightUnderFoot = root.clientHeight - footTop;
       let bottomInset = getBottomSafeAreaInset();
       let isCoveredMoreByComposer = bottomInset > bottomInsetRef.current;
@@ -1947,8 +1911,15 @@ export function SheetsPage({
       barTopRef.current = composerOverlap;
       let roomOverGuideControls = placeGuideControls(true);
       setHeightOfControlsOverBars(roomOverGuideControls);
+      if (cells.clientHeight > 0)
+        setIsGuideShortOfRoom(
+          isShortOfGuideRoom(
+            cellsTop + cells.clientTop + COLUMN_HEADER_HEIGHT * zoomNow,
+            root.clientHeight - heightUnderFoot - Math.max(roomOverGuideControls, composerOverlap),
+          ),
+        );
       liftUndoCard(undoOfTurnCard, store.getView().grid);
-      footBar?.style.setProperty('--sheet-width-of-grid', `${cells.clientWidth}px`);
+      footBar?.style.setProperty('--sheet-width-of-grid', `${cells.clientWidth - sideCardOverlap}px`);
       placeToastRoom();
       let footNoticeHeight = footNotice === null ? 0 : footNotice.offsetHeight + SHEET_FOOT_GAP;
       let roomUnderCards = Math.max(composerOverlap, roomOverGuideControls + footNoticeHeight);
@@ -1974,21 +1945,6 @@ export function SheetsPage({
           ? cellsBottom
           : Math.min(noticesBox.top, ...dialogTops) - NOTICE_STACK_STEP_PX * Math.max(0, openDialogs.length - 1);
       let topOfCards = footTop - roomUnderCards;
-      let boxAtFootInCells = ({ left, right }: Pick<DOMRect, 'left' | 'right'>, top: number) => ({
-        left: Math.floor(
-          pointInZoomedElement(cells, zoomNow, {
-            clientX: left,
-            clientY: top,
-          }).x,
-        ),
-        right: Math.ceil(
-          pointInZoomedElement(cells, zoomNow, {
-            clientX: right,
-            clientY: top,
-          }).x,
-        ),
-        heightUnder: Math.ceil(unzoomLength(cellsBottom - top, zoomNow)),
-      });
       let topOfFloating = Math.min(topOfCards, topOfNotices);
       let isPaneFullWidth = (sidePaneRef.current?.offsetWidth ?? 0) >= Math.max(1, root.clientWidth - 1);
       setBarsInsetAtFoot(isPaneFullWidth ? 0 : heightUnderFoot);
@@ -1997,7 +1953,15 @@ export function SheetsPage({
       pageSizeKeyRef.current = pageSizeKey;
       store.dispatch({
         kind: 'gridResized',
-        width: Math.floor(unzoomLength(cells.clientWidth, zoomNow)),
+        width: Math.floor(unzoomLength(cells.clientWidth - sideCardOverlap, zoomNow)),
+        ...(sideCardOverlap > 0 &&
+          sidePaneCardOverRef.current === 'cells' && {
+            widthUnderSideCard:
+              Math.ceil(unzoomLength(cells.clientWidth, zoomNow)) - Math.floor(unzoomLength(cells.clientWidth - sideCardOverlap, zoomNow)),
+            ...(footOfSideCard !== null && {
+              footOfSideCard,
+            }),
+          }),
         height: Math.floor(unzoomLength(cells.clientHeight, zoomNow)),
         pageWidth: root.clientWidth,
         heightUnderWhatFloats: Math.ceil(unzoomLength(cellsBottom - topOfFloating, zoomNow)),
@@ -2023,17 +1987,8 @@ export function SheetsPage({
         isPageResizedWithCaretInCells: isPageResized && cells.ownerDocument.hasFocus() && cells.ownerDocument.activeElement === getGridOrEditorElement(),
         isOnPhone: isOnPhone(),
         isNarrowByTouch: isNarrowByTouch(),
-        ...(footBox !== null &&
-          isCoarsePointerNow() &&
-          !isNarrowByTouch() && {
-            boxesAtFootByTouch: [
-              boxAtFootInCells(footBox, footTop - composerOverlap),
-              ...(guideControls === null ? [] : [boxAtFootInCells(guideControls.getBoundingClientRect(), footTop - roomOverGuideControls)]),
-              ...(footNotice === null
-                ? []
-                : [boxAtFootInCells(footNotice.getBoundingClientRect(), footTop - roomOverGuideControls - footNoticeHeight)]),
-            ],
-          }),
+        areListRowsTall: usesCoarsePointer(),
+        isWideByTouch: footBox !== null && isCoarsePointerNow() && !isNarrowByTouch(),
       });
       let ownerDocument = cells.ownerDocument;
       let isFocusOnBody = ownerDocument.activeElement === ownerDocument.body;
@@ -2041,7 +1996,7 @@ export function SheetsPage({
       if (root.clientWidth > 0) wasPaneFullWidthRef.current = isPaneFullWidth;
       let isFocusLost = ownerDocument.activeElement?.getClientRects().length === 0 || (hasPaneJustFilled && isFocusOnBody);
       let isSelectionCollapsed = ownerDocument.hasFocus() && ownerDocument.getSelection()?.isCollapsed !== false;
-      if (isFocusLost && isSelectionCollapsed && !hasElementAwaitingKeyboard(ownerDocument)) focusPaneStart(sidePaneRef.current, 'start');
+      if (isFocusLost && isSelectionCollapsed) focusPaneStart(sidePaneRef.current, 'start');
       shell.cellsAreMeasured();
     };
     let resizeObserver = new ResizeObserver((entries) => measure(entries));
@@ -2086,13 +2041,16 @@ export function SheetsPage({
     if (guideControls !== null) resizeObserver.observe(guideControls);
     let wheelTargets: HTMLElement[] = [...observedElements, headerExtra, footerExtra].filter((element) => element !== null);
     let onWheel = (event: WheelEvent) => {
-      if (event.ctrlKey) return;
+      if (event.ctrlKey && !isMomentumWheel(event)) return;
       mouseAroundComments.putAway();
+      let isShiftTurnedSideways = !IS_APPLE_PLATFORM && event.shiftKey && event.deltaX === 0;
+      let [deltaX, deltaY] = isShiftTurnedSideways ? [event.deltaY, 0] : [event.deltaX, event.deltaY];
       let scroller = event.target instanceof Element ? event.target.closest('.sheet-scroller') : null;
-      if (scroller !== null && scroller.scrollWidth > scroller.clientWidth && Math.abs(event.deltaX) > Math.abs(event.deltaY)) return;
+      if (scroller !== null && scroller.scrollWidth > scroller.clientWidth && Math.abs(deltaX) > Math.abs(deltaY)) return;
       let entryEditor = entryEditorOf(event.target);
       if (
         (entryEditor instanceof HTMLTextAreaElement || isEntryEditor(entryEditor)) &&
+        entryEditor !== cellEditorRef.current &&
         entryEditor.scrollHeight > entryEditor.clientHeight &&
         Math.abs(event.deltaY) >= Math.abs(event.deltaX) &&
         !(event.altKey || event.shiftKey || event.metaKey)
@@ -2101,14 +2059,17 @@ export function SheetsPage({
       event.preventDefault();
       if (recordsScrollerRef.current !== null) {
         let nativeEvent = event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? 1 : RECORD_HEIGHT_PX;
-        return recordsScrollerRef.current.scrollBy(event.deltaX * nativeEvent, event.deltaY * nativeEvent);
+        return scrollByDelta(recordsScrollerRef.current, {
+          left: deltaX * nativeEvent,
+          top: deltaY * nativeEvent,
+        });
       }
       let deltaScale =
         event.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? unzoomLength(1, gridZoom.now()) : defaultRowHeightAtDensity(store.getView().density);
       store.dispatch({
         kind: 'wheelTurned',
-        deltaX: event.deltaX * deltaScale,
-        deltaY: event.deltaY * deltaScale,
+        deltaX: deltaX * deltaScale,
+        deltaY: deltaY * deltaScale,
       });
     };
     for (let element of wheelTargets)
@@ -2144,6 +2105,9 @@ export function SheetsPage({
     mouseAroundComments,
     getGridOrEditorElement,
   ]);
+  React.useLayoutEffect(() => {
+    if (guideControls !== null) measureGridRef.current?.();
+  }, [guideControls]);
   let remeasureGridNextFrame = React.useCallback(
     () => void cellsRef.current?.ownerDocument.defaultView?.requestAnimationFrame(() => measureGridRef.current?.()),
     [],
@@ -2220,7 +2184,8 @@ export function SheetsPage({
   let isNarrowPhone = useNarrowPhone();
   let isOnPhoneHere = useOnPhone();
   let isHistoryControlInHeader: boolean = shell.drawsHistory() && view.viewOnlyBecause !== 'readOnly';
-  let areViewToolsAtFoot: boolean = isHistoryControlInHeader && !isOnPhoneHere;
+  let areViewToolsAtFoot = !isOnPhoneHere;
+  let isHistoryInViewTools = view.viewOnlyBecause !== 'readOnly' && !isHistoryControlInHeader;
   let groupLevels = groupLevelCount(view.groupMargins.rows);
   let headerRoomStyle = React.useMemo(
     (): StyleWithVariables => gridHeaderRoomStyle(groupLevels, zoom, view.density),
@@ -2231,8 +2196,8 @@ export function SheetsPage({
     text: view.formulaOfFixOnEntryCell === null ? view.formulaBarText : '',
     boxAtStart: boxAtStartRef,
     isBoxAtStart: view.isAddressBoxDrawn || view.columnsInPlaceOfAddress !== null,
-    toolsAtEnd: viewToolsRef,
-    areToolsAtEnd: !areViewToolsAtFoot,
+    toolsAtEnd: rowViewToolsRef,
+    areToolsAtEnd: !areViewToolsAtFoot || isHistoryInViewTools,
     isCardAsWideAsStrip: isNarrowPhone,
     isOnlyRead: isNarrowPhone && view.isFormulaBarReadOnly,
   });
@@ -2258,7 +2223,7 @@ export function SheetsPage({
   let { calculatingShownWait: calculatingShownWait, savingBarWait, longCalculationWait: longCalculationWait } = view;
   let { waitForNextEditOfAgent, waitToSayWhatAgentWrote, waitForAgentOnComments } = view;
   let doneByAgentWait = view.doneByAgent?.wait ?? null;
-  React.useEffect(() => watchAnotherRangeKey(window), []);
+
   React.useEffect(() => scheduleWorkShownLongEnough(calculatingShownWait, store), [store, calculatingShownWait]);
   React.useEffect(() => scheduleWorkShownLongEnough(savingBarWait, store), [store, savingBarWait]);
   React.useEffect(() => scheduleWorkShownLongEnough(longCalculationWait, store), [store, longCalculationWait]);
@@ -2271,6 +2236,16 @@ export function SheetsPage({
   );
   let lastDoneWords = view.lastDone === null ? null : announcementOfLastDone(view.lastDone, lastDoneAnnouncement);
   let [isZoomSettling, setIsZoomSettling] = React.useState(false);
+  let [isEditorBlurredOnAndroid, setIsEditorBlurredOnAndroid] = React.useState(false);
+  let wasEditorLeftForNothingRef = React.useRef(false);
+  let noteEditorBlur = (relatedTarget: EventTarget | null, ownerDocument: Document) => {
+    if (IS_ANDROID_SHEET_BROWSER && relatedTarget !== null) setIsEditorBlurredOnAndroid(true);
+    wasEditorLeftForNothingRef.current = relatedTarget === null && !ownerDocument.hasFocus();
+  };
+  let noteEditorFocus = () => {
+    wasEditorLeftForNothingRef.current = false;
+    if (IS_ANDROID_SHEET_BROWSER) setIsEditorBlurredOnAndroid(false);
+  };
   let zoomSettleCountRef = React.useRef(0);
   let markZoomSettling = React.useCallback(() => {
     let win = cellsRef.current?.ownerDocument.defaultView ?? null;
@@ -2278,12 +2253,12 @@ export function SheetsPage({
     zoomSettleCountRef.current += 1;
     let count = zoomSettleCountRef.current;
     setIsZoomSettling(true);
+    let settle = () => {
+      if (count === zoomSettleCountRef.current) setIsZoomSettling(false);
+    };
     afterNextFrameOrTimeout(
       win,
-      () =>
-        afterNextFrameOrTimeout(win, () => {
-          if (count === zoomSettleCountRef.current) setIsZoomSettling(false);
-        }),
+      () => afterNextFrameOrTimeout(win, IS_ANDROID_SHEET_BROWSER ? () => void win.setTimeout(settle, FILL_HANDLE_TOUCH_WINDOW_MS) : settle),
       ACTIVE_DESCENDANT_PAUSE_MS,
     );
   }, []);
@@ -2311,7 +2286,7 @@ export function SheetsPage({
     gridRef: cellsRef,
     zoom,
   });
-  let ofFoundTablesShown = useOfFoundTablesShown(view.grid, filterButtonPointedAt, zoom);
+
   let tableHandleCall = useTableHandleCall({
     drawn: view.grid,
     gridRef: cellsRef,
@@ -2319,10 +2294,19 @@ export function SheetsPage({
   });
   let { menuOfHandleShut } = tableHandleCall;
   let tableHandleCalledFor = activeTableHandleKey(view.grid, view.menu?.ofHandleOfTable, tableHandleCall.calledFor);
+  let [isZoomLeftToPage, setIsZoomLeftToPage] = React.useState(readZoomLeftToPage);
+  let isPageZoomOffered = !isOnPhoneHere;
+  let isZoomLeftToPageNow = isPageZoomOffered && isZoomLeftToPage;
+  useZoomKeys({
+    gridZoom,
+    isApple: IS_APPLE_PLATFORM,
+    isOn: isPageZoomOffered && !isZoomLeftToPageNow,
+  });
   useGridZoomGestures({
     gridRef: cellsRef,
     overGridRef,
     gridZoom,
+    isLeftToPage: isZoomLeftToPageNow,
     zoomTo: (nextZoom, pointer) => {
       let [cells, zoomBefore, zoomAfter] = [cellsRef.current, gridZoom.now(), clampZoom(nextZoom)];
       if (cells === null || zoomAfter === zoomBefore) return;
@@ -2343,7 +2327,7 @@ export function SheetsPage({
   });
   useChangesComingIn(cellsRef, view.grid);
   let linesOnShow = store.linesOnShow();
-  useMarksOfImportExpiry(store, view.marksOfImport);
+
   let errorCardHover = useErrorCardHover(store, view.linkExplained !== null);
   let pointerDispatch = React.useMemo(
     () => ({
@@ -2356,7 +2340,7 @@ export function SheetsPage({
   );
   let linkCardHover = useLinkCardHover(pointerDispatch, view.linkExplained?.cellKey ?? null);
   let [isLinkCardPressedAway, setIsLinkCardPressedAway] = React.useState(true);
-  let linkCardSeen = useLinkCardSeen(cellsRef);
+  let linkCardSeen = useLinkCardSeen();
   let openLink = React.useMemo(() => openLinkIfShown(linkCardSeen, openLinkUnlessCommentMode(store)), [linkCardSeen, store]);
   let leaveLinkCard = React.useCallback(
     () =>
@@ -2511,16 +2495,13 @@ export function SheetsPage({
     return focusBefore.ownerDocument.activeElement === focusBefore ? undefined : focusCaret();
   }, [focusCaret, store]);
   let pasteKeyRef = React.useRef<PasteKeyTracker | null>(null);
-  let pasteEventRef = React.useRef<ClipboardEvent | null>(null);
-  let notePasteEvent = React.useCallback((event: ClipboardEvent) => {
-    pasteEventRef.current = event;
-  }, []);
+
   let focusLeftRef = React.useRef<{ left: FieldLeft; timer: ReturnType<typeof setTimeout> } | null>(null);
   let isBlurDuringEventRef = React.useRef(false);
   let noteFieldLeft = (field: Element | null) => {
     if (focusTrackerRef.current?.isUnderWay() === true) return false;
-    let { mode: latestMode, peopleList: latestPeopleList } = store.getView();
-    let isPeopleListInField = latestMode.kind !== 'editing' && (latestPeopleList?.inField ?? null) !== null;
+    let { mode: latestMode, peopleList: latestPeopleList, isInFieldOfOptions } = store.getView();
+    let isPeopleListInField = latestMode.kind !== 'editing' && ((latestPeopleList?.inField ?? null) !== null || isInFieldOfOptions);
     if (field === getGridOrEditorElement() && isPeopleListInField) {
       fieldLeftForMenuRef.current = {
         place: 'grid',
@@ -2545,24 +2526,21 @@ export function SheetsPage({
     };
     return true;
   };
-  let isFirstKeyAwaitedRef = React.useRef<false | 'atFirst' | 'underTypist' | 'afterLoss'>(false);
-  let [typingWaitsWords, setTypingWaitsWords] = React.useState<string | null>(null);
-  let setFirstKeyAwaited = (how: false | 'atFirst' | 'underTypist' | 'afterLoss') => {
-    if (how === isFirstKeyAwaitedRef.current) return;
-    isFirstKeyAwaitedRef.current = how;
-    if (how === 'afterLoss') caretAtFirst?.waitAfterLossHasBegun();
-    if (how === false) caretAtFirst?.actsHeard.nothingIsLostAnyMore();
-    setTypingWaitsWords(how === 'afterLoss' ? keysPausedByUpdateText(store.getView().mode.kind === 'editing') : null);
-  };
-  let stopAwaitingFirstKey = () => {
-    setFirstKeyAwaited(false);
-    caretAtFirst?.actsHeard.nothingIsLostAnyMore();
-  };
+  let isEntryWithoutTextRef = React.useRef(false);
+  React.useEffect(() => {
+    let isEntryOpen = store.isEntryOpen();
+    return store.subscribe(() => {
+      if (store.isEntryOpen() === isEntryOpen) return;
+      isEntryOpen = !isEntryOpen;
+      isEntryWithoutTextRef.current = isEntryOpen && doCellsTakeNoText();
+    });
+  }, [store]);
   let loseFocus = (mayComeBack: boolean, isOfWindow: boolean = false) => {
     let { mode: latestMode, openUnderCell, isListOfKeysOpen, linkForm } = store.getView();
     if (latestMode.kind !== 'editing' && openUnderCell === null) return;
     if (isListOfKeysOpen) return;
-    if (isOfWindow && (linkForm?.inEntry !== undefined || isFirstKeyAwaitedRef.current === 'afterLoss'))
+    if ((mayComeBack || isOfWindow) && isEntryWithoutTextRef.current) return;
+    if (isOfWindow && linkForm?.inEntry !== undefined)
       return store.dispatch({
         kind: 'pageMayBeEnded',
       });
@@ -2573,6 +2551,7 @@ export function SheetsPage({
       ...(isOfWindow && {
         isOfWindow,
       }),
+      ...caretInEntryPatch(latestMode, entryFieldRefs),
     });
     let blurFields = () => {
       let target = whereTypingGoes(store.getView());
@@ -2587,8 +2566,6 @@ export function SheetsPage({
       blurFields();
     });
   };
-  let [findTextGiven, setFindTextGiven] = React.useState<FindTextGiven | null>(null);
-  let [timesRenameBegunElsewhere, setTimesRenameBegunElsewhere] = React.useState(0);
   let focusPresence = (isByPress: boolean = false): FocusPresence => {
     let isUntouched = !isByPress && focusTrackerRef.current?.hasPersonActedSinceFocusLeft('keysToo') === false;
     return {
@@ -2600,46 +2577,62 @@ export function SheetsPage({
     presence !== null && isPageReallyLeft() && (presence.wasHere || (focusTrackerRef.current?.timesFocusLeft() ?? 0) !== presence.timesFocusHadLeft);
   let findPresenceRef = React.useRef<FocusPresence | null>(null);
   let [findBarKey, setFindBarKey] = React.useState(0);
-  let openFind = (text: string | null, isByScroll: boolean = false) => {
+  let [findTextGiven, setFindTextGiven] = React.useState<FindTextGiven | null>(null);
+  let wasFindSeededRef = React.useRef(false);
+  let isFindClosed = view.find === null;
+  let [wasFindClosed, setWasFindClosed] = React.useState(isFindClosed);
+  if (isFindClosed !== wasFindClosed) {
+    setWasFindClosed(isFindClosed);
+    if (isFindClosed) setFindTextGiven(null);
+  }
+  let findSeedFromSelection = () => {
+    let field = [activeEditorRef.current, formulaBarRef.current].find((element) => element !== null && element === document.activeElement) ?? null;
+    if (!isTextInputOrEntryEditor(field)) return '';
+    let picked = field.value.slice(field.selectionStart ?? 0, field.selectionEnd ?? 0).trim();
+    return picked.length > MAX_FIND_SEED_LENGTH || /[\n\r]/u.test(picked) ? '' : picked;
+  };
+  let wasFindFilledInWhenAskedRef = React.useRef(false);
+  let [timesReplaceAsked, setTimesReplaceAsked] = React.useState(0);
+  let openFind = (isByScroll: boolean = false) => {
     if (isModalOpen(store.getView())) return;
     if (isByScroll) scrollGesture.begin();
     findPresenceRef.current = focusPresence(isByScroll);
     if (store.getView().find !== null && findBarRef.current === null) setFindBarKey((key) => key + 1);
+    let seed = findSeedFromSelection();
+    wasFindSeededRef.current = seed !== '';
+    setFindTextGiven(
+      seed === ''
+        ? null
+        : {
+            text: seed,
+          },
+    );
     store.dispatch({
       kind: 'findOpened',
     });
-    setFindTextGiven(
-      text === null
-        ? null
-        : {
-            text,
-          },
-    );
-    if (text !== null)
-      store.dispatch({
-        kind: 'findTextChanged',
-        text,
-        goesToCellFound: true,
-      });
     loseFocus(false);
     findBarRef.current?.focus({
       preventScroll: true,
     });
     findBarRef.current?.select();
   };
-  let openFindEmpty = () => openFind(null);
+  let openFindEmpty = () => openFind();
   let openFindEvent = React.useEffectEvent(openFindEmpty);
-  let openFindByScrollEvent = React.useEffectEvent(() => openFind(null, true));
+  let openFindByScrollEvent = React.useEffectEvent(() => openFind(true));
   let showReplace = () => {
     let presence = focusPresence();
     findPresenceRef.current = presence;
-    store.onceWhatIsShownOfSelectionIsKnown(() => {
-      if (!isStillPresent(presence))
-        store.dispatch({
-          kind: 'replaceShownChanged',
-          isShown: true,
-        });
-    });
+    wasFindFilledInWhenAskedRef.current = (findBarRef.current?.value ?? '') !== '' || wasFindSeededRef.current;
+    let showReplaceNow = () => {
+      if (isStillPresent(presence) || isModalOpen(store.getView())) return;
+      store.dispatch({
+        kind: 'replaceShownChanged',
+        isShown: true,
+      });
+      setTimesReplaceAsked((times) => times + 1);
+    };
+    if (store.getView().isSidePaneOpen || store.isActYetToBeTaken()) store.onceWhatIsShownOfSelectionIsKnown(showReplaceNow);
+    else showReplaceNow();
   };
   let showReplaceEvent = React.useEffectEvent(showReplace);
   let openReplace = () => {
@@ -2653,15 +2646,11 @@ export function SheetsPage({
     });
     focusTypingTarget(target);
   };
-  let stepFind = (by: number) => {
-    store.dispatch({
-      kind: 'entryLeft',
-    });
+  let stepFind = (by: number) =>
     store.dispatch({
       kind: 'findStepped',
       by,
     });
-  };
   let stepFindEvent = React.useEffectEvent(stepFind);
   React.useEffect(() => {
     let ownerDocument = cellsRef.current?.ownerDocument;
@@ -2672,7 +2661,7 @@ export function SheetsPage({
       let isFromCells = [gridFocusRef, cellEditorRef, activeEditorRef, formulaBarRef, recordsScrollerRef].some(
         (ref) => ref.current === event.target,
       );
-      if (isGoToCellAvailable(event, store.getView())) return;
+      if (isUndoKeyForCells(event, store.getView())) return event.preventDefault();
       if (isFindShortcut(event) || (findStep !== null && store.getView().find === null)) openFindEvent();
       else if (isReplaceShortcut(event)) {
         openFindEvent();
@@ -2713,97 +2702,113 @@ export function SheetsPage({
     ownerDocument.addEventListener('keydown', onKeyDown, true);
     return () => ownerDocument.removeEventListener('keydown', onKeyDown, true);
   }, [store]);
+  React.useEffect(() => (shell.offerFind(openFindByScrollEvent), () => shell.offerFind(null)), [shell]);
   React.useEffect(() => {
     let ownerDocument = cellsRef.current?.ownerDocument;
-    if (ownerDocument === undefined) return;
-    let onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || isComposingKey(event) ) return;
-      let isGoToCell = isGoToCellAvailable(event, store.getView());
-      if (isGoToCell) event.preventDefault();
-      if (!isGoToCell && !isAllCommandsMenuKey(event, IS_APPLE_PLATFORM)) return;
-      let { menu: latestMenu, viewOnlyBecause } = store.getView();
-      let action = allCommandsMenuKeyAction({
-        isPointerCoarse: isCoarsePointerNow(),
-        canPersonEdit: viewOnlyBecause === null,
-        isFromCells: false,
-        menu: latestMenu,
-        isRepeat: event.repeat,
-      });
-      if (action === null) return;
-      event.preventDefault();
-      event.stopPropagation();
-      if (action === 'shuts')
-        store.dispatch({
-          kind: 'menuClosed',
-        });
-    };
-    ownerDocument.addEventListener('keydown', onKeyDown, true);
-    return () => ownerDocument.removeEventListener('keydown', onKeyDown, true);
-  }, [store]);
-  React.useEffect(() => (shell.offerFind(openFindByScrollEvent), () => shell.offerFind(null)), [shell]);
+    let ownWindow = ownerDocument?.defaultView ?? null;
+    if (ownerDocument === undefined || ownWindow === null) return;
+    return growEditorOnIos({
+      page: ownerDocument,
+      ownWindow,
+      tabStops: () => tabStopsIn(ownerDocument.body),
+      isLeftAlone: (element: Element) =>
+        scrollGesture.isUnderWay() || element.closest('[role="dialog"], [role="alertdialog"], [role="menu"]') !== null,
+    });
+  }, [scrollGesture]);
   let isPointerPressedLastRef = React.useRef(caretAtFirst?.wasPointerPressedLast === true);
   React.useLayoutEffect(
     () => () => caretAtFirst?.actsHeard.notePointerPressedLast(isPointerPressedLastRef.current),
     [caretAtFirst],
   );
   let isEscapeHeldInEditRef = React.useRef(false);
-  let pressGuard = usePressGuardAfterViewMove(store, view.movesOfViewByItself, cellsRef);
   let wasPointerPressedLast = React.useCallback(() => isPointerPressedLastRef.current, []);
   let isBeforeAnyInputRef = React.useRef(true);
   let wasKeyPressedLast = React.useCallback(() => !isBeforeAnyInputRef.current && !isPointerPressedLastRef.current, []);
   let lastFocusedByKeyRef = React.useRef<HTMLElement | null>(null);
+  let noteFocusByKey = ({ target, currentTarget }: { target: EventTarget | null; currentTarget: Element }, isInPaneToo: boolean = false) => {
+    if (!(target instanceof Element) || !currentTarget.contains(target)) return;
+    let isInPane = sidePaneRef.current?.contains(target) === true;
+    if (isInPane && !isInPaneToo) return;
+    let isOutsideCells = !isInPane && cellsRef.current?.contains(target) !== true;
+    lastFocusedByKeyRef.current =
+      isOutsideCells && !isPointerPressedLastRef.current ? target.closest<HTMLElement>(':is(button,input,[role=tab],[role=button])') : null;
+  };
   let getLastFocusedByKey = React.useCallback(() => {
     let element = lastFocusedByKeyRef.current;
-    if (element === null || !isElementLiveAndNotInert(element) || element.matches(':disabled')) return null;
-    return element.getClientRects().length > 0 ? element : null;
+    if (element === null || !isElementLiveAndNotInert(element)) return null;
+    if (element.getClientRects().length > 0 && !element.matches(':disabled')) return element;
+    let tabStop = formatToolsRef.current?.contains(element) === true ? toolbarTabStopOf(formatToolsRef.current) : null;
+    return tabStop?.matches(':disabled') === false ? tabStop : null;
   }, []);
   let lastReplaced = view.lastDone?.what === 'replaced' ? view.lastDone : null;
   let replaced = view.undoOffer?.kind === 'replacedInCells' ? view.undoOffer : lastReplaced;
+  let isFindBarOverRow = view.ownFilterBar === null && view.connectedTableBar === null && view.pivotTableOutOfDate === null;
+  let findBarLiftSentRef = React.useRef<string | null>(null);
+  React.useLayoutEffect(() => {
+    if (!isFindBarShown) return void (findBarLiftSentRef.current = null);
+    let rowHeight = getHeaderWindowHeight() === 0 && !areViewToolsAtFoot ? (formulaRowRef.current?.offsetHeight ?? 0) : 0;
+    let lift = isFindBarOverRow && !isCoarsePointerNow() ? rowHeight - FIND_BAR_INSET : 0;
+    let barWithOptions = findBarRef.current?.closest<HTMLElement>('[data-has-options]') ?? null;
+    let sizeOfBar =
+      barWithOptions === null
+        ? null
+        : {
+            width: barWithOptions.offsetWidth,
+            height: barWithOptions.offsetHeight,
+          };
+    let { find: findNow } = store.getView();
+    let placeKey = JSON.stringify([lift, sizeOfBar]);
+    let isPlaced = placeKey === JSON.stringify([findNow?.liftOfBar, findNow?.sizeOfBar]);
+    if (!isPlaced && findBarLiftSentRef.current !== placeKey)
+      store.dispatch({
+        kind: 'findBarLifted',
+        by: lift,
+        sizeOfBar,
+      });
+    findBarLiftSentRef.current = isPlaced ? null : placeKey;
+  });
   let findBar =
     view.find === null
       ? null
-      : <FindBarUnlessGivenUp key={findBarKey} find={view.find} fieldRef={findBarRef} replaceFieldRef={replaceFieldRef} canReplace={view.viewOnlyBecause === null && view.recordsOfTable === null} areFormulasShown={view.areFormulasShown} replaced={replaced} textGiven={findTextGiven} onText={(text) =>
+      : <FindBarUnlessGivenUp key={findBarKey} find={view.find} fieldRef={findBarRef} replaceFieldRef={replaceFieldRef} canReplace={view.viewOnlyBecause === null && view.recordsOfTable === null} areFormulasShown={view.areFormulasShown} isPolishOn replaced={replaced} wordsPicked={findTextGiven} onText={(text) =>
               store.dispatch({
                 kind: 'findTextChanged',
                 text,
                 goesToCellFound: [findBarRef, replaceFieldRef].some(
                   ({ current }) => current !== null && current === current.ownerDocument.activeElement,
                 ),
-              })} onStep={stepFind} onReplaceAsked={showReplace} onOptions={(options) =>
+              })} onStep={stepFind} onReplaceAsked={showReplace} timesReplaceAsked={timesReplaceAsked} onOptions={(options) =>
               store.dispatch({
                 kind: 'findOptionsChanged',
                 ...options,
               })} pane={{
               ref: sidePaneRef,
-              takesNoTyping: sidePaneTakesNoTyping,
               width: sidePaneWidth,
               onWidthChange: setSidePaneWidth,
-              wasPointerPressedLast,
-            }} onReplace={(text, where) => {
-              store.dispatch({
-                kind: 'entryLeft',
-              });
+            }} onReplace={(text, where) =>
               store.dispatch({
                 kind: 'replaceChosen',
                 text,
                 where,
-              });
-            }} onUndoOrRedo={(event) =>
+              })} onUndoOrRedo={(event) =>
               store.dispatch({
                 kind: 'keyPressed',
                 ...normalizedKeyEvent(event),
               })} onLookAgain={() =>
               store.dispatch({
                 kind: 'findLookedAgain',
-              })} onGoOn={(step) => moveCaretTo(view.find?.isReplaceShown === true ? 'sidePane' : 'findBar', step)} onClose={closeFind} hasLeftSinceAsked={() => isStillPresent(findPresenceRef.current)} onGivenUp={() => {
-              focusChangesRef.current += 1;
+              })} onCountOtherSheets={() =>
+              store.dispatch({
+                kind: 'findCountedOtherSheets',
+              })} onGoToOtherSheets={() =>
+              store.dispatch({
+                kind: 'findWentToOtherSheets',
+              })} onGoOn={(step) => moveCaretTo(view.find?.isReplaceShown === true ? 'sidePane' : 'findBar', step)} onClose={closeFind} hasLeftSinceAsked={() => isStillPresent(findPresenceRef.current)} wasFilledInWhenAsked={() => wasFindFilledInWhenAskedRef.current} onGivenUp={() =>
               store.dispatch({
                 kind: 'findClosed',
-              });
-            }} />;
-  let cancelKeyboardOfferRef = React.useRef<(() => void) | null>(null);
+              })} />;
+  let isCompositionWatchedRef = React.useRef(false);
   let isKeyboardOfferedRef = React.useRef(false);
-  let wasPressInAskBoxRef = React.useRef(false);
   let isFocusLostUntouchedRef = React.useRef(false);
   let [isFocusLostUntouched, setIsFocusLostUntouched] = React.useState(false);
   let noteFocusLostUntouched = (isLost: boolean) => {
@@ -2832,9 +2837,8 @@ export function SheetsPage({
   };
   let restoreFocus = (retry?: () => void, beforeRestore?: () => void) => {
     let ownerDocument = cellsRef.current?.ownerDocument;
-    if (ownerDocument === undefined || isFirstKeyAwaitedRef.current === 'afterLoss') return;
+    if (ownerDocument === undefined) return;
     noteFocusLostUntouched(false);
-    setFirstKeyAwaited(false);
     if (ownerDocument.activeElement !== ownerDocument.body && ownerDocument.activeElement?.matches(':disabled') !== true) return;
     let noteFocusLost = () =>
       noteFocusLostUntouched(
@@ -2842,7 +2846,6 @@ export function SheetsPage({
           ownerDocument.activeElement === ownerDocument.body &&
           ownerDocument.defaultView?.navigator.userActivation?.hasBeenActive !== true,
       );
-    if (hasElementAwaitingKeyboard(ownerDocument)) return noteFocusLost();
     if (ownerDocument.getSelection()?.isCollapsed === false) return;
     if (focusLeftRef.current !== null) return;
     beforeRestore?.();
@@ -2858,10 +2861,8 @@ export function SheetsPage({
       !focusOpenModal() &&
       !refocusInContextBar(focusAfterModal, () => ownerDocument.activeElement, contextBarField) &&
       !(isUntouchedSinceModal && focusSidePaneOrTitle(sidePaneRef.current, focusAfterModal))
-    ) {
-      if (ownerDocument.hasFocus() && caretAtFirst?.wasActForCellsLost() === true) return awaitFirstKey('afterLoss');
+    )
       refocusTypingTarget();
-    }
     noteFocusLost();
   };
   let isCellsCopyTarget = () => {
@@ -2885,6 +2886,15 @@ export function SheetsPage({
     let isCaretOnCells = gridOrEditor !== null && (gridOrEditor === cellEditorRef.current || gridOrEditor === gridFocusRef.current);
     if (!isInFormatTools && !(isInPaneRow && isCaretOnCells)) return false;
     return store.getView().mode.kind !== 'editing' && getSelectedPlacementId() === null;
+  };
+  let isPasteChosenInMenu = () => {
+    let { menu: menuNow } = store.getView();
+    return (
+      menuNow?.holds === 'all' &&
+      menuNow.ofHandleOfTable === undefined &&
+      (getActiveElement()?.closest('[role="menu"]') ?? null) !== null &&
+      pasteKeyRef.current?.isByKey() === true
+    );
   };
   let isFocusInEntryField = () => {
     let active = getActiveElement();
@@ -2927,6 +2937,7 @@ export function SheetsPage({
               placementId: placedView.placementId,
             },
             placedView.name,
+            () => drawingOfPlacedView(placedView.placementId),
           ),
       );
       return store.dispatch({
@@ -2959,14 +2970,13 @@ export function SheetsPage({
       (isCellsCopyTarget() && !isEntryCut) ||
       isFormatToolsCopyTarget(event.type === 'beforepaste' ? 'paste' : 'copyOrCut') ||
       isEntryTarget ||
-      (event.type === 'beforepaste' ? isPlacedViewFocused() : isPlacedViewFocusedWithoutText())
+      (event.type === 'beforepaste' ? isPlacedViewFocused() || isPasteChosenInMenu() : isPlacedViewFocusedWithoutText())
     )
       event.preventDefault();
   });
   let onPaste = React.useEffectEvent((event: ClipboardEvent) => {
     let isPasteAfterBlur = isBlurDuringEventRef.current && isFocusNowhere();
-    let isPasteFromMenu = pasteEventRef.current === event && pasteKeyRef.current?.isByKey() === true;
-    pasteEventRef.current = null;
+    let isPasteFromMenu = isPasteChosenInMenu();
     let isCellsPaste =
       isCellsCopyTarget() ||
       isFormatToolsCopyTarget('paste') ||
@@ -2979,9 +2989,11 @@ export function SheetsPage({
     if (!isCellsPaste && (chart === null || !isPlacedViewFocused())) return;
     event.preventDefault();
     if (pasteKeyRef.current?.isHeldDown() === true) return;
+    if (isEmptyDocsPaste(clipboardData)) return;
+    let pastedData = listPasteAsText(clipboardData);
     let pasteEvent: PageEvent =
       chart === null
-        ? pasteChosenFrom(clipboard, clipboardData, isWithoutFormatting)
+        ? pasteChosenFrom(clipboard, pastedData, isWithoutFormatting)
         : {
             kind: 'chartPasteChosen',
             chart,
@@ -3003,7 +3015,13 @@ export function SheetsPage({
           return store.dispatch(lastPutHere === null ? pasteEvent : pasteChosenFrom(clipboard, lastPutHere, isWithoutFormatting));
         let pastedText = lastPutHere === null ? text : normalizeLineBreaks(lastPutHere.getData('text/plain'));
         let enteredText = isOneLineEditor(latestMode) ? flattenEnteredText(pastedText) : trimTrailingNewlines(pastedText);
-        return completeEditText(latestMode, (textBefore) => textBefore + enteredText, true);
+        return completeEditText(latestMode, (selection) => insertIntoTextSelection(selection, enteredText), true);
+      },
+      () => {
+        let field = getActiveElement();
+        if (!isTextInputOrEntryEditor(field) || field.selectionStart === null) return store.dispatch(pasteEvent);
+        let pasted = insertIntoTextSelection(textSelectionOfField(field), text);
+        return writeIntoBox(field, pasted.text, pasted.end);
       },
       () => true,
     );
@@ -3055,14 +3073,9 @@ export function SheetsPage({
     });
   };
   let [dragHoldTracker] = React.useState(() => createDragHoldTracker(store));
-  let menuAtBeforeCloseRef = React.useRef<PagePoint | null>(null);
   let onWindowLeft = React.useEffectEvent(() => {
     settleFocusLeft('windowLeft');
     lastFocusedByKeyRef.current = null;
-    store.dispatch({
-      kind: 'windowCaretChanged',
-      hasCaret: false,
-    });
     loseFocus(noteFieldLeft(cellsRef.current?.ownerDocument.activeElement ?? null), true);
     store.dispatch({
       kind: 'dropdownEditorActedIn',
@@ -3071,10 +3084,9 @@ export function SheetsPage({
         thenStartsOption: false,
       },
     });
-    if (!isBlurPending())
-      store.dispatch({
-        kind: 'menuClosed',
-      });
+    store.dispatch({
+      kind: 'menuClosed',
+    });
     store.dispatch({
       kind: 'calendarClosed',
     });
@@ -3097,19 +3109,16 @@ export function SheetsPage({
     let ownerDocument = cellsRef.current?.ownerDocument;
     if (ownerDocument !== undefined) whenWindowBlurred(ownerDocument, () => onWindowLeft());
   });
-  let restoreFocusOnClick = React.useEffectEvent((isTrusted: boolean) => {
-    if (isTrusted) stopAwaitingFirstKey();
-    restoreFocus();
-  });
-  let { noteCommentChosen, isCaretLeft: isCaretLeftForComment } = useCaretAfterComment(restoreFocus);
+  let restoreFocusOnClick = React.useEffectEvent(() => restoreFocus());
+  let {
+    leaveCaretToBox: noteCommentChosen,
+    leaveCaretInFirefox: isCaretLeftForComment,
+    isCaretLeftToBox,
+  } = useFocusKeptOnLeave(restoreFocus);
   let isModalOpenNow = React.useEffectEvent(() => isModalOpen(store.getView()));
   let onWindowFocus = React.useEffectEvent(() => {
     let ownerDocument = cellsRef.current?.ownerDocument;
     if (ownerDocument !== undefined && ownerDocument.activeElement === ownerDocument.body) wasTabKeyDownRef.current = true;
-    store.dispatch({
-      kind: 'windowCaretChanged',
-      hasCaret: true,
-    });
     if (focusLeftRef.current !== null) return;
     let fieldLeft = fieldLeftForMenuRef.current;
     fieldLeftForMenuRef.current = null;
@@ -3133,39 +3142,35 @@ export function SheetsPage({
     if (activeCellBox === undefined) return false;
     return activeCellBox.left <= clientX && clientX <= activeCellBox.right && activeCellBox.top <= clientY && clientY <= activeCellBox.bottom;
   };
-  let awaitFirstKey = (how: 'atFirst' | 'underTypist' | 'afterLoss') => {
-    setFirstKeyAwaited(how);
-    caretAtFirst?.actsHeard.restBeginsNow();
-  };
-  let awaitKeyUnderTypist = React.useEffectEvent(() => {
-    if (!wasPressInAskBoxRef.current || caretAtFirst === undefined) return false;
-    awaitFirstKey('underTypist');
-    return true;
-  });
   let takeCaretAtFirst = () => restoreFocus(offerCaretAtFirst);
-  let takeCaretWhenFocused = () => {
-    if (cellsRef.current?.ownerDocument.hasFocus() === true) takeCaretAtFirst();
-  };
   let offerCaretAtFirst = () => {
     if (cellsRef.current?.ownerDocument.hasFocus() !== true) return;
     if (caretAtFirst === undefined) return;
-    if (caretAtFirst.wasActForCellsLost()) return awaitFirstKey('afterLoss');
     if (!caretAtFirst.mayCellsTake()) return;
-    if (caretAtFirst.mustCellsWait()) return awaitFirstKey('atFirst');
-    let caret = cancelKeyboardOfferRef.current === null && caretAtFirst.doCellsTakeOncePainted() ? getCaretElement() : null;
-    if (caret === null) return takeCaretAtFirst();
-    isKeyboardOfferedRef.current = true;
-    cancelKeyboardOfferRef.current = offerKeyboardWhenReady(caret, takeCaretWhenFocused, {
-      onGivenUp: () => {
-        isKeyboardOfferedRef.current = false;
-      },
-    });
+    takeCaretAtFirst();
+    let caret = !isCompositionWatchedRef.current && caretAtFirst.areCellsDrawnInThisStep() ? getCaretElement() : null;
+    if (caret === null) return;
+    isCompositionWatchedRef.current = true;
+    watchCompositionAfterFocus(caret);
   };
   let offerCaretAtFirstEvent = React.useEffectEvent(offerCaretAtFirst);
+  let takeCaretWhenPlaceholderOff = React.useEffectEvent(() => {
+    ReactDOM.flushSync(() => {
+      return;
+    });
+    offerCaretAtFirst();
+  });
+  React.useEffect(() => {
+    let isAtOnce = true;
+    let stopWaiting = oncePlaceholderIsOff(() => {
+      if (!isAtOnce) takeCaretWhenPlaceholderOff();
+    });
+    isAtOnce = false;
+    return stopWaiting;
+  }, [oncePlaceholderIsOff]);
   let hasAnythingHadCaretRef = React.useRef(false);
   let noteNothingLostUnlessAwaited = React.useEffectEvent(() => {
     setIsFocusLostUntouched(false);
-    if (isFirstKeyAwaitedRef.current === false) caretAtFirst?.actsHeard.nothingIsLostAnyMore();
   });
   let checkWindowFocus = React.useEffectEvent(() => {
     if (
@@ -3177,23 +3182,36 @@ export function SheetsPage({
       offerCaretAtFirst();
     else restoreFocus();
   });
-  let forwardKeyToCaret = (event: KeyboardEvent) => {
-    if (!isBlurDuringEventRef.current) return false;
-    let caret = getCaretElement();
-    if (caret === null || event.target !== caret.ownerDocument.body) return false;
-    let isComposingKey = event.isComposing || event.keyCode === 229 || event.key === 'Dead';
-    if (!event.isTrusted || event.defaultPrevented || isComposingKey || MODIFIER_KEYS.has(event.key)) return false;
-    if (!caret.dispatchEvent(redispatchedKeydown(event))) event.preventDefault();
+  let forwardKeyToCaret = (event: KeyboardEvent, isFocusComingBack: boolean) => {
+    let focusedBefore = isFocusComingBack ? getActiveElement() : null;
+    let caret = isBlurDuringEventRef.current ? getCaretElement() : focusedBefore;
+    if (caret === null || caret === event.target || event.target !== caret.ownerDocument.body) return false;
+    let isComposingNow = isComposingKey(event) || event.key === 'Dead';
+    if (!event.isTrusted || event.defaultPrevented || isComposingNow || MODIFIER_KEYS.has(event.key)) return false;
+    let focused = getActiveElement();
+    if (!caret.dispatchEvent(copyKeyEventForHandOver(event)) || (event.key === 'Tab' && getActiveElement() !== focused)) event.preventDefault();
     event.stopImmediatePropagation();
     return true;
   };
   let onWindowKeyDown = React.useEffectEvent((event: KeyboardEvent) => {
-    if (focusLeftRef.current !== null && event.key === 'Tab') event.preventDefault();
+    let isByPerson = event.isTrusted || HANDED_OVER_KEY_EVENTS.has(event);
+    if (!isKeyboardLikely && !isKeyboardSeenInMoves && isByPerson && isNavigationKeyEvent(event)) setIsKeyboardSeenInMoves(true);
+    let isFocusComingBack = focusLeftRef.current !== null;
     settleFocusLeft('timeOrKey');
-    if (forwardKeyToCaret(event)) return;
+    if (forwardKeyToCaret(event, isFocusComingBack)) return;
     if (isAltCommandPress(normalizedKeyEvent(event), IS_APPLE_PLATFORM)) event.preventDefault();
     let { viewOnlyBecause, mode: latestMode } = store.getView();
-    if (viewOnlyBecause === null && isAlignRightKey(event, IS_APPLE_PLATFORM)) event.preventDefault();
+    if (viewOnlyBecause === null && isAlignRightKey(event, IS_APPLE_PLATFORM)) {
+      event.preventDefault();
+      let hardReloadRow =
+        event.target instanceof Element && event.target.closest('[role=menu]') !== null
+          ? document.querySelector<HTMLElement>(`[data-rootownerid][data-open] [${HARD_RELOAD_KEY_ROW_ATTRIBUTE}]`)
+          : null;
+      if (hardReloadRow !== null) {
+        event.stopPropagation();
+        return hardReloadRow.click();
+      }
+    }
     if (viewOnlyBecause !== null || !isFillDownOrRightKey(event, IS_APPLE_PLATFORM)) return;
     event.preventDefault();
     let isSyntheticOnCaret = !event.isTrusted && event.target === getCaretElement();
@@ -3205,71 +3223,22 @@ export function SheetsPage({
   });
   let onWindowKeyDownFirst = React.useEffectEvent((event: KeyboardEvent) => {
     if (!event.isTrusted || MODIFIER_KEYS.has(event.key)) return;
-    if (event.target !== cellsRef.current?.ownerDocument.body) stopAwaitingFirstKey();
-    let isFirstKeyForCells =
-      caretAtFirst !== undefined &&
-      isFirstKeyAwaitedRef.current !== false &&
-      event.key !== 'Escape' &&
-      caretAtFirst.actsHeard.hadRestedBeforeLast() &&
-      (isFirstKeyAwaitedRef.current === 'underTypist' || caretAtFirst.mayKeyEndWait(event, isFirstKeyAwaitedRef.current === 'afterLoss'));
-    if (isFirstKeyAwaitedRef.current === 'underTypist' && !isFirstKeyForCells && event.key === 'Tab') event.preventDefault();
-    let isFreeKeyOnBody =
-      isFirstKeyAwaitedRef.current === false &&
-      event.target === cellsRef.current?.ownerDocument.body &&
-      cellsRef.current.ownerDocument.hasFocus() &&
-      !isFocusLostUntouchedRef.current &&
-      !isModalOpen(store.getView()) &&
-      !hasElementAwaitingKeyboard(cellsRef.current.ownerDocument) &&
-      !event.defaultPrevented;
-    let isMoveKey = event.key === 'Tab' || event.key === 'F6';
-    if (isFreeKeyOnBody && isMoveKey) stopAwaitingFirstKey();
-    if (
-      (isFirstKeyAwaitedRef.current === 'atFirst' || (isFreeKeyOnBody && !isMoveKey)) &&
-      !isFirstKeyForCells &&
-      caretAtFirst?.wasActForCellsLost() === true
-    )
-      setFirstKeyAwaited('afterLoss');
-    let actOnOpenedPage =
-      isFirstKeyAwaitedRef.current === 'afterLoss' && !isFirstKeyForCells && event.target === cellsRef.current?.ownerDocument.body
-        ? keyActOnOpenedPage(event, store.getView().mode.kind === 'editing')
-        : 'nothing';
-    if (actOnOpenedPage !== 'nothing') event.preventDefault();
-    if (actOnOpenedPage === 'caretToEntry') {
-      event.stopImmediatePropagation();
-      setFirstKeyAwaited(false);
-      return restoreFocus();
-    }
-    let isEscapeWhileEditing = isFirstKeyAwaitedRef.current !== false && event.key === 'Escape' && store.getView().mode.kind === 'editing';
     let isForOpenModal = event.target === cellsRef.current?.ownerDocument.body && isModalOpen(store.getView());
-    let isKeyboardOffered = isKeyboardOfferedRef.current && event.target === cellsRef.current?.ownerDocument.body;
-    if (isKeyboardOffered && event.repeat) {
+    let isKeyLeftOnBody =
+      (isKeyboardOfferedRef.current || isCaretLeftToBox()) && event.target === cellsRef.current?.ownerDocument.body;
+    if (isKeyLeftOnBody && isKeyboardOfferedRef.current && event.repeat) {
       event.preventDefault();
       return event.stopImmediatePropagation();
     }
-    if (
-      !(isFocusLostUntouchedRef.current && isFirstKeyAwaitedRef.current !== 'afterLoss') &&
-      !isFirstKeyForCells &&
-      !isForOpenModal &&
-      !isEscapeWhileEditing &&
-      !isKeyboardOffered
-    )
-      return;
-    if (isKeyboardOffered) {
-      cancelKeyboardOfferRef.current?.();
-      measureGridRef.current?.();
-    }
+    if (!isFocusLostUntouchedRef.current && !isForOpenModal && !isKeyLeftOnBody) return;
     noteFocusLostUntouched(false);
-    let isEscapeKeepingWait =
-      isFirstKeyAwaitedRef.current === 'afterLoss' && isEscapeWhileEditing && !isForOpenModal && store.getView().find === null;
-    if (!isEscapeKeepingWait) stopAwaitingFirstKey();
     let ownerDocument = cellsRef.current?.ownerDocument;
-    if (event.target !== ownerDocument?.body) return;
-    let isComposingKey = event.isComposing || event.keyCode === 229 || event.key === 'Dead';
-    let mayForward = !event.defaultPrevented && !isComposingKey;
-    if (isEscapeWhileEditing) event.preventDefault();
+    if (ownerDocument === undefined || event.target !== ownerDocument.body) return;
+    let isComposingNow = isComposingKey(event) || event.key === 'Dead';
+    let mayForward = !event.defaultPrevented && !isComposingNow;
     let forwardTo = (target: Element | null) => {
-      if (target === null || target === ownerDocument!.body || !mayForward) return;
-      if (!target.dispatchEvent(redispatchedKeydown(event))) event.preventDefault();
+      if (target === null || target === ownerDocument.body || !mayForward) return;
+      if (!target.dispatchEvent(copyKeyEventForHandOver(event))) event.preventDefault();
       event.stopImmediatePropagation();
     };
     if (isForOpenModal) {
@@ -3277,26 +3246,16 @@ export function SheetsPage({
       isDialogOwedCaretRef.current = false;
       focusOpenModal();
       let isSafeFocus =
-        ownerDocument!.activeElement === chooseFileButtonRef.current ||
-        ownerDocument!.activeElement?.matches(`[${INITIAL_FOCUS_IS_SAFE_ATTRIBUTE}] [data-initial-focus],${INITIAL_FOCUS_SELECTOR}`) === true;
+        ownerDocument.activeElement === chooseFileButtonRef.current ||
+        ownerDocument.activeElement?.matches(`[${INITIAL_FOCUS_IS_SAFE_ATTRIBUTE}] [data-initial-focus],${INITIAL_FOCUS_SELECTOR}`) === true;
       if (event.key === 'Tab' && isSafeFocus) return event.preventDefault();
-      return forwardTo(ownerDocument!.activeElement);
+      return forwardTo(ownerDocument.activeElement);
     }
     if (store.getView().find !== null) {
       findBarRef.current?.focus({
         preventScroll: true,
       });
-      return forwardTo(ownerDocument!.activeElement);
-    }
-    if (isEscapeWhileEditing) {
-      forwardTo(getCaretElement());
-      let isStillEditing = isEscapeKeepingWait && store.getView().mode.kind === 'editing';
-      ReactDOM.flushSync(() => {
-        return;
-      });
-      if (isStillEditing) return;
-      setFirstKeyAwaited(false);
-      return restoreFocus();
+      return forwardTo(ownerDocument.activeElement);
     }
     return restoreFocus(undefined, () => {
       forwardTo(getCaretElement());
@@ -3323,26 +3282,22 @@ export function SheetsPage({
       wasFocusedWithoutPressRef.current = false;
       checkWindowFocus();
     };
-    let onClick = ({ isTrusted }: MouseEvent) => restoreFocusOnClick(isTrusted);
+    let onClick = () => restoreFocusOnClick();
     let onKeyDownOnBodyFirst = (event: KeyboardEvent) => {
       let ownerDocument = win.document;
       if (!event.isTrusted || event.target !== ownerDocument.body) return;
       if (!focusCheck.checkNowIfPutOff() || MODIFIER_KEYS.has(event.key)) return;
       let focused = ownerDocument.activeElement;
-      let isComposingNow = event.isComposing || event.keyCode === 229 || event.key === 'Dead';
+      let isComposingNow = isComposingKey(event) || event.key === 'Dead';
       if (focused === null || focused === ownerDocument.body || isComposingNow || event.defaultPrevented) return;
-      if (!focused.dispatchEvent(redispatchedKeydown(event)) || (event.key === 'Tab' && ownerDocument.activeElement !== focused))
+      if (!focused.dispatchEvent(copyKeyEventForHandOver(event)) || (event.key === 'Tab' && ownerDocument.activeElement !== focused))
         event.preventDefault();
       event.stopImmediatePropagation();
     };
     win.addEventListener('keydown', onKeyDownOnBodyFirst, true);
     let pressTracker = createPressTracker(win);
     focusTrackerRef.current = pressTracker;
-    let stopHoldingFocus = holdProgrammaticFocus(
-      win,
-      () => pageInputHoldBack.isHeldBack() || (!isTrustedPointerDownEvent(win) && mayFocusReturnToCellsEvent()),
-      giveUpPopupAround,
-    );
+    let stopHoldingFocus = holdProgrammaticFocus(win, () => !isTrustedPointerDownEvent(win) && mayFocusReturnToCellsEvent(), tellPopupOfPlaceholder);
     let pasteKeys = createPasteKeyTracker(win);
     pasteKeyRef.current = pasteKeys;
     let focusCheck = createWindowFocusCheck({
@@ -3355,7 +3310,7 @@ export function SheetsPage({
       try {
         onWindowFocus();
       } finally {
-        let isCheckPutOff = IS_MAC_SAFARI && !pressTracker.isUnderWay();
+        let isCheckPutOff = IS_APPLE_SYSTEM_FONT && !pressTracker.isUnderWay();
         wasFocusedWithoutPressRef.current = isCheckPutOff;
         pressTracker.afterPress(() => focusCheck.windowGotFocus(isCheckPutOff));
       }
@@ -3380,8 +3335,7 @@ export function SheetsPage({
     offerCaretAtFirstEvent();
     return () => {
       clearTimeout(focusLeftRef.current?.timer);
-      cancelKeyboardOfferRef.current?.();
-      cancelKeyboardOfferRef.current = null;
+      isCompositionWatchedRef.current = false;
       focusCheck.stop();
       win.removeEventListener('blur', onBlur);
       win.removeEventListener('focusout', onFocusMove);
@@ -3442,6 +3396,7 @@ export function SheetsPage({
     if (isAltShortcutKey(event) && !isActOfModifiedKey) return false;
     if (event.ctrlKey && event.altKey && isActLeftToCtrlAlt(normalizedKeyEvent(event).key, act)) return false;
     if ((act.kind === 'formatCells' || act.kind === 'drawOuterBorders') && latestFormatOfSelection === null) return false;
+    if (IS_APPLE_PLATFORM && event.ctrlKey && event.metaKey && event.key === ' ') return false;
     if (act.kind === 'fill' && viewOnlyBecause !== null) return false;
     if (act.kind === 'askForLinkForm') return !isMacCtrlLetterWhileEditing(event, latestMode) && store.isNextEventHandledAtOnce();
     return !(act.kind === 'formatCells' && isMacCtrlLetterWhileEditing(event, latestMode));
@@ -3450,7 +3405,7 @@ export function SheetsPage({
     event: React.KeyboardEvent<HTMLElement>,
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>, isReplayed: boolean) => void,
   ) => {
-    if (!store.mayAnEntryOpenOrEnd()) return false;
+    if (!store.mayAnEntryOpenOrEnd() || REDISPATCHED_KEYDOWNS.has(event.nativeEvent)) return false;
     let keyEvent = normalizedKeyEvent(event);
     let {
       mode: latestMode,
@@ -3459,6 +3414,7 @@ export function SheetsPage({
       isSteppedOutOfCells,
     } = store.getView();
     if (keyEvent.key === 'Tab' && isSteppedOutOfCells) return false;
+    if (keyEvent.key.length === 1 && !keyEvent.isModifierHeld && event.ctrlKey && event.altKey && !isTypingKey(event, IS_APPLE_PLATFORM)) return false;
     let isKeyOfAnAct = (
       [[NAVIGATING_MODE, null], ...BLANK_AND_FORMULA_ENTRY_MODES.map((entryMode): [PageMode, null] => [entryMode, null]), [latestMode, openUnderCell]] satisfies [
         PageMode,
@@ -3468,22 +3424,26 @@ export function SheetsPage({
       let act = keyActOf(modeTried, keyEvent, popupTried, escapeInCells);
       return act !== null && mayKeyActHere(event, act, modeTried);
     });
-    let isKeyOfAPage = isOpenLinkShortcut(NAVIGATING_MODE, keyEvent) || isGoToCellAvailable(event, store.getView());
+    let isKeyOfAPage = isOpenLinkShortcut(NAVIGATING_MODE, keyEvent) || isUndoKeyForCells(event.nativeEvent, store.getView());
     if (!isKeyOfAnAct && !isKeyOfAPage) return false;
     event.preventDefault();
-    let actWhileNavigating = keyActOf(NAVIGATING_MODE, keyEvent, null, 'leaves');
-    let shouldReplay =
-      (actWhileNavigating?.kind === 'startEditing' && actWhileNavigating.text !== null && actWhileNavigating.text !== ' ') ||
-      /^(Arrow(Up|Down|Left|Right)|Escape)$/.test(keyEvent.key);
     afterFocusLeavesTypedAhead(
       () => onKeyDown(event, true),
+      () => pressKeyOnFocused(event.nativeEvent),
       (modeNow) => {
         let latestView = store.getView();
-        return (
-          keyActOf(modeNow, keyEvent, latestView.openUnderCell, latestView.escapeInCells, latestView) === null && entryTextAfterKey(modeNow.text, keyEvent) !== null
+        let actNow = keyActOf(modeNow, keyEvent, latestView.openUnderCell, latestView.escapeInCells, latestView);
+        let { text } = modeNow;
+        let caretAfter = textCaretAfterKey(
+          {
+            text,
+            start: text.length,
+            end: text.length,
+          },
+          keyEvent,
         );
+        return actNow === null && caretAfter !== null && caretAfter.start === caretAfter.text.length;
       },
-      shouldReplay ? () => void getActiveElement()?.dispatchEvent(redispatchedKeydown(event.nativeEvent)) : undefined,
     );
     return true;
   };
@@ -3543,13 +3503,9 @@ export function SheetsPage({
       placementId,
       act,
     });
-    if (act.kind === 'delete')
-      swallowRepeatedDeleteKeys(cellsRef.current?.ownerDocument.defaultView, (then) => store.lookOnceEventsAreFinished(then));
     whenFocusStays(refocusTypingTarget, 'dispatchesNothing');
   };
   let askForPlacedViewMenu = (placementId: string, at: GridPoint | null) => {
-    let { placedViews } = store.getView().grid;
-    if (placedViews.find((placed) => placed.placementId === placementId)?.canBeChanged !== true) return;
     if (cardUnderChartRef.current?.isChangeUnderWay(placementId) === true) return;
     actOnPlacedView(placementId, {
       kind: 'askForMenu',
@@ -3620,7 +3576,7 @@ export function SheetsPage({
     return;
   };
   let onCellsKeyDown = (event: React.KeyboardEvent<HTMLElement>, isReplayed = false) => {
-    isComposingRef.current = event.nativeEvent.isComposing || event.keyCode === 229;
+    isComposingRef.current = isAddressComposing(event.nativeEvent);
     if (!isReplayed) noteModifierKeys(event);
     if (!isReplayed) endWaitForPeopleOnKey(event, isComposingRef.current);
     if (isComposingRef.current && isInAtEndOfSheet(event.target)) noteCaretAtEnd();
@@ -3650,7 +3606,6 @@ export function SheetsPage({
           key: event.key,
           isCharacter: isTypingKey(event, IS_APPLE_PLATFORM),
           isOnChartItself: event.target === findPlacedViewCaret(ownerDocument, placementId),
-          madeAtMs: event.nativeEvent.timeStamp,
         }) === true
       ) {
         event.preventDefault();
@@ -3682,7 +3637,8 @@ export function SheetsPage({
       if (actHere === null && !isCommandHeld(event)) return;
       if (actHere !== null) {
         event.preventDefault();
-        return actOnPlacedView(placementId, actHere);
+        let pressAgainOnFocused = () => pressKeyOnFocused(event.nativeEvent);
+        return store.isEventUnfinished() ? afterFocusLeavesTypedAhead(pressAgainOnFocused, pressAgainOnFocused) : actOnPlacedView(placementId, actHere);
       }
     }
     if (!isReplayed && typeAheadIntoEntry(event, onCellsKeyDown)) return;
@@ -3699,7 +3655,7 @@ export function SheetsPage({
     let latestView = store.getView();
     let isPlainTabFromCells =
       !isReplayed && placementId === null && isPlainTabWhileNavigating(event, latestView.mode, isNotComeToByTabRef.current);
-    if (isPlainTabFromCells && REDISPATCHED_KEYDOWNS.has(event.nativeEvent)) {
+    if (isPlainTabFromCells && HANDED_OVER_KEY_EVENTS.has(event.nativeEvent)) {
       event.preventDefault();
       return markComeToByTab();
     }
@@ -3740,31 +3696,27 @@ export function SheetsPage({
       event.preventDefault();
       return event.repeat ? undefined : walkthrough.shut();
     }
-    let allCommandsAction = !(isAllCommandsMenuKey(event, IS_APPLE_PLATFORM) || isGoToCellAvailable(event, latestView))
-      ? null
-      : allCommandsMenuKeyAction({
-          isPointerCoarse: isCoarsePointerNow(),
-          canPersonEdit: latestView.viewOnlyBecause === null,
-          isFromCells: placementId === null && latestMode.kind === 'navigating' && latestOpenUnderCell === null,
-          menu: latestView.menu,
-          isRepeat: event.repeat,
-        });
-    if (allCommandsAction !== null) {
+    if (
+      isUndoKeyForCells(event.nativeEvent, latestView) &&
+      placementId === null &&
+      latestMode.kind === 'navigating' &&
+      latestOpenUnderCell === null &&
+      latestView.menu === null
+    ) {
       event.preventDefault();
-      return allCommandsAction === 'opens'
-        ? store.dispatch({
-            kind: 'menuAsked',
-            at: null,
-            isToSearch: true,
-          })
-        : undefined;
+      return void focusFirstMatching(formulaRowRef.current, `[${ADDRESS_FIELD_ATTRIBUTE}]`);
     }
     let act = keyActOf(latestMode, keyEvent, latestOpenUnderCell, escapeInCells, latestView);
     if ((placementId !== null || isCommandInAtEnd || isInOffersAtSelection(event.target)) && act !== null && !isUndoOrFormulasToggle(act)) return;
     let isAltEnterInEntry = latestMode.kind === 'editing' && keyEvent.key === 'Enter' && keyEvent.isAltHeld;
     if (act === null && isAltEnterInEntry) return event.preventDefault();
     if (act === null || !mayKeyActHere(event, act, latestMode)) {
-      if (isReplayed && latestMode.kind === 'editing') completeEditText(latestMode, (text) => entryTextAfterKey(text, keyEvent));
+      if (isReplayed && latestMode.kind === 'editing')
+        completeEditText(latestMode, (selection) => {
+          let caretAfter = textCaretAfterKey(selection, keyEvent, isCommandPress(event.nativeEvent));
+          if (caretAfter === null) pressKeyOnFocused(event.nativeEvent);
+          return caretAfter;
+        });
       let isModifierHeld = isCommandHeld(event) || (IS_APPLE_PLATFORM && event.ctrlKey);
       let isUnhandled =
         act === null || ((act.kind === 'formatCells' || act.kind === 'askForLinkForm') && isMacCtrlLetterWhileEditing(event, latestMode));
@@ -3831,31 +3783,19 @@ export function SheetsPage({
             newSheetNameStem: defaultSheetName(),
           }
         : null;
-    let fixFields = fixFieldsOfKeyPress(
-      keyEvent.key,
-      {
-        cameForKeys: fixKeysCameAt.current,
-        hold: latestView.holdsOnAgentsAnswers.fixes,
-      },
-      eventTimeMs(event),
-      isReplayed,
-    );
     store.dispatch({
       kind: 'keyPressed',
       ...keyEvent,
       ...todayPatch,
       ...currentTimePatch,
       ...newSheetPatch,
-      ...fixFields,
     });
     if (act.kind === 'goOnOutOfGrid' && !event.repeat) whenFocusStays(() => void moveCaretTo('cells', act.by));
     if (act.kind === 'writeInEntry' && !event.repeat) entryBoxes(act);
     if (act.kind === 'askForLinkForm' && !event.repeat) askLinkForm();
     return;
   };
-  let clicksSinceCaretMovedRef = React.useRef(2);
-  let lastProgrammaticActMsRef = React.useRef(Number.NEGATIVE_INFINITY);
-  let isContextBarMenuByKeyRef = React.useRef(false);
+  let clicksSinceCaretMovedRef = React.useRef(false);
   let isChartMenuRef = React.useRef(false);
   let lastKeyDownRef = React.useRef<KeyboardEvent | null>(null);
   let didFocusLeaveByTabNow = (relatedTarget: EventTarget | null) =>
@@ -3879,7 +3819,6 @@ export function SheetsPage({
     return !isPointerPressedLastRef.current;
   };
   let pressPointRef = React.useRef<GridPoint | null>(null);
-  let edgeStretch = useOverscrollBounce(zoomedGridRef, gridZoom.now, IS_APPLE_PLATFORM);
   let speedAtLetGoRef = React.useRef({
     x: 0,
     y: 0,
@@ -3888,6 +3827,9 @@ export function SheetsPage({
     onPointerDownCapture: () => void edgeStretch.letGo(),
     onPointerUpCapture: ({ pointerType }: React.PointerEvent<Element>) => {
       if (pointerType === 'touch') speedAtLetGoRef.current = edgeStretch.letGo();
+    },
+    onPointerUp: ({ pointerType }: React.PointerEvent<Element>) => {
+      if (pointerType !== 'touch') edgeStretch.letGo(true);
     },
     onPointerCancelCapture: () => void edgeStretch.letGo(),
     onLostPointerCaptureCapture: () => void edgeStretch.letGo(),
@@ -3910,7 +3852,7 @@ export function SheetsPage({
     isOnApple: IS_APPLE_PLATFORM,
     atStandstill: bumpAtStandstill,
   });
-  let stopOnFingerDown = React.useCallback(() => fingerFling.stop() || edgeStretch.isOnWayBack(), [fingerFling, edgeStretch]);
+  let stopOnFingerDown = React.useCallback(() => fingerFling.stop(), [fingerFling]);
   let captureSwipe = React.useCallback((pointerId: number) => {
     try {
       cellsRef.current?.setPointerCapture(pointerId);
@@ -4001,10 +3943,10 @@ export function SheetsPage({
   let isPointerKeptRef = React.useRef(true);
   let mayEndDoubleClickRef = React.useRef(false);
   let isPressForMenuRef = React.useRef(false);
-  let wasLastPressByMouseRef = React.useRef(false);
+
   let wasPressOnOfferRef = React.useRef(false);
   let isMouseDownHandledRef = React.useRef(false);
-  let isRestOfPressSwallowedRef = React.useRef(false);
+
   let tapsRef = React.useRef(NO_TAPS);
   let actsCountRef = React.useRef(0);
   let actsAtLastPressRef = React.useRef({
@@ -4066,21 +4008,11 @@ export function SheetsPage({
     },
     [store],
   );
-  let lastPressMsRef = React.useRef(0);
-  let beforeAnswerSeenPatch = (): { hasBegunBeforeAnswerWasSeen?: true } => {
-    let pressMs = eventTimeMs({
-      timeStamp: lastPressMsRef.current,
-    });
-    return isBeforeAnswerSeen(store.getView().holdsOnAgentsAnswers.rowsAskedFor, pressMs)
-      ? {
-          hasBegunBeforeAnswerWasSeen: true,
-        }
-      : {};
-  };
+
   let dispatchPointerEvent = (event: PageEvent) =>
     store.getView().ownFilterList === null ? store.dispatch(event) : dispatchToOwnFilterList(event);
-  let startTapHoldMenu = (at: GridPoint, isOnBoxOfEntry: boolean, win: Document['defaultView']) => {
-    if (win?.CSS.supports('-webkit-touch-callout', 'none') !== true) return;
+  let startTapHoldMenu = (at: GridPoint, isOnBoxOfEntry: boolean) => {
+    if (!IS_IOS_BROWSER) return;
     tapHoldTimerRef.current = setTimeout(() => {
       if (!isTapOnGrid(at, store.getView().grid)) return;
       dispatchPointerEvent({
@@ -4089,7 +4021,6 @@ export function SheetsPage({
         ...(isOnBoxOfEntry && {
           isOnBoxOfEntry,
         }),
-        ...beforeAnswerSeenPatch(),
       });
       whenFocusStays(refocusTypingTarget, 'dispatchesNothing');
       returnFocusAfterPressMenu();
@@ -4099,7 +4030,7 @@ export function SheetsPage({
   let isFillHandleJustTouched = () => {
     let dragStartMs = dragStartMsRef.current;
     return (
-      store.getView().grid.isFillHandleOnlyTouched && dragStartMs !== null && dragStartMs - lastPointerRef.current.atMs < FILL_HANDLE_TOUCH_WINDOW_MS
+      store.getView().grid.isFillHandleOnlyTouched && dragStartMs !== null && dragStartMs - lastPointerRef.current.atMs < DRAG_AFTER_PRESS_MS
     );
   };
   let isCellEditorTarget = (target: EventTarget | null) => entryEditorOf(target) === activeEditorRef.current;
@@ -4123,7 +4054,9 @@ export function SheetsPage({
           ReactDOM.flushSync(() => {
             return;
           });
-        refocusTypingTarget();
+        let { calendar, mode: modeNow } = store.getView();
+        let isCalendarOverCells = calendar !== null && modeNow.kind !== 'editing';
+        if (when === 'atPress' || !isCalendarOverCells) refocusTypingTarget();
       } finally {
         isRefocusingAfterPressRef.current = false;
       }
@@ -4142,7 +4075,7 @@ export function SheetsPage({
         };
   };
   let onGridPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
-    lastPressMsRef.current = event.timeStamp;
+
     if (event.pointerType === 'touch' && event.isPrimary) {
       firstFingerIdRef.current = null;
       secondFingerIdRef.current = null;
@@ -4156,11 +4089,9 @@ export function SheetsPage({
     if (event.pointerType === 'touch' && onlyFinger !== null) beginPinch(event.currentTarget, onlyFinger, event.timeStamp);
     clearTimeout(tapHoldTimerRef.current);
     tapHoldEndRef.current = null;
-    let hasFlingStopped = !isSecondFinger(event) && fingerFling.stop();
-    let isStretchOnWayBack = edgeStretch.isOnWayBack();
-    let isFlingStopped = (hasFlingStopped || isStretchOnWayBack) && event.pointerType === 'touch';
-    isClickToSwallowRef.current = isFlingStopped || isStretchOnWayBack;
-    if (isStretchOnWayBack && !isFlingStopped) return;
+    let isFlingStopped = !isSecondFinger(event) && fingerFling.stop() && event.pointerType === 'touch';
+    isClickToSwallowRef.current = isFlingStopped;
+    if (!isSecondFinger(event) && event.button === 0) edgeStretch.heldAgain();
     wasColumnCountCardOpenRef.current = isColumnCountCardOpen;
     isShiftHeldRef.current = event.shiftKey;
     isSpaceHeldRef.current = false;
@@ -4175,8 +4106,7 @@ export function SheetsPage({
       isOnWordsOfferedButton(event.target) ||
       isInExpandedEntry(event.target) ||
       isInAtEndOfSheet(event.target) ||
-      isInOffersAtSelection(event.target) ||
-      isOnSkipTarget(event);
+      isInOffersAtSelection(event.target);
     putAwayCommentsRef.current = null;
     if (isPlainMousePress && !isOnCommentCorner && !isOnControl)
       mouseAroundComments.isPressedOnCells({
@@ -4197,8 +4127,6 @@ export function SheetsPage({
     let { act: actBefore, timesFocusLeft: timesFocusLeftBefore } = actsAtLastPressRef.current;
     let hasPersonActedSinceLast = actsNow.act !== actBefore + 1 || actsNow.timesFocusLeft !== timesFocusLeftBefore;
     actsAtLastPressRef.current = actsNow;
-    let tapsAtPress = tapsRef.current;
-    let isSoonAfterTap = event.pointerType === 'touch' && isSoonAfterCellTap(tapsAtPress, event.timeStamp);
     let tapsBefore = NO_TAPS;
     updateTaps((taps) => ((tapsBefore = taps), tapsAfterPress(taps, null)));
     let placedViewPress = placedViewPressRef.current;
@@ -4237,16 +4165,6 @@ export function SheetsPage({
     let isMiddleButton = event.button === 1;
     let isPrimaryButton = event.button === 0 && !isContextMenuClick(event);
     isMouseDownHandledRef.current = false;
-    isRestOfPressSwallowedRef.current = isInCellEditor && isSoonAfterTap;
-    if (isRestOfPressSwallowedRef.current) {
-      let { pointerId, timeStamp } = event;
-      let taps = tapsPressedOnLastTap(tapsAtPress, {
-        pointerId,
-        atMs: timeStamp,
-        at: pointInGrid(event),
-      });
-      return updateTaps(() => taps);
-    }
     if (isInCellEditor)
       store.dispatch({
         kind: 'caretPlacedInEntry',
@@ -4263,7 +4181,7 @@ export function SheetsPage({
     if (store.getView().recordsOfTable !== null) return;
     if (!isInEntryBox && event.pointerType === 'touch') isMouseDownHandledRef.current = true;
     else if (!isInEntryBox) event.preventDefault();
-    if (Math.abs(event.timeStamp - lastProgrammaticActMsRef.current) <= POINTER_DOWN_REPEAT_MS) return;
+
     let { isTapYetToBeTold, isFingerSelecting } = store.getView().grid;
     if (isSecondFinger(event) && (!isGridHeld() || isTapYetToBeTold)) {
       store.dispatch({
@@ -4299,14 +4217,9 @@ export function SheetsPage({
       });
     let isLinkPress = linkPressResult === 'opensLink' || showsLinkCard;
     let isOnSheetEndOrOffers = isInAtEndOfSheet(event.target) || isInOffersAtSelection(event.target);
-    if (isLinkPress || isOnSkipTarget(event) || isOnSheetEndOrOffers) clicksSinceCaretMovedRef.current = 0;
+    clicksSinceCaretMovedRef.current = isLinkPress || isOnSheetEndOrOffers || isLineBoxPress;
     if (isLinkPress) hasPointerMovedRef.current = false;
-    if (
-      (isOnSkipTarget(event) || isOnSheetEndOrOffers || isLinkPress || commentCornerKeyAtTarget(event) !== null) &&
-      !isMiddleButton &&
-      !isFlingStopped
-    )
-      return;
+    if ((isOnSheetEndOrOffers || isLinkPress || commentCornerKeyAtTarget(event) !== null) && !isMiddleButton && !isFlingStopped) return;
     event.currentTarget.setPointerCapture(event.pointerId);
     if (event.pointerType === 'touch') {
       firstFingerIdRef.current = event.pointerId;
@@ -4316,16 +4229,14 @@ export function SheetsPage({
     if (isMiddleButton || isFlingStopped) {
       pressPointRef.current = pointInGrid(event);
       hasPointerMovedRef.current = isFlingStopped;
-      if (isStretchOnWayBack && isFlingStopped) edgeStretch.heldAgain();
       return setIsPointerHeldInCells(isMiddleButton);
     }
-    clicksSinceCaretMovedRef.current = isLineBoxPress ? 0 : clicksSinceCaretMovedRef.current + 1;
     let isByFinger = event.pointerType === 'touch';
     let isByAssistiveTool = isRedirectedGridTapEvent(event.nativeEvent);
     mayEndDoubleClickRef.current =
-      !isByFinger && !isPressForMenuRef.current && isWithinCellTapWindow(event.timeStamp - lastPointerRef.current.atMs);
+      !isByFinger && !isPressForMenuRef.current && isSoonAfterCellTap(event.timeStamp - lastPointerRef.current.atMs);
     isPressForMenuRef.current = isByFinger;
-    wasLastPressByMouseRef.current = event.pointerType === 'mouse';
+
     let at = pointInGrid(event);
     let { pointerId, timeStamp } = event;
     pressPointRef.current = isByFinger ? at : null;
@@ -4340,7 +4251,7 @@ export function SheetsPage({
     pressPointerIdRef.current = pointerId;
     let [pressedElement] = event.nativeEvent.composedPath();
     pressTargetRef.current = isByFinger && pressedElement instanceof Element ? pressedElement : null;
-    if (isByFinger && placementId === null) startTapHoldMenu(at, isInEntryBox, event.currentTarget.ownerDocument.defaultView);
+    if (isByFinger && placementId === null) startTapHoldMenu(at, isInEntryBox);
     let isPhoneFingerOnPlacement = isByFinger && placedViewPress === null && isOnPhone();
     placedViewPressedRef.current = isByFinger && (!isOnSelectedPlacement || isPhoneFingerOnPlacement) ? placementId : null;
     placedViewPointerRef.current =
@@ -4388,7 +4299,6 @@ export function SheetsPage({
         ...(gripOfColumn !== undefined && {
           onGripOfColumn: gripOfColumn,
         }),
-        ...beforeAnswerSeenPatch(),
         ...caretInEntryPatch(store.getView().mode, entryFieldRefs),
       });
     let takeHoldOfPlacement = (heldPlacementId: string) => {
@@ -4441,7 +4351,7 @@ export function SheetsPage({
         });
       };
       tapHoldEndRef.current = holdPlacement;
-      if (ownerDocument.defaultView?.CSS.supports('-webkit-touch-callout', 'none') === true)
+      if (IS_IOS_BROWSER)
         tapHoldTimerRef.current = setTimeout(() => {
           if (tapHoldEndRef.current === holdPlacement) holdPlacement();
         }, TAP_HOLD_LIMIT_MS);
@@ -4539,19 +4449,6 @@ export function SheetsPage({
   React.useEffect(() => syncCaretAtEndWithCard(isColumnCountCardOpen), [isColumnCountCardOpen]);
   let askColumnCountCard = (isByKey: boolean) => setIsColumnCountCardOpen(isByKey || !wasColumnCountCardOpenRef.current);
   let getAddColumnsButton = () => cellsRef.current?.querySelector<HTMLElement>(`#${ADD_MORE_COLUMNS_BUTTON_ID}`) ?? null;
-  let askFigures = () => {
-    let { body, selectionSummary } = store.getView().grid;
-    if (selectionSummary === null) return;
-    let { center, top, height } = selectionSummary;
-    store.dispatch({
-      kind: 'figuresAsked',
-      at: {
-        x: body.left + center,
-        y: body.top + top,
-      },
-      height,
-    });
-  };
   let onGridContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
     let isOnBoxOfEntry = isPressInEntryBox(event);
     let isEditing = store.getView().mode.kind === 'editing';
@@ -4563,11 +4460,26 @@ export function SheetsPage({
     if (placementId !== null && isTouchOrPenPointer(event)) return tapHoldEndRef.current?.();
     if (placementId !== null && isInPlacedViewAskBox(event.target)) return;
     if (placementId !== null) return askForPlacedViewMenu(placementId, opensMenuAtPointer(event) ? pointInGrid(event) : null);
-    let summary = store.getView().grid.selectionSummary?.summary ?? null;
-    if (isOnSkipTarget(event) && isSumWithFormulaCell(summary)) return askFigures();
     if (isInAtEndOfSheet(event.target) || isInOffersAtSelection(event.target)) return;
     if (isOnWordsOfferedButton(event.target) || isInExpandedEntry(event.target)) return;
-    if (tableKeyOfHandleAt(event.target) !== undefined && !isAtTableHandleOverRowNumber(event.target)) return;
+    let handleOfTable = tableKeyOfHandleAt(event.target);
+    if (handleOfTable !== undefined && !isAtTableHandleOverRowNumber(event.target)) {
+      if (isGridHeld() || isTouchOrPenPointer(event)) return;
+      errorCardHover.mouseIsPressed();
+      dispatchPointerEvent({
+        kind: 'pointerPressed',
+        ...pointInGrid(event),
+        isShiftHeld: false,
+        isModifierHeld: false,
+        isByFinger: false,
+        isByMouse: true,
+        onHandleOfTable: handleOfTable,
+      });
+      store.dispatch({
+        kind: 'pointerReleased',
+      });
+      return whenFocusStays(refocusTypingTarget, 'dispatchesNothing');
+    }
     let { grid: latestGrid } = store.getView();
     let isFillHandleTap = latestGrid.isFillHandleOnlyTouched && tapOnGrid(lastPointerRef.current.at, latestGrid) !== null;
     if (isGridHeld() && !isFillHandleTap && !latestGrid.isTapYetToBeTold && !isContextMenuClick(event)) return;
@@ -4582,7 +4494,6 @@ export function SheetsPage({
       ...(isOnBoxOfEntry && {
         isOnBoxOfEntry,
       }),
-      ...beforeAnswerSeenPatch(),
     });
     whenFocusStays(refocusTypingTarget, 'dispatchesNothing');
     if (isPressForMenuRef.current && pressPointerIdRef.current !== null) returnFocusAfterPressMenu();
@@ -4592,7 +4503,7 @@ export function SheetsPage({
     filterButtonPointedAt.pointerMovedTo(event.pointerType === 'touch' ? null : event);
     tableHandleCall.pointerMovedTo(event.pointerType === 'touch' ? null : event);
     columnHeadingsCall.pointerMovedTo(event.pointerType === 'touch' ? null : event);
-    let pinch = event.pointerType === 'touch' ? pinchZoom.fingerMovedTo(event, event.timeStamp) : 'isOfNoPinch';
+    let pinch = event.pointerType === 'touch' ? pinchZoom.fingerMovedTo(event) : 'isOfNoPinch';
     if (pinch === 'isOfPinch') return;
     if (
       (event.pointerType === 'touch' &&
@@ -4692,11 +4603,17 @@ export function SheetsPage({
       return;
     hasPointerMovedRef.current = true;
     pressPointRef.current = at;
-    if (event.pointerType === 'touch')
+    if (event.pointerType === 'touch') {
+      let zoomNow = gridZoom.now();
+      barsPulledByFinger.swipedBy({
+        x: (pressPoint.x - at.x) * zoomNow,
+        y: (pressPoint.y - at.y) * zoomNow,
+      });
       return pullByFinger({
         x: pressPoint.x - at.x,
         y: pressPoint.y - at.y,
       });
+    }
     return store.dispatch({
       kind: 'wheelTurned',
       deltaX: pressPoint.x - at.x,
@@ -4717,7 +4634,7 @@ export function SheetsPage({
   };
   let onGridPointerCancel = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.pointerType === 'mouse') mouseAroundComments.isPressLost();
-    pinchZoom.fingerLifted(event.pointerId, event.timeStamp);
+    pinchZoom.fingerLifted(event.pointerId);
     if (event.pointerId === secondFingerIdRef.current) secondFingerIdRef.current = null;
     if (isSecondFinger(event)) return;
     clearTimeout(tapHoldTimerRef.current);
@@ -4749,7 +4666,7 @@ export function SheetsPage({
         height: (endOfFrozenRows?.at ?? 0) + placed.box.height,
       },
       {
-        width: cellsRef.current.clientWidth,
+        width: cellsRef.current.clientWidth - sideCardOverlapRef.current,
         height: (COLUMN_HEADER_HEIGHT + heightOfClearBody) * zoomNow,
       },
     );
@@ -4768,7 +4685,7 @@ export function SheetsPage({
     });
   };
   let onPressedTwice = (at: GridPoint, isByFinger: boolean, isUnhurried = false) => {
-    if (clicksSinceCaretMovedRef.current < 2) return;
+    if (clicksSinceCaretMovedRef.current) return;
     let noticeBefore = store.getView().notice;
     store.dispatch({
       kind: 'pointerPressedTwice',
@@ -4777,7 +4694,6 @@ export function SheetsPage({
       }),
       ...at,
       isByFinger,
-      ...beforeAnswerSeenPatch(),
     });
     if (!isByFinger || !isNarrowPhone) return;
     store.onceEventsAreFinished(() => {
@@ -4792,6 +4708,32 @@ export function SheetsPage({
             }),
         );
     });
+  };
+  let placeCaretAtPressInLeftCell = ({ clientX, clientY }: Pick<React.PointerEvent<HTMLDivElement>, 'clientX' | 'clientY'>) => {
+    let activeCell = store
+      .getView()
+      .grid.rows.flatMap((row) => row.cells)
+      .find(({ isActive }) => isActive);
+    if (activeCell?.alignment !== 'left') return;
+    store.onceEventsAreFinished(() =>
+      requestAnimationFrame(() => {
+        let editor = activeEditorRef.current;
+        if (editor === null || editor !== editor.ownerDocument.activeElement || editor.value !== activeCell.text) return;
+        if (editor.selectionStart !== editor.value.length) return;
+        let { scrollLeft, scrollTop } = editor;
+        editor.scrollTo(0, 0);
+        let offset = caretOffsetAtPoint(editor, {
+          x: clientX,
+          y: clientY,
+        });
+        if (offset === null)
+          editor.scrollTo({
+            left: scrollLeft,
+            top: scrollTop,
+          });
+        else editor.setSelectionRange(offset, offset);
+      }),
+    );
   };
   let onGridPointerUp = (event: React.PointerEvent<HTMLDivElement>) => {
     if (event.currentTarget.hasPointerCapture(event.pointerId) || isSecondFinger(event)) return;
@@ -4815,10 +4757,6 @@ export function SheetsPage({
     if (!isPointerKeptRef.current) shutDropdownLeftOpenByPress();
     let { pointerId } = event;
     if (fingerPresses.noteLift(pointerId, isFocusNowhere() ? null : getActiveElement())) refocusAfterPress('atLift', null);
-    let point = {
-      x: event.clientX,
-      y: event.clientY,
-    };
     let [pressAtMs, putAwayComment] = [lastPointerRef.current.atMs, putAwayCommentsRef.current];
     store.onceEventsAreFinished(() => {
       let down = tapsRef.current.down;
@@ -4834,7 +4772,7 @@ export function SheetsPage({
       let commentMark = commentMarksAtPoint(latestGrid, down.at).at(-1);
       if (commentMark === undefined || latestGrid.explainedCellBox !== null) return;
       if (commentMark === putAwayComment) mouseAroundComments.putAway();
-      else mouseAroundComments.isTappedByFinger(commentMark, point);
+      else mouseAroundComments.isTappedByFinger(commentMark);
     });
   };
   let { isDragToldOfWhileStill } = view.grid;
@@ -4873,7 +4811,7 @@ export function SheetsPage({
     if (isInBoxOfOneLine || cellEditorElement === null || store.getView().mode.kind !== 'editing') return;
     if (cellEditorElement === cellEditorElement.ownerDocument.activeElement && cellEditorElement.ownerDocument.hasFocus()) refocusTypingTargetEvent();
   }, [store, isInBoxOfOneLine]);
-  let { isEntryAmongPeople: isEntryAmongPeople } = view.grid;
+  let { isEntryAmongChips: isEntryAmongPeople } = view.grid;
   let entryCellOnPhone = isOnPhoneHere ? view.entryCellKey : null;
   let entryPlaceKey = `${isEntryAmongPeople} ${entryCellOnPhone}`;
   let entryPlaceKeyRef = React.useRef(entryPlaceKey);
@@ -4885,9 +4823,33 @@ export function SheetsPage({
     if (ownerDocument.activeElement === ownerDocument.body && ownerDocument.hasFocus()) refocusTypingTargetEvent();
   }, [store, entryPlaceKey]);
   let [waitingBoxText, setWaitingBoxText] = React.useState('');
+  let typeHeldIntoCell = ({ text: typedText, isOfInputMethod, isNotTyped }: TypedIntoWaitingBox) => {
+    let { mode: latestMode } = store.getView();
+    if (typedText === '') return;
+    if (latestMode.kind === 'navigating')
+      dispatchEditText('cell', typedText, {
+        ...(isOfInputMethod && {
+          isInBoxOfOneLine: true,
+        }),
+        ...(isNotTyped && {
+          isNotTyped: true,
+        }),
+      });
+    if (latestMode.kind === 'editing') completeEditText(latestMode, (selection) => insertIntoTextSelection(selection, typedText), isNotTyped);
+  };
   let typeIntoWaitingBox = (typed: TypedIntoWaitingBox) => {
     let pending = pendingTypingRef.current;
-    if (pending !== null && store.isMoreHeldBehind(pending.typeOntoCell)) return;
+    if (pending !== null && !typed.isOfInputMethod && store.isMoreHeldBehind(pending.typeOntoCell)) {
+      let typedSince = typed.text.slice(pending.text.length);
+      return afterFocusLeavesTypedAhead(
+        () =>
+          typeHeldIntoCell({
+            ...typed,
+            text: typedSince,
+          }),
+        () => pressKeysOnFocused(typedSince),
+      );
+    }
     setWaitingBoxText(typed.text);
     if (pending !== null)
       return void (pendingTypingRef.current = {
@@ -4903,29 +4865,22 @@ export function SheetsPage({
     let typeOntoCell = afterFocusLeaves(
       () => {
         if (pendingTypingRef.current === null) throw Error('the text kept in the waiting box was gone before its turn to be typed');
-        let { text: textHeld, isOfInputMethod, isNotTyped } = pendingTypingRef.current;
+        let held = pendingTypingRef.current;
         clear();
-        let { mode: latestMode } = store.getView();
-        if (textHeld === '') return;
-        if (latestMode.kind === 'navigating')
-          dispatchEditText('cell', textHeld, {
-            ...(isOfInputMethod && {
-              isInBoxOfOneLine: true,
-            }),
-            ...(isNotTyped && {
-              isNotTyped: true,
-            }),
-          });
-        if (latestMode.kind === 'editing') completeEditText(latestMode, (textBefore) => textBefore + textHeld, isNotTyped);
+        typeHeldIntoCell(held);
       },
-      clear,
+      () => {
+        let { text: textHeld = '' } = pendingTypingRef.current ?? {};
+        clear();
+        pressKeysOnFocused(textHeld);
+      },
       () => true,
     );
     pendingTypingRef.current = {
       ...typed,
       typeOntoCell,
     };
-    store.onceEventsAreFinished(typeOntoCell, clear, 'asTypedAhead');
+    store.onceEventsAreFinished(typeOntoCell, clear);
   };
   let onFieldInput = (typingIn: EditingMode['typingIn'], { target, nativeEvent }: FieldInput) => {
     forgetComeToByTab();
@@ -4933,7 +4888,8 @@ export function SheetsPage({
     let isInWaitingBox = target === cellEditorRef.current;
     let { isCaretWithCellsBeforeEntryEnds } = store.getView();
     if (isInWaitingBox && isCaretWithCellsBeforeEntryEnds) store.endWaitForPeople('goOn');
-    let isComposingText = isComposingRef.current || ('isComposing' in nativeEvent && nativeEvent.isComposing === true);
+    let isComposingText =
+      isComposingRef.current || ('isComposing' in nativeEvent && nativeEvent.isComposing === true) || (isInWaitingBox && isHangulTypingOnIos(target));
     let inputType = 'inputType' in nativeEvent && typeof nativeEvent.inputType === 'string' ? nativeEvent.inputType : undefined;
     let isNotTyped = !isTypingInputType(inputType) || isPastingIntoEntryNow();
     const { mode: latestMode } = store.getView();
@@ -5004,14 +4960,14 @@ export function SheetsPage({
     });
   };
   let onFieldKeyDown = (event: React.KeyboardEvent<HTMLElement>, isReplayed = false) => {
-    let isComposingKey = event.nativeEvent.isComposing || event.keyCode === 229;
-    if (event.key === 'F6' && event.repeat && !event.altKey && !isComposingKey) return event.preventDefault();
-    if (!isReplayed) endWaitForPeopleOnKey(event, isComposingKey);
-    if (!isComposingKey && !isReplayed && typeAheadIntoEntry(event, onFieldKeyDown)) return;
+    let isComposingNow = isAddressComposing(event.nativeEvent);
+    if (event.key === 'F6' && event.repeat && !event.altKey && !isComposingNow) return event.preventDefault();
+    if (!isReplayed) endWaitForPeopleOnKey(event, isComposingNow);
+    if (!isComposingNow && !isReplayed && typeAheadIntoEntry(event, onFieldKeyDown)) return;
     let isReplayedOutsideEdit = isReplayed && store.getView().mode.kind !== 'editing';
     let { mode: latestMode, openUnderCell } = store.getView();
     let tabStep = openUnderCell === null ? partStepOfTabInEntry(event, latestMode, wasFormulaBarFocusedRef.current) : null;
-    let focusMove = isComposingKey || isReplayedOutsideEdit ? null : (tabStep ?? focusMoveOfKey(normalizedKeyEvent(event)));
+    let focusMove = isComposingNow || isReplayedOutsideEdit ? null : (tabStep ?? focusMoveOfKey(normalizedKeyEvent(event)));
     let moveCaretOn = tabStep === null ? moveCaretTo : moveCaretFromCells;
     let isFunctionsButtonGone = functionsButtonRef.current === null && !store.getView().isAddressBoxDrawn;
     if ((focusMove === 'nextPart' || (focusMove === 'partBefore' && !isFunctionsButtonGone)) && !isKeyForLayer(event, null)) {
@@ -5030,17 +4986,6 @@ export function SheetsPage({
     if (event.key === 'Escape' && !isKeyForLayer(event, null)) focusTypingTarget('grid');
     return;
   };
-  let chartOfMenu = view.menu?.ofChart ?? null;
-  let chartMenuOf = React.useMemo(
-    () =>
-      chartOfMenu === null
-        ? null
-        : {
-            ...chartOfMenu,
-            mark: placementIdAttributes(chartOfMenu.placementId),
-          },
-    [chartOfMenu],
-  );
   let chooseChartDelete = React.useCallback(
     (isByKey: boolean) => {
       let placementId = store.getView().menu?.ofChart?.placementId;
@@ -5053,7 +4998,6 @@ export function SheetsPage({
           isByKey,
         },
       });
-      swallowRepeatedDeleteKeys(cellsRef.current?.ownerDocument.defaultView, (then) => store.lookOnceEventsAreFinished(then));
     },
     [store],
   );
@@ -5063,15 +5007,6 @@ export function SheetsPage({
     zoom,
     React.useMemo(() => (menuAt === null ? null : new DOMRect(menuAt.x, menuAt.y)), [menuAt]),
   );
-  let menuOpenedByRef = React.useRef<PickerAskedInCellsMenuBy>(null);
-  let withMenuOpenedBy = React.useCallback((isByKey: boolean, action: () => void) => {
-    menuOpenedByRef.current = isByKey ? 'key' : 'pointer';
-    try {
-      action();
-    } finally {
-      menuOpenedByRef.current = null;
-    }
-  }, []);
   let contextBarMenuOpenedByRef = React.useRef<PickerAskedInCellsMenuBy>(null);
   let getContextBarMenuOpenedBy = React.useCallback(() => contextBarMenuOpenedByRef.current, []);
   let getTypingTargetElement = React.useCallback(() => {
@@ -5101,14 +5036,13 @@ export function SheetsPage({
               kind,
             }),
         );
-        getTypingTargetElement()?.focus({
-          preventScroll: true,
-        });
+        giveCaretBackToTyping();
       }),
-    [store, isPageReallyLeft, getTypingTargetElement],
+    [store, isPageReallyLeft, giveCaretBackToTyping],
   );
-  let whatHasCaretAfter = React.useCallback(() => {
+  let whatHasCaretAfter = React.useCallback((): CaretTarget => {
     if (cellsRef.current?.ownerDocument.hasFocus() !== true) return false;
+    if (isCaretLeftForComment()) return false;
     let latestView = store.getView();
     let isCalendarOpen = latestView.calendar !== null && latestView.mode.kind === 'navigating';
     let sidePane = sidePaneRef.current;
@@ -5123,7 +5057,6 @@ export function SheetsPage({
     let isOnPlacement = placementIdOfElement(active) !== null && (active?.closest('[role="menu"]') ?? null) === null;
     let isRenamingSheet = latestView.listedSheets.some(({ renaming }) => renaming !== null);
     let isFocusTaken =
-      hasElementAwaitingKeyboard(cellsRef.current.ownerDocument) ||
       isFilterBarAskOpen(latestView) ||
       isInSidePane ||
       isInFindFields ||
@@ -5139,22 +5072,62 @@ export function SheetsPage({
       (latestContextBarMenu !== null && contextBarMenuOpenedByRef.current === 'key')
     )
       return false;
-    return getTypingTargetElement() ?? false;
-  }, [store, getTypingTargetElement]);
-  let whatHasCaretAfterMenu = React.useCallback(() => {
+    return latestView.mode.kind === 'editing' &&
+      latestView.mode.isInBoxOfOneLine !== true &&
+      whereTypingGoes(latestView) === 'cell' &&
+      typingFieldRef.current === null
+      ? false
+      : (getTypingTargetElement() ?? false);
+  }, [store, getTypingTargetElement, isCaretLeftForComment]);
+  let giveCaretAfterClose = React.useCallback(() => {
     let target = whatHasCaretAfter();
-    if (target !== false && target === cellEditorRef.current) markZoomSettling();
-    return target;
-  }, [whatHasCaretAfter, markZoomSettling]);
-  let whatHasCaretAfterLayer = React.useCallback(() => {
-    let lastFocused = lastKeyDownRef.current?.key === 'Escape' ? getLastFocusedByKey() : null;
-    return lastFocused !== null && whatHasCaretAfter() !== false ? lastFocused : whatHasCaretAfterMenu();
-  }, [getLastFocusedByKey, whatHasCaretAfter, whatHasCaretAfterMenu]);
-  let whatHasCaretAfterPaneLayer = React.useCallback(
-    (isInPane: boolean) => (isInPane ? sidePaneRef.current?.querySelector<HTMLElement>(`[${SORT_BUTTON_ATTRIBUTE}]`) : null) ?? whatHasCaretAfterLayer(),
-    [whatHasCaretAfterLayer],
+    if (target !== false)
+      target.focus({
+        preventScroll: true,
+      });
+  }, [whatHasCaretAfter]);
+  let whatHasCaretAfterLayer = React.useCallback(
+    (focused: Element | null, { isAfterChoiceToo = false, isDialog = false }: LayerFocusOptions): CaretTarget => {
+      let caretAfter = store.getView().ownFilterList === null && whatHasCaretAfter();
+      if (caretAfter === false) return false;
+      if (focused !== null)
+        return (
+          ((isPointerPressedLastRef.current && !isTextInputOrEntryEditor(focused) && focused.closest(OPEN_OVERLAYS_SELECTOR) === null) ||
+            cellsRef.current?.contains(focused) === true) &&
+          caretAfter
+        );
+      let lastKey = lastKeyDownRef.current?.key;
+      let lastFocused =
+        (lastKey === 'Escape' || lastKey === 'Tab' || isAfterChoiceToo) && whereTypingGoes(store.getView()) === 'grid' ? getLastFocusedByKey() : null;
+      if (lastFocused !== null) {
+        queueMicrotask(() =>
+          queueMicrotask(() => {
+            if (document.activeElement === document.body)
+              lastFocused.focus({
+                preventScroll: true,
+              });
+            if (document.activeElement === document.body) giveCaretAfterClose();
+          }),
+        );
+        return lastFocused;
+      }
+      if (isDialog && caretAfter === cellEditorRef.current && !IS_APPLE_SYSTEM_FONT) markZoomSettling();
+      return caretAfter;
+    },
+    [store, whatHasCaretAfter, giveCaretAfterClose, getLastFocusedByKey, markZoomSettling],
   );
-  let whatHasCaretAfterKeysList = React.useCallback(() => {
+  let layerFocus = React.useMemo(
+    (): LayerFocus => ({
+      giveHome: giveCaretBackToTyping,
+      afterClose: whatHasCaretAfter,
+      afterPopup: whatHasCaretAfterLayer,
+      giveAfterClose: giveCaretAfterClose,
+      wasPointerPressedLast,
+      wouldFocusFetchKeyboard: isPageReallyLeft,
+    }),
+    [giveCaretBackToTyping, whatHasCaretAfter, whatHasCaretAfterLayer, giveCaretAfterClose, wasPointerPressedLast, isPageReallyLeft],
+  );
+  let whatHasCaretAfterKeysList = React.useCallback((caretAfterPopup: () => CaretTarget) => {
     let focusBefore = focusBeforeKeysListRef.current;
     let caretAfter = whatHasCaretAfter();
     let isTypingTarget =
@@ -5163,14 +5136,13 @@ export function SheetsPage({
       focusBefore === activeEditorRef.current ||
       (focusBefore === formulaBarRef.current && !store.getView().isFormulaBarReadOnly);
     let returnTo = focusBefore instanceof HTMLElement && isElementLiveAndNotInert(focusBefore) && !isTypingTarget ? focusBefore : null;
-    let target = pickFocusTarget(returnTo, caretAfter, whatHasCaretAfterLayer);
+    let target = caretAfter !== false && (returnTo ?? caretAfterPopup());
     if (target === false || placementIdOfElement(target) !== placementBeforeKeysListRef.current) placementBeforeKeysListRef.current = null;
     return target;
-  }, [store, whatHasCaretAfter, whatHasCaretAfterLayer]);
+  }, [store, whatHasCaretAfter]);
   let menu = view.menu;
   React.useEffect(() => {
     if (menu === null || isMenuHoldingField(menu)) return;
-    isContextBarMenuByKeyRef.current = menu.isOfContextBar === true && menu.isAskedByKey;
     isChartMenuRef.current = menu.ofChart !== undefined;
   }, [menu]);
   let isOneCellSelected = view.selectedCellCount === 1;
@@ -5192,33 +5164,29 @@ export function SheetsPage({
         kind: 'whomSortsAreForAsked',
       });
   }, [store, sortPaneStepKey]);
-  let whatHasCaretAfterContextBarMenu = React.useCallback(() => {
-    if (isCaretLeftForComment()) return false;
-    let active = cellsRef.current?.ownerDocument.activeElement ?? null;
-    if (active !== null && active.closest(`[${ERRORS_OFFERED_ATTRIBUTE}]`) !== null) return false;
-    let caretAfter = whatHasCaretAfter();
-    let chartPlacementId = caretAfter !== false && isChartMenuRef.current ? getSelectedPlacementId() : null;
-    if (chartPlacementId !== null && active !== null) return findPlacedViewCaret(active.ownerDocument, chartPlacementId) ?? caretAfter;
-    let isEditing = store.getView().mode.kind === 'editing';
-    let tabStopOfTools =
-      !isContextBarMenuByKeyRef.current || caretAfter === false || isEditing
-        ? null
-        : toolbarTabStopOf(formatToolsRef.current);
-    if (tabStopOfTools !== null) return tabStopOfTools;
-    if (!useInvisibleGridText || caretAfter !== cellEditorRef.current) return caretAfter;
-    isKeyboardOfferedRef.current = true;
-    setTimeout(() => {
-      isKeyboardOfferedRef.current = false;
-      let ownerDocument = cellsRef.current?.ownerDocument;
-      if (ownerDocument === undefined || ownerDocument.activeElement !== ownerDocument.body) return;
-      let caretTarget = whatHasCaretAfter();
-      if (caretTarget !== false)
-        caretTarget.focus({
-          preventScroll: true,
-        });
-    });
-    return false;
-  }, [store, whatHasCaretAfter, isCaretLeftForComment, getSelectedPlacementId]);
+  let whatHasCaretAfterContextBarMenu = React.useCallback(
+    (giveBack: LayerFocusGiveBack): CaretTarget => {
+      if (isCaretLeftToBox()) {
+        isKeyboardOfferedRef.current = true;
+        return false;
+      }
+      let active = cellsRef.current?.ownerDocument.activeElement ?? null;
+      let caretAfter = giveBack({
+        isAfterChoiceToo: true,
+      });
+      let chartPlacementId = caretAfter !== false && isChartMenuRef.current ? getSelectedPlacementId() : null;
+      if (chartPlacementId !== null && active !== null) return findPlacedViewCaret(active.ownerDocument, chartPlacementId) ?? caretAfter;
+      if (!useInvisibleGridText || caretAfter !== cellEditorRef.current) return caretAfter;
+      isKeyboardOfferedRef.current = true;
+      setTimeout(() => {
+        isKeyboardOfferedRef.current = false;
+        let ownerDocument = cellsRef.current?.ownerDocument;
+        if (ownerDocument !== undefined && ownerDocument.activeElement === ownerDocument.body) giveCaretAfterClose();
+      });
+      return false;
+    },
+    [giveCaretAfterClose, isCaretLeftToBox, getSelectedPlacementId],
+  );
   let askContextBarMenu = React.useCallback(
     (button: Element, isByKey: boolean) => {
       let cells = cellsRef.current;
@@ -5240,7 +5208,6 @@ export function SheetsPage({
     [store, gridZoom],
   );
   let closeMenu = React.useCallback(() => {
-    clicksSinceCaretMovedRef.current = 0;
     if (store.getView().menu?.ofHandleOfTable !== undefined) menuOfHandleShut();
     store.dispatch({
       kind: 'menuClosed',
@@ -5261,21 +5228,15 @@ export function SheetsPage({
       let isUserActive = win?.navigator.userActivation?.isActive !== false;
       if (isNewlyOpen && isUserActive && win?.document.hasFocus() === false) {
         win.focus();
-        if (!win.document.hasFocus())
-          getTypingTargetElement()?.focus({
-            preventScroll: true,
-          });
+        if (!win.document.hasFocus()) giveCaretBackToTyping();
       }
       if (isOpen) heldBackLayersRef.current.add(layer);
       else heldBackLayersRef.current.delete(layer);
       setIsAnyLayerHeldBack(heldBackLayersRef.current.size > 0);
       setIsNonWaysInLayerHeldBack([...heldBackLayersRef.current].some((heldLayer) => heldLayer !== 'ofWaysIn'));
       menuKeyEventRef.current = event;
-      let isPressInCells = event?.type === 'mousedown' && event.target instanceof Node && cellsRef.current?.contains(event.target) === true;
-      let isBarOfPhone = (cellsRef.current?.closest('[data-is-bar-of-phone]') ?? null) !== null;
-      if (!isOpen && !(event === null && isBarOfPhone)) clicksSinceCaretMovedRef.current = isPressInCells ? 1 : 0;
     },
-    [getTypingTargetElement],
+    [giveCaretBackToTyping],
   );
   let notedContextBarMenuRef = React.useRef<string | null>(null);
   let isPickerAskedByKeyRef = React.useRef(false);
@@ -5300,7 +5261,7 @@ export function SheetsPage({
       let { caretInEntry: caretRange } = caretInEntryPatch(store.getView().mode, entryFieldRefs);
       return caretRange !== undefined && caretRange.start < caretRange.end ? caretRange : undefined;
     };
-    if (selectedCaretInEntry() === undefined) return;
+    if (selectedCaretInEntry() === undefined) return false;
     giveEntryBoxToFormat(store, entryFieldRefs);
     let caretInEntry = selectedCaretInEntry();
     if (caretInEntry !== undefined)
@@ -5309,7 +5270,9 @@ export function SheetsPage({
         isForToolAboutWholeCells: true,
         caretInEntry,
       });
+    return caretInEntry !== undefined;
   }, [store, entryFieldRefs]);
+  let [menuKeepingEntrySelection, setMenuKeepingEntrySelection] = React.useState<string | null>(null);
   let onMenuOpenChange = React.useCallback(
     (menuKind: string, isOpen: boolean, event: Event | null, at?: string | CellAt) => {
       contextBarMenuOpenedByRef.current = null;
@@ -5322,7 +5285,8 @@ export function SheetsPage({
         store.dispatch({
           kind: 'entryLeft',
         });
-      if (isOpen && isFormatMenuKeepingEntrySelection(menuKind)) leaveEntryKeepingSelection();
+      let isEntrySelectionKept = isOpen && isFormatMenuKeepingEntrySelection(menuKind) && leaveEntryKeepingSelection();
+      if (isOpen) setMenuKeepingEntrySelection(isEntrySelectionKept ? menuKind : null);
       makeContextBarMenuHandlers().onOpenChange(menuKind, isOpen, event, at);
     },
     [store, makeContextBarMenuHandlers, leaveEntryKeepingSelection],
@@ -5331,6 +5295,7 @@ export function SheetsPage({
   React.useEffect(() => {
     if (contextBarMenu === null) makeContextBarMenuHandlers().onNoMenuInState();
   });
+  useActiveCellHighlight(cellsRef, contextBarMenu === menuKeepingEntrySelection && (contextBarMenu === 'textColor' || contextBarMenu === 'fontSize'));
   let onWaysInLayerOpenChange = React.useCallback<MenuOpenChange>(
     (isOpen, event) => onLayerOpenChange('ofWaysIn', isOpen, isOpen ? null : event),
     [onLayerOpenChange],
@@ -5365,23 +5330,6 @@ export function SheetsPage({
   let { body: gridBody } = view.grid;
   let entryBox = view.grid.editorBox ?? view.grid.activeCellBox;
   let isCalendarShown = view.calendar !== null && entryBox !== null;
-  let [isCalendarOpenedByTouch, setIsCalendarOpenedByTouch] = React.useState(false);
-  if (view.calendar === null && isCalendarOpenedByTouch) setIsCalendarOpenedByTouch(false);
-  let noteCalendarOpenedOnIos = React.useCallback(() => {
-    if (IS_IOS_BROWSER) setIsCalendarOpenedByTouch(true);
-  }, []);
-  let [partWithFocus, setPartWithFocus] = React.useState<KeyboardHidePart | null>(null);
-  let onFocusCapture = React.useCallback(({ target }: React.FocusEvent) => {
-    if (USE_MOBILE_KEYBOARD_HIDE && target instanceof Element) setPartWithFocus(keyboardHideTarget(target));
-  }, []);
-  let onBlurCapture = React.useCallback(({ target: currentTarget, relatedTarget }: React.FocusEvent) => {
-    if (
-      USE_MOBILE_KEYBOARD_HIDE &&
-      relatedTarget === null &&
-      currentTarget.ownerDocument.activeElement !== currentTarget
-    )
-      setPartWithFocus(null);
-  }, []);
   let {
     left: entryBoxLeft,
     top: entryBoxTop,
@@ -5471,28 +5419,8 @@ export function SheetsPage({
   );
   let { dropdownAnchorBox, editorScale } = view.grid;
   let { editorFormat, editorKeepsClear, editorLineCount, clearBodyHeight: bodyHeightClear } = view.grid;
-  let dropdownAnchor = useZoomedVirtualAnchor(
-    cellsRef,
-    zoom,
-    React.useMemo(
-      () => (dropdownAnchorBox === null ? null : toDomRect(zoomedEntryBox(dropdownAnchorBox, gridBody, editorScale))),
-      [dropdownAnchorBox, gridBody, editorScale],
-    ),
-    React.useMemo(() => {
-      if (dropdownAnchorBox === null) return null;
-      return toDomRect(
-        entryTextLinesBox(dropdownAnchorBox, gridBody, editorFormat, editorKeepsClear, {
-          lineCount: editorLineCount,
-          scale: editorScale,
-          footOfView: bodyHeightClear,
-        }),
-      );
-    }, [dropdownAnchorBox, gridBody, editorFormat, editorKeepsClear, editorLineCount, editorScale, bodyHeightClear]),
-  );
   let onDropdownRowChosen = React.useCallback(
     (rowKey: string) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = performance.now();
       store.dispatch({
         kind: 'dropdownListRowChosen',
         key: rowKey,
@@ -5504,7 +5432,6 @@ export function SheetsPage({
     (event: Event) => {
       let goingTo = 'relatedTarget' in event && event.relatedTarget !== null ? event.relatedTarget : event.target;
       if (goingTo instanceof Node && cellsRef.current?.contains(goingTo) === true) return;
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'dropdownShut',
       });
@@ -5512,14 +5439,12 @@ export function SheetsPage({
     [store],
   );
   let giveUpSidePane = React.useCallback(() => {
-    pointerPressesRef.current += 1;
     store.dispatch({
       kind: 'sidePaneShut',
       isGivenUp: true,
     });
   }, [store]);
   let shutSidePane = React.useCallback(() => {
-    clicksSinceCaretMovedRef.current = 0;
     getLastFocusedByKey()?.focus({
       preventScroll: true,
     });
@@ -5530,15 +5455,7 @@ export function SheetsPage({
   let dispatchThenNoteChange = React.useCallback(
     (event: PageEvent, onDone?: (isDone: boolean) => void) => {
       if (onDone === undefined) return store.dispatch(event);
-      let onNotDone = () => onDone(false);
-      return store.onceEventsAreFinished(() => {
-        let viewBefore = store.getView();
-        try {
-          store.dispatch(event);
-        } finally {
-          store.onceEventsAreFinished(() => onDone(store.getView() !== viewBefore), onNotDone);
-        }
-      }, onNotDone);
+      return store.tellIfChangedBy(() => store.dispatch(event), onDone);
     },
     [store],
   );
@@ -5566,10 +5483,6 @@ export function SheetsPage({
   );
   let onSortPaneAct = React.useCallback<ActInSortPane>(
     (act, onDone) => {
-      if (act.kind === 'sort' && store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       let isWithNoKeyboard = act.kind === 'sort' && !likelyHasKeyboard();
       dispatchThenNoteChange(
         {
@@ -5584,31 +5497,12 @@ export function SheetsPage({
         onDone,
       );
     },
-    [store, dispatchThenNoteChange],
+    [dispatchThenNoteChange],
   );
-  let askSortPane = React.useCallback(
-    (of: SortPaneAsked['of'], choice: ChoiceMadeIn = NO_CHOSEN_IN) => {
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
-      store.dispatch({
-        kind: 'sortPaneAsked',
-        of,
-        ...choice,
-      });
-    },
-    [store],
-  );
-  let askSortPaneFromMenu = React.useCallback((of: SortPaneAsked['of']) => askSortPane(of, CHOSEN_IN_MENU), [askSortPane]);
   let onPivotTablePaneAct = React.useCallback<PivotTablePaneProps['onAct']>(
     (act, onDone) => {
       let of = store.getView().pivotTablePane?.cellId;
       if (of === undefined) return;
-      if (act.kind !== 'type' && store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       dispatchThenNoteChange(
         {
           kind: 'pivotTablePaneActedIn',
@@ -5620,70 +5514,23 @@ export function SheetsPage({
     },
     [store, dispatchThenNoteChange],
   );
-  let askPivotTable = React.useCallback(() => {
-    if (store.getView().mode.kind === 'editing')
-      store.dispatch({
-        kind: 'entryLeft',
-      });
-    let nameOfNewSheet = pivotTableMessages.nameOfNewSheet();
-    store.dispatch({
-      kind: 'pivotTableAsked',
-      nameOfNewSheet,
-      ...CHOSEN_IN_MENU,
-    });
-  }, [store]);
   let onNamedRangesPaneAct = React.useCallback<NamedRangesPaneProps['onAct']>(
     (act) => {
-      if (act.kind === 'goTo' && store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       dispatchThenNoteChange({
         kind: 'namedRangesPaneActedIn',
         act,
       });
     },
-    [store, dispatchThenNoteChange],
-  );
-  let askNamedRanges = React.useCallback(
-    (isToAdd: boolean) => {
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
-      store.dispatch({
-        kind: 'namedRangesAsked',
-        isToAdd,
-        ...CHOSEN_IN_MENU,
-      });
-    },
-    [store],
-  );
-  let askFromMenuLeavingEntry = React.useCallback<CellContextMenuProps['onDefaultsAsked']>(
-    (kind) => {
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
-      store.dispatch({
-        kind,
-        ...CHOSEN_IN_MENU,
-      });
-    },
-    [store],
+    [dispatchThenNoteChange],
   );
   let onChangedCellsPaneAct = React.useCallback<ChangedCellsPaneProps['onAct']>(
     (act) => {
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       dispatchThenNoteChange({
         kind: 'changedCellsPaneActedIn',
         act,
       });
     },
-    [store, dispatchThenNoteChange],
+    [dispatchThenNoteChange],
   );
   let onVersionHistoryAct = React.useCallback(
     (act: VersionHistoryAct) =>
@@ -5707,13 +5554,10 @@ export function SheetsPage({
         if (isStillOpen(store.getView())) return;
         let sidePane = sidePaneRef.current;
         let active = sidePane?.ownerDocument.activeElement ?? null;
-        if (sidePane?.contains(active) === true && !isTextInputOrEntryEditor(active) && sidePane.ownerDocument.hasFocus())
-          getTypingTargetElement()?.focus({
-            preventScroll: true,
-          });
+        if (sidePane?.contains(active) === true && !isTextInputOrEntryEditor(active) && sidePane.ownerDocument.hasFocus()) giveCaretBackToTyping();
       });
     },
-    [store, getTypingTargetElement],
+    [store, giveCaretBackToTyping],
   );
   let returnFocusFromConditionalFormats = React.useCallback(
     () =>
@@ -5765,7 +5609,6 @@ export function SheetsPage({
         chosenIn: 'menu',
       });
     onMenuOpenChange('sort', true, null, GUESS_TABLE_FOR_ROWS_ASK);
-    contextBarMenuOpenedByRef.current = menuOpenedByRef.current;
     return;
   }, [store, onMenuOpenChange]);
   let askChartFromMenu = React.useCallback(
@@ -5802,15 +5645,17 @@ export function SheetsPage({
     view.functionList !== null ||
     view.functionGuide !== null ||
     formulaFromWords.stage !== null;
-  let peopleListField = view.peopleList?.inField ?? null;
-  let peopleListCellBox = peopleListField === null ? null : view.grid.activeCellBox;
+  let peopleInField = view.peopleList?.inField ?? null;
+  let optionsInField = dropdownList?.inField ?? null;
+  let chipCountInField = (peopleInField ?? optionsInField)?.length ?? null;
+  let peopleListCellBox = chipCountInField === null ? null : view.grid.activeCellBox;
   let editorVerticalAlign = view.grid.editorFormat.alignment.vertical;
   let { clearBodyHeight } = view.grid;
   let { over: editorClearOver, under: editorClearUnder, right: editorClearRight } = view.grid.editorKeepsClear;
   let activeCellDrawn =
-    peopleListField === null ? undefined : view.grid.rowsDrawn.flatMap(({ cells }) => cells).find(({ isActive }) => isActive);
+    chipCountInField === null ? undefined : view.grid.rowsDrawn.flatMap(({ cells }) => cells).find(({ isActive }) => isActive);
   let doesPeopleListKeepToColumn =
-    peopleListField !== null &&
+    chipCountInField !== null &&
     peopleListCellBox !== null &&
     activeCellDrawn !== undefined &&
     peopleListKeepsToColumn(
@@ -5818,7 +5663,7 @@ export function SheetsPage({
         over: editorClearOver,
         under: editorClearUnder,
       }),
-      peopleListField.length,
+      chipCountInField,
       personChipLinesInRowHeight(clearBodyHeight - peopleListCellBox.top, DEFAULT_CELL_FORMAT.font.size, {
         over: editorClearOver,
         under: editorClearUnder,
@@ -5874,12 +5719,13 @@ export function SheetsPage({
     editorVerticalAlign,
     clearBodyHeight,
   ]);
+  let popupRoomWidth = Math.max(gridBody.width, (peopleListCellBox?.showsIn.left ?? 0) + (peopleListCellBox?.showsIn.width ?? 0));
   let popupBounds = React.useMemo(
     () => ({
       left: gridBody.left,
-      right: gridBody.left + gridBody.width - POPUP_EDGE_GAP,
+      right: gridBody.left + popupRoomWidth - POPUP_EDGE_GAP,
     }),
-    [gridBody.left, gridBody.width],
+    [gridBody.left, popupRoomWidth],
   );
   let [entryHelperRect, setEntryHelperRect] = React.useState<{ box: DOMRect; lines: DOMRect } | null>(null);
   let noteEntryHelperRect = React.useCallback(
@@ -5905,6 +5751,30 @@ export function SheetsPage({
   );
   let peopleListRect = peopleListPlacement === null ? null : entryHelperRect;
   let peopleListShownTop = peopleListCellBox?.showsIn.top ?? 0;
+  let peopleListLinesRect = React.useMemo(() => {
+    if (peopleListRect === null) return null;
+    let topInView = gridBody.top + peopleListShownTop;
+    return toDomRect(boxClampedBetween(peopleListRect.lines, topInView, gridBody.top + clearBodyHeight));
+  }, [peopleListRect, gridBody.top, peopleListShownTop, clearBodyHeight]);
+  let dropdownAnchor = useZoomedVirtualAnchor(
+    cellsRef,
+    zoom,
+    React.useMemo(() => {
+      if (dropdownAnchorBox === null) return null;
+      return peopleListRect?.box ?? toDomRect(zoomedEntryBox(dropdownAnchorBox, gridBody, editorScale));
+    }, [dropdownAnchorBox, peopleListRect, gridBody, editorScale]),
+    React.useMemo(() => {
+      if (dropdownAnchorBox === null) return null;
+      if (peopleListLinesRect !== null) return peopleListLinesRect;
+      return toDomRect(
+        entryTextLinesBox(dropdownAnchorBox, gridBody, editorFormat, editorKeepsClear, {
+          lineCount: editorLineCount,
+          scale: editorScale,
+          footOfView: bodyHeightClear,
+        }),
+      );
+    }, [dropdownAnchorBox, peopleListLinesRect, gridBody, editorFormat, editorKeepsClear, editorLineCount, editorScale, bodyHeightClear]),
+  );
   let entryHelperAnchor = useZoomedVirtualAnchor(
     cellsRef,
     zoom,
@@ -5913,25 +5783,17 @@ export function SheetsPage({
       if (peopleListRect !== null) return peopleListRect.box;
       return new DOMRect(entryBoxLeft, entryBoxTop, entryBoxWidth, entryBoxHeight);
     }, [isEntryHelperShown, peopleListRect, entryBoxLeft, entryBoxTop, entryBoxWidth, entryBoxHeight]),
-    React.useMemo(() => {
-      if (!isEntryHelperShown) return null;
-      if (peopleListRect === null) return entryLinesBox;
-      let topInView = gridBody.top + peopleListShownTop;
-      return toDomRect(boxClampedBetween(peopleListRect.lines, topInView, gridBody.top + clearBodyHeight));
-    }, [isEntryHelperShown, peopleListRect, entryLinesBox, gridBody.top, peopleListShownTop, clearBodyHeight]),
+    isEntryHelperShown ? (peopleListLinesRect ?? entryLinesBox) : null,
   );
   let removePersonFromField = React.useCallback(
-    (userId: string) => {
-      clicksSinceCaretMovedRef.current = 0;
-      getTypingTargetElement()?.focus({
-        preventScroll: true,
-      });
+    (chipId: string) => {
+      giveCaretBackToTyping();
       store.dispatch({
-        kind: 'personRemovedFromField',
-        userId,
+        kind: 'chipRemovedFromField',
+        id: chipId,
       });
     },
-    [store, getTypingTargetElement],
+    [store, giveCaretBackToTyping],
   );
   let {
     left: explainedCellLeft = null,
@@ -5984,44 +5846,32 @@ export function SheetsPage({
   let fixPillAnchor = useZoomedVirtualAnchor(cellsRef, zoom, fixPillRect);
   let fixPillKey = pillOfFix?.key ?? null;
   let actableFixPillKey = isAnyLayerHeldBack ? null : fixPillKey;
-  let { stands: errorsOfferStands, watch: watchErrorsOffer } = useOverlayMeasurements(errorCornerAnchor);
-  let { stands: fixPillStands, watch: watchFixPill } = useOverlayMeasurements(fixPillAnchor);
+  let gridCorner = React.useMemo(
+    () => ({
+      x: gridBody.left,
+      y: gridBody.top,
+      width: 0,
+      height: 0,
+    }),
+    [gridBody.left, gridBody.top],
+  );
+  let overlaysOverGrid = useOverlayMeasurements(useZoomedVirtualAnchor(cellsRef, zoom, gridCorner), cellsRef);
   let gridOutsideOverlays = React.useMemo(
-    () =>
-      rowsOutsideOverlays(
-        view.grid,
-        [
-          [cornerOfErrorsOffered, errorsOfferStands],
-          [pillOfFix?.box ?? null, fixPillStands],
-        ],
-        zoom,
-      ),
-    [view.grid, cornerOfErrorsOffered, errorsOfferStands, pillOfFix, fixPillStands, zoom],
+    () => overlayCutouts(view.grid, overlaysOverGrid, zoom, BLANK_CELL_WORDS_BY_PLATFORM === 'allByName'),
+    [view.grid, overlaysOverGrid, zoom],
   );
   let onFixActedOn = React.useCallback(
-    (act: FixPillAct, howActBegan: HowActBegan) => {
+    (act: FixPillAct) => {
       if (actableFixPillKey !== null)
         store.dispatch({
           kind: 'fixActedOn',
           act,
           pillOf: actableFixPillKey,
-          ...howActBegan,
         });
     },
     [store, actableFixPillKey],
   );
-  let holdActAtFixes = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'actHeldAtAgentsAnswer',
-        at: 'fixes',
-      }),
-    [store],
-  );
   let fixPointer = useFixPointer(store, fixPillKey);
-  let fixKeyCameAt = useWhenKeyCame(actableFixPillKey);
-  let fixPillKeyForKeys = pillOfFix?.areKeysForIt === true ? actableFixPillKey : null;
-  let fixKeysCameAt = useWhenKeyCame(fixPillKeyForKeys);
   let linkExplainedRect = view.linkExplained?.wordsBox ?? explainedCellRect;
   let linkExplainedAnchor = useZoomedVirtualAnchor(cellsRef, zoom, view.linkExplained === null ? null : linkExplainedRect);
   let formulaBarTextStartAnchor = React.useMemo(
@@ -6037,24 +5887,18 @@ export function SheetsPage({
     }),
     [],
   );
-  let closeCalendar = React.useCallback(() => {
-    clicksSinceCaretMovedRef.current = 0;
-    store.dispatch({
-      kind: 'calendarClosed',
-    });
-  }, [store]);
-  let closeCalendarIfStill = React.useCallback<CalendarUnderCellProps['onGivenUp']>(
-    (ifStill) =>
+  let closeCalendar = React.useCallback(
+    (ifStill?: Parameters<CalendarUnderCellProps['onGivenUp']>[0]) =>
       store.dispatch({
         kind: 'calendarClosed',
-        ifStill,
+        ...(ifStill !== undefined && {
+          ifStill,
+        }),
       }),
     [store],
   );
   let chooseDay = React.useCallback<CalendarUnderCellProps['onDayChosen']>(
     (day, time) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = performance.now();
       store.dispatch({
         kind: 'dayChosen',
         day,
@@ -6067,7 +5911,6 @@ export function SheetsPage({
   );
   let chooseTime = React.useCallback<CalendarUnderCellProps['onTimeChosen']>(
     (time, today, thenCalendar) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'timeChosen',
         time,
@@ -6113,7 +5956,6 @@ export function SheetsPage({
   let isColumnWidthFieldOpen = view.menu?.holds === 'columnWidthField';
   let chooseColumnWidth = React.useCallback<ColumnWidthDialogProps['onWidthChosen']>(
     (widthInPixels) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'columnWidthChosen',
         widthInPixels,
@@ -6123,7 +5965,6 @@ export function SheetsPage({
   );
   let chooseCellsToSort = React.useCallback(
     (chosen: CellsToSortChosen['chosen']) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'cellsToSortChosen',
         chosen,
@@ -6139,7 +5980,6 @@ export function SheetsPage({
   let isRowHeightFieldOpen = view.menu?.holds === 'rowHeightField';
   let chooseRowHeight = React.useCallback<RowHeightDialogProps['onHeightChosen']>(
     (chosen) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'rowHeightChosen',
         chosen,
@@ -6147,17 +5987,8 @@ export function SheetsPage({
     },
     [store],
   );
-  let askProtectionOfSelection = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'protectionAsked',
-        of: 'selection',
-      }),
-    [store],
-  );
   let chooseProtection = React.useCallback<ProtectionDialogProps['onChosen']>(
     (chosen) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'protectionChosen',
         chosen,
@@ -6167,7 +5998,6 @@ export function SheetsPage({
   );
   let chooseDefaultAndLimits = React.useCallback<DefaultAndLimitsDialogProps['onChosen']>(
     (chosen) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'defaultAndLimitsChosen',
         chosen,
@@ -6187,10 +6017,9 @@ export function SheetsPage({
     [store],
   );
   let enterCustomNumberFormat = React.useCallback<CustomNumberFormatDialogProps['onEntered']>(
-    (howActBegan) =>
+    () =>
       store.dispatch({
         kind: 'customNumberFormatEntered',
-        ...howActBegan,
       }),
     [store],
   );
@@ -6209,19 +6038,9 @@ export function SheetsPage({
     [store],
   );
   let askAgentForNumberFormat = React.useCallback<CustomNumberFormatDialogProps['onAgentAsked']>(
-    (howActBegan) =>
+    () =>
       store.dispatch({
         kind: 'agentAskedForNumberFormat',
-        ...howActBegan,
-      }),
-    [store],
-  );
-  let holdActAtNumberFormat = React.useCallback(
-    (howActBegan: HowActBegan = {}) =>
-      store.dispatch({
-        kind: 'actHeldAtAgentsAnswer',
-        at: 'numberFormat',
-        ...howActBegan,
       }),
     [store],
   );
@@ -6248,12 +6067,20 @@ export function SheetsPage({
         kind: 'entryLeft',
       });
   }, [store]);
+  let askNamedRanges = React.useCallback(
+    (isToAdd: boolean) => {
+      store.dispatch({
+        kind: 'namedRangesAsked',
+        isToAdd,
+      });
+    },
+    [store],
+  );
   let workbookSettings = React.useMemo(
     () => ({
       locale,
       examples: examplesOfNumberFormats,
       onLocaleAsked: () => {
-        leaveEntryIfEditing();
         store.dispatch({
           kind: 'pickForWorkbookAsked',
           of: 'locale',
@@ -6261,7 +6088,6 @@ export function SheetsPage({
       },
       timeZone,
       onTimeZoneAsked: () => {
-        leaveEntryIfEditing();
         store.dispatch({
           kind: 'pickForWorkbookAsked',
           of: 'timeZone',
@@ -6269,7 +6095,7 @@ export function SheetsPage({
         });
       },
     }),
-    [store, locale, examplesOfNumberFormats, timeZone, leaveEntryIfEditing],
+    [store, locale, examplesOfNumberFormats, timeZone],
   );
   let pickForWorkbook = React.useCallback<LocaleTimeZoneDialogProps['onPicked']>(
     (of, value) =>
@@ -6300,14 +6126,6 @@ export function SheetsPage({
         kind: 'importQuestionAnswered',
         questionId,
         optionIndex,
-      }),
-    [store],
-  );
-  let chooseImportDestination = React.useCallback<ImportDialogProps['onDestinationPicked']>(
-    (destination) =>
-      store.dispatch({
-        kind: 'importDestinationChosen',
-        picked: destination,
       }),
     [store],
   );
@@ -6357,11 +6175,6 @@ export function SheetsPage({
       }),
     [store],
   );
-  let latestAfterDialogRef = React.useRef(isPageLeftUnpressed);
-  React.useInsertionEffect(() => {
-    latestAfterDialogRef.current = isPageLeftUnpressed;
-  });
-  let callLatestAfterDialog = React.useCallback(() => latestAfterDialogRef.current(), []);
   let noteDialogReturn = React.useCallback<ImportDialogProps['onCaretOwed']>((returnTo) => {
     focusLostToNothingRef.current = returnTo;
     isDialogOwedCaretRef.current = true;
@@ -6372,41 +6185,6 @@ export function SheetsPage({
       kind: 'xlsxFileDialogShut',
     });
   }, [store]);
-  let chooseSheetChange = React.useCallback<CellContextMenuProps['onChangeChosen']>(
-    (change) =>
-      store.dispatch({
-        kind: 'sheetChangeChosen',
-        change: change,
-        ...(likelyHasKeyboard()
-          ? {}
-          : {
-              isWithNoKeyboard: true,
-            }),
-      }),
-    [store],
-  );
-  let chooseColumnToSortBy = React.useCallback<CellContextMenuProps['onColumnToSortByChosen']>(
-    (columnId) =>
-      store.dispatch({
-        kind: 'columnToSortByChosen',
-        columnId,
-        ...(likelyHasKeyboard()
-          ? {}
-          : {
-              isWithNoKeyboard: true,
-            }),
-      }),
-    [store],
-  );
-  let chooseFreeze = React.useCallback<CellContextMenuProps['onFreezeChosen']>(
-    (what, count) =>
-      store.dispatch({
-        kind: 'freezeChosen',
-        what,
-        count,
-      }),
-    [store],
-  );
   let leaveGroupMargin = React.useCallback(() => {
     if (((cellsRef.current?.ownerDocument.activeElement ?? null)?.closest('.sheet-group-margin') ?? null) !== null) focusCaret();
   }, [focusCaret]);
@@ -6434,10 +6212,6 @@ export function SheetsPage({
     },
     [store, leaveGroupMargin],
   );
-  let chooseGroupLevelFromMenu = React.useCallback<CellContextMenuProps['onGroupLevelChosen']>(
-    (lines, level) => chooseGroupLevel(lines, level, CHOSEN_IN_MENU),
-    [chooseGroupLevel],
-  );
   let openLinkFromMenu = React.useCallback<CellContextMenuProps['onLinkOpened']>(
     (linkUrl) => {
       openLink(linkUrl, 'typed');
@@ -6455,10 +6229,6 @@ export function SheetsPage({
   let askWhetherAgentCanBeSent = React.useCallback(() => commentsOfHost.askWhetherAgentCanBeSent(), [commentsOfHost]);
   React.useEffect(() => commentsOfHost.askWhetherAgentCanBeSent(), [commentsOfHost]);
   let couldSendToAgent = React.useCallback(() => commentsOfHost.couldSendToAgentWhenLastAnswered(), [commentsOfHost]);
-  let isChatOfferedInMenu = React.useCallback(
-    () => chatWithAgent.isToBeHad() === true && !chatWithAgent.isBesidePage(),
-    [chatWithAgent],
-  );
   let chooseCommentForAgent = React.useCallback(() => {
     store.dispatch({
       kind: 'commentChosen',
@@ -6469,22 +6239,24 @@ export function SheetsPage({
   }, [store, noteCommentChosen]);
   let commentInsteadOfChat = (cells: Pick<SelectionForAgent, 'sheetNumber' | 'range'>, wereKeysKeptOff: boolean) => {
     let latestView = store.getView();
+    if (latestView.mode.kind !== 'navigating') return false;
     let offers = {
-      isFieldOnTop: !isCoarsePointerNow() && latestView.viewOnlyBecause === null,
+      isOfRightClick: !isCoarsePointerNow() && latestView.viewOnlyBecause === null,
       isChatToBeHad: chatWithAgent.isToBeHad(),
       isCommentOffered: latestView.isCommentOffered,
       doCellsShowError: doesSelectionShowError(latestView),
       couldCommentGoToAgent: couldSendToAgent(),
     };
+    let isCaretLeftOnBody = isCaretLeftToBox() && document.hasFocus() && getActiveElement() === document.body;
     let where = {
       selected: latestView.selectionByAddress,
-      place: whereIsFocus(),
+      place: isCaretLeftOnBody ? 'inCells' : whereIsFocus(),
       isInMenuThatPressShut: latestView.menu === null && (getActiveElement()?.closest(`[${MENU_ON_CELLS_ATTRIBUTE}]`) ?? null) !== null,
-      hasPauseHeld: wereKeysKeptOff,
+      hasWaitLasted: wereKeysKeptOff,
       isEventUnfinished: !store.isNextEventHandledAtOnce(),
       areCellsInView: (latestView.grid.selectionBox ?? latestView.grid.activeCellBox) !== null,
     };
-    if (!shouldEnterCommentForAgent(offers, cells, where)) return false;
+    if (!isCommentAskOfSelectionLit(offers, cells, where)) return false;
     store.dispatch({
       kind: 'commentChosen',
       isForAgent: true,
@@ -6498,7 +6270,7 @@ export function SheetsPage({
         kind: 'menuClosed',
       });
       if (clipboard.askBrowserToCopyOrCutCells(asked)) return;
-      isContextBarMenuByKeyRef.current = false;
+      lastFocusedByKeyRef.current = null;
       store.dispatch({
         kind: 'copyRefused',
         asked,
@@ -6522,27 +6294,13 @@ export function SheetsPage({
   let pasteFromMenu = React.useCallback<CellContextMenuProps['onPasteChosen']>(
     (asked) => {
       let pasteEvent = pasteOfLastPutHere(clipboard, asked);
-      let { menu: latestMenu } = store.getView();
-      if (pasteEvent === null || latestMenu === null || isMenuHoldingField(latestMenu)) return;
+      if (pasteEvent === null) return;
       store.dispatch({
         kind: 'menuClosed',
       });
       store.dispatch(pasteEvent);
     },
     [store, clipboard],
-  );
-  let clearCellsFromMenu = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'sheetChangeChosen',
-        change: 'clearCells',
-        ...(likelyHasKeyboard()
-          ? {}
-          : {
-              isWithNoKeyboard: true,
-            }),
-      }),
-    [store],
   );
   let toggleFormulasShown = React.useCallback(
     () =>
@@ -6585,14 +6343,6 @@ export function SheetsPage({
       }),
     [store],
   );
-  let askCellHistory = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'cellHistoryAsked',
-        chosenIn: 'menu',
-      }),
-    [store],
-  );
   let chooseCellHistoryScope = React.useCallback(
     (scope: CellHistoryScope) =>
       store.dispatch({
@@ -6622,23 +6372,6 @@ export function SheetsPage({
       }),
     [store],
   );
-  let askOwnFilter = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'ownFilterAsked',
-        chosenIn: 'menu',
-      }),
-    [store],
-  );
-  let chooseOwnFilterByCell = React.useCallback<CellContextMenuProps['onOwnFilterByCellChosen']>(
-    (keeps) =>
-      store.dispatch({
-        kind: 'ownFilterByCellChosen',
-        keeps,
-        chosenIn: 'menu',
-      }),
-    [store],
-  );
   let shutOwnFilterList = React.useCallback(
     () =>
       dispatchToOwnFilterList({
@@ -6647,17 +6380,13 @@ export function SheetsPage({
     [dispatchToOwnFilterList],
   );
   let removeOwnFilterLine = React.useCallback<OwnFilterBarViewProps['onLineRemoved']>(
-    (tableKey, lineIndex) => {
-      let { ownFilterList } = store.getView();
-      if (ownFilterList !== null) shutOwnFilterList();
-      if (ownFilterList?.isOnTrial !== true || ownFilterList.tableKey !== tableKey)
-        dispatchToOwnFilterList({
-          kind: 'ownFilterLineRemoved',
-          tableKey,
-          lineIndex,
-        });
-    },
-    [store, shutOwnFilterList, dispatchToOwnFilterList],
+    (tableKey, asks) =>
+      dispatchToOwnFilterList({
+        kind: 'ownFilterLineRemoved',
+        tableKey,
+        asks,
+      }),
+    [dispatchToOwnFilterList],
   );
   let removeOwnSort = React.useCallback<OwnFilterBarViewProps['onSortRemoved']>(
     (tableKey) =>
@@ -6666,6 +6395,21 @@ export function SheetsPage({
         tableKey,
       }),
     [dispatchToOwnFilterList],
+  );
+  let setOwnSort = React.useCallback<OwnFilterBarViewProps['onSortSet']>(
+    (tableKey, by, then) => {
+      if (store.getView().mode.kind === 'editing')
+        store.dispatch({
+          kind: 'entryLeft',
+        });
+      dispatchToOwnFilterList({
+        kind: 'ownSortSet',
+        tableKey,
+        by,
+      });
+      if (then !== undefined) store.lookOnceEventsAreFinished(then);
+    },
+    [store, dispatchToOwnFilterList],
   );
   let makeOwnSortForEveryone = React.useCallback(
     (tableKey: string) => {
@@ -6686,10 +6430,6 @@ export function SheetsPage({
   let actsOnNamedViews = React.useMemo<Omit<NamedViewsMenuProps, 'views'>>(
     () => ({
       onPicked: (tableKey, namedViewId) => {
-        if (store.getView().mode.kind === 'editing')
-          store.dispatch({
-            kind: 'entryLeft',
-          });
         store.dispatch({
           kind: 'namedViewPicked',
           tableKey,
@@ -6705,9 +6445,8 @@ export function SheetsPage({
             })
         : null,
       onOpenChange: onNamedViewsLayerOpenChange,
-      whatHasCaretAfter,
     }),
-    [store, mayNamedViewsChange, onNamedViewsLayerOpenChange, whatHasCaretAfter],
+    [store, mayNamedViewsChange, onNamedViewsLayerOpenChange],
   );
   let clearOwnFilters = React.useCallback(
     (of: OwnFiltersCleared['of'], choice: ChoiceMadeIn = NO_CHOSEN_IN) =>
@@ -6718,22 +6457,22 @@ export function SheetsPage({
       }),
     [dispatchToOwnFilterList],
   );
-  let clearOwnFiltersOfTable = React.useCallback<CellContextMenuProps['onOwnFilterRemoved']>(
-    (tableKey) =>
-      clearOwnFilters(
-        {
-          tableKey,
-        },
-        CHOSEN_IN_MENU,
-      ),
-    [clearOwnFilters],
-  );
   let clearOwnFiltersOfSheet = React.useCallback<OwnFilterBarViewProps['onCleared']>(
-    (sheetId) =>
-      clearOwnFilters({
-        sheetId,
-      }),
-    [clearOwnFilters],
+    (sheetId, tableKeyKept) => {
+      if (tableKeyKept === null)
+        return clearOwnFilters({
+          sheetId,
+        });
+      for (let { key: tableKey, sort } of store.ownFilters().get(sheetId) ?? []) {
+        if (tableKey === tableKeyKept) continue;
+        if (sort !== null) removeOwnSort(tableKey);
+        clearOwnFilters({
+          tableKey,
+        });
+      }
+      return;
+    },
+    [store, clearOwnFilters, removeOwnSort],
   );
   let isTableFormatKeptOffRef = React.useRef(false);
   let chooseFormatAsTable = React.useCallback<CellContextMenuProps['onFormatAsTableChosen']>(
@@ -6780,12 +6519,7 @@ export function SheetsPage({
       }),
     [store],
   );
-  let isFilterListLeftByPressRef = React.useRef(false);
-  let clearFilterListLeftByPress = React.useCallback(() => {
-    isFilterListLeftByPressRef.current = false;
-  }, []);
   const [filterListOpener, setFilterListOpener] = React.useState<FilterListOpener | null>(null);
-  let filterListOpenerElement = filterListOpener?.opener ?? null;
   let onFilterButtonPressed = React.useCallback(
     ({ tableKey, r, c, isOfFoundTable, isListOpen }: FilterButtonPressed) => {
       if (isListOpen && store.getView().ownFilterList !== null) return shutOwnFilterList();
@@ -6806,10 +6540,8 @@ export function SheetsPage({
       let chip = opener?.closest('li') ?? null;
       let { ownFilterList } = store.getView();
       if (chip !== null && ownFilterList?.tableKey === tableKey && ownFilterList.c === c) return shutOwnFilterList();
-      isFilterListLeftByPressRef.current = false;
       let rect = (chip ?? opener ?? cellsRef.current)?.getBoundingClientRect() ?? new DOMRect();
       setFilterListOpener({
-        opener,
         isChip: chip !== null,
         anchor: {
           getBoundingClientRect: () => rect,
@@ -6817,10 +6549,6 @@ export function SheetsPage({
         tableKey,
         c,
       });
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       askOwnFilterList(tableKey, c);
       store.lookOnceEventsAreFinished(() => {
         if (store.getView().ownFilterList === null) setFilterListOpener(null);
@@ -6830,10 +6558,6 @@ export function SheetsPage({
   );
   let onFilterListAct = React.useCallback<OwnFilterListActs>(
     (act) => {
-      if (act.kind === 'take') {
-        lastProgrammaticActMsRef.current = performance.now();
-        clicksSinceCaretMovedRef.current = 0;
-      }
       store.dispatch({
         kind: 'ownFilterListActedIn',
         act,
@@ -6843,8 +6567,6 @@ export function SheetsPage({
   );
   let chooseFilterListSort = React.useCallback(
     (direction: SortDirection) => {
-      lastProgrammaticActMsRef.current = performance.now();
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'ownFilterListSortChosen',
         direction,
@@ -6860,23 +6582,6 @@ export function SheetsPage({
   let forgetClosedFilterListOpener = React.useCallback(() => {
     if (store.getView().ownFilterList === null) setFilterListOpener(null);
   }, [store]);
-  let whatHasCaretAfterOwnFilterList = React.useCallback(() => {
-    let { rowsAskedFor: latestRowsAskedFor, ownFilterList } = store.getView();
-    return whatHasCaretAfterFilterList({
-      opener: filterListOpenerElement?.isConnected === true ? filterListOpenerElement : null,
-      isOtherCardOpen: latestRowsAskedFor !== null || ownFilterList !== null,
-      isLeftByPress: isFilterListLeftByPressRef.current,
-      otherwise: whatHasCaretAfterLayer,
-    });
-  }, [store, filterListOpenerElement, whatHasCaretAfterLayer]);
-  let chooseFigure = React.useCallback<CellContextMenuProps['onFigureChosen']>(
-    (figure) =>
-      store.dispatch({
-        kind: 'figureChosen',
-        figure,
-      }),
-    [store],
-  );
   let onPartKeyDown = React.useCallback(
     (event: React.KeyboardEvent<Element>, part: PagePart, layer: HeldBackLayer | null, cellsTarget: HTMLElement | null = null) => {
       let key = normalizedKeyEvent(event);
@@ -6953,35 +6658,27 @@ export function SheetsPage({
       isFocusingFieldRef.current = false;
     }
   }, [store, isPageLeftWithoutPointer, blurQuietly]);
-  let askAllFunctions = React.useCallback(
-    (
-      { detail }: Pick<React.MouseEvent, 'detail'> = {
-        detail: 0,
-      },
-    ) => {
-      if (detail > 1) return;
-      let hasCaretLeft = watchCaretLeaving();
-      store.onceEventsAreFinished(() => {
-        if (hasCaretLeft()) return;
-        let { mode: latestMode } = store.getView();
-        if (latestMode.kind === 'editing' && !isFormulaText(latestMode.text))
-          store.dispatch({
-            kind: 'entryLeft',
-          });
+  let askAllFunctions = React.useCallback(() => {
+    let hasCaretLeft = watchCaretLeaving();
+    store.onceEventsAreFinished(() => {
+      if (hasCaretLeft()) return;
+      let { mode: latestMode } = store.getView();
+      if (latestMode.kind === 'editing' && !isFormulaText(latestMode.text))
         store.dispatch({
-          kind: 'allFunctionsAskedFor',
+          kind: 'entryLeft',
         });
-        store.lookOnceEventsAreFinished(() => {
-          if (hasCaretLeft()) return;
-          ReactDOM.flushSync(() => {
-            return;
-          });
-          returnFocusToEntry();
-        });
+      store.dispatch({
+        kind: 'allFunctionsAskedFor',
       });
-    },
-    [store, returnFocusToEntry, watchCaretLeaving],
-  );
+      store.lookOnceEventsAreFinished(() => {
+        if (hasCaretLeft()) return;
+        ReactDOM.flushSync(() => {
+          return;
+        });
+        returnFocusToEntry();
+      });
+    });
+  }, [store, returnFocusToEntry, watchCaretLeaving]);
   let onFunctionsButtonKeyDown = React.useCallback(
     (event: React.KeyboardEvent<HTMLSpanElement>) => {
       tabIntoFormulaBar(event, 'functionsButton');
@@ -7049,13 +6746,46 @@ export function SheetsPage({
     },
     [onPartKeyDown, onToolsKeyDownForCells],
   );
+  let onChangesBarKeyDown = React.useCallback(
+    (event: React.KeyboardEvent) => {
+      onPartKeyDown(event, 'changesBar', null);
+      onToolsKeyDownForCells(event, null, null);
+    },
+    [onPartKeyDown, onToolsKeyDownForCells],
+  );
+  let changesBarActs = React.useMemo(
+    () => ({
+      onReset: ({ key }: ScenarioRowShared) =>
+        store.dispatch({
+          kind: 'changeInInteractiveResetChosen',
+          keyOfChange: key,
+          ...newInteractiveSitting(),
+        }),
+      onUndone: () =>
+        store.dispatch({
+          kind: 'reversalInInteractiveAsked',
+          reversal: 'undoOfAll',
+        }),
+      onGoneTo: ({ cell: { sheetId, address } }: ScenarioRowShared) => {
+        store.dispatch({
+          kind: 'cellsLinkedTo',
+          place: {
+            sheetId,
+            ranges: [address],
+          },
+        });
+        focusCaret();
+      },
+      onSaved: () =>
+        store.dispatch({
+          kind: 'interactiveSaveAsDefaultChosen',
+        }),
+    }),
+    [store, focusCaret],
+  );
   let updatePivotTableOutOfDate = React.useCallback(() => {
-    let { pivotTableOutOfDate: outOfDate, mode: latestMode } = store.getView();
+    let { pivotTableOutOfDate: outOfDate } = store.getView();
     if (outOfDate === null) return;
-    if (latestMode.kind === 'editing')
-      store.dispatch({
-        kind: 'entryLeft',
-      });
     let { at: of, isTableClear } = outOfDate;
     store.dispatch(
       isTableClear
@@ -7080,10 +6810,6 @@ export function SheetsPage({
   );
   let connectedTableActs = React.useMemo(() => {
     let act = (kind: 'refreshAsked' | 'refusalOfRefreshSentAway' | 'sourcePaneToggled') => {
-      if (store.getView().mode.kind === 'editing')
-        store.dispatch({
-          kind: 'entryLeft',
-        });
       store.dispatch({
         kind,
       });
@@ -7107,12 +6833,15 @@ export function SheetsPage({
   let { connectedTableBar } = view;
   let isRefreshOfferedNow =
     React.useSyncExternalStore(isRefreshOffered.onChanged, isRefreshOffered.now, isRefreshOffered.now) && view.viewOnlyBecause === null;
+  let areTablesAwaited = (connectedTableBar?.tablesAwaited ?? null) !== null;
+  let haveTablesBeenAwaitedLong = useIsTrueForVisibleMs(areTablesAwaited, VIEW_SETTLE_MS);
+  let isConnectedTableStandSaid = !areTablesAwaited || connectedTableBar?.stands.kind !== 'loadingRows' || haveTablesBeenAwaitedLong;
   let connectedTableStandsWords = React.useMemo(
     () =>
       connectedTableBar === null
         ? []
         : connectedTableStandsWordParts(
-            connectedTableBar.isLoading && !connectedTableBar.hasBeenFetched
+            connectedTableBar.stands.kind === 'refreshing' && !connectedTableBar.hasBeenFetched
               ? {
                   kind: 'loadingRows',
                 }
@@ -7128,7 +6857,7 @@ export function SheetsPage({
   );
   let onSidePaneKeyDown = React.useCallback<ConditionalFormattingPaneProps['onKeyDownInPane']>(
     (event) => {
-      if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+      if (isAddressComposing(event.nativeEvent)) return;
       let isToCells = focusMoveOfKey(normalizedKeyEvent(event)) === 'cells' && !isKeyForLayer(event, null);
       let { conditionalFormats: latestConditionalFormats, isCommentModeOn } = store.getView();
       if (isToCells && latestConditionalFormats?.doesEscapeStepBack === true) {
@@ -7153,17 +6882,16 @@ export function SheetsPage({
     [store, onPartKeyDown, onToolsKeyDownForCells, isKeyForLayer, shutSidePane, getLastFocusedByKey, getTypingTargetElement],
   );
   let onViewToolsKeyDown = React.useCallback(
-    (event: React.KeyboardEvent<HTMLDivElement>) => {
+    (event: React.KeyboardEvent<HTMLDivElement>, part: PagePart) => {
       tabIntoFormulaBar(event, 'viewTools');
-      onPartKeyDown(event, viewToolsRef.current === null ? 'sheets' : 'viewTools', 'ofZoom');
+      onPartKeyDown(event, part, 'ofZoom');
       if (!isAltShortcutKey(event)) onToolsKeyDownForCells(event, 'ofZoom', 'showOrHideFormulas');
     },
     [onPartKeyDown, onToolsKeyDownForCells, tabIntoFormulaBar],
   );
   let chooseCellFormat = React.useCallback(
     (choice: FormatCommand) => {
-      if ('patternToType' in choice) leaveEntryIfEditing();
-      else if (isFormatChoiceKeepingEntrySelection(choice)) leaveEntryKeepingSelection();
+      if (isFormatChoiceKeepingEntrySelection(choice)) leaveEntryKeepingSelection();
       if ('toggle' in choice) giveEntryBoxToFormat(store, entryFieldRefs);
       if ('list' in choice) giveEntryBoxOfItsOwn(store, entryFieldRefs);
       store.dispatch({
@@ -7174,20 +6902,13 @@ export function SheetsPage({
       });
       returnFocusIfOnBody();
     },
-    [store, entryFieldRefs, leaveEntryIfEditing, leaveEntryKeepingSelection, returnFocusIfOnBody],
+    [store, entryFieldRefs, leaveEntryKeepingSelection, returnFocusIfOnBody],
   );
   let chooseCellFormatAtFoot = React.useCallback<FormattingToolbarProps['onFormatChosen']>(
     (choice) => {
       chooseCellFormat(choice);
     },
     [chooseCellFormat],
-  );
-  let askSheetMenu = React.useCallback<FormattingToolbarProps['onSheetMenuAsked']>(
-    (button, isByKey) => {
-      leaveEntryIfEditing();
-      askContextBarMenu(button, isByKey);
-    },
-    [leaveEntryIfEditing, askContextBarMenu],
   );
   let insertCellControlFromToolbar = React.useCallback<FormattingToolbarProps['onInsertChosen']>(
     (control) =>
@@ -7211,12 +6932,6 @@ export function SheetsPage({
     },
     [store, makeContextBarMenuHandlers],
   );
-  let askSortPaneFromToolbar = React.useCallback(
-    (of: SortPaneAsked['of']) => {
-      askSortPane(of);
-    },
-    [askSortPane],
-  );
   let { conditionalFormats } = view;
   let conditionalFormatsInMenu = conditionalFormats?.drawnAs === 'menu' ? conditionalFormats : null;
   let suggestRulesInMenu = React.useCallback(() => {
@@ -7232,110 +6947,33 @@ export function SheetsPage({
     },
     [onConditionalFormatsAct],
   );
-  let askForCommands = React.useCallback<CellContextMenuProps['askForCommands']>(
-    (words, options, signal) => {
-      menuAtBeforeCloseRef.current = store.getView().menu?.at ?? null;
-      let answer = store.askForCommands(words, options, signal);
-      pendingBlurRef.current = answer;
-      let forgetAnswer = () => {
-        if (pendingBlurRef.current === answer) pendingBlurRef.current = null;
-      };
-      answer.then(forgetAnswer, forgetAnswer);
-      signal.addEventListener('abort', forgetAnswer, {
-        once: true,
-      });
-      if (signal.aborted) forgetAnswer();
-      return answer;
-    },
-    [store],
-  );
-  let askRuleInMenu = React.useCallback<CellContextMenuProps['onRuleAskedInWords']>(
-    (words) => {
-      let menuAtBeforeClose = menuAtBeforeCloseRef.current;
-      if (menuAtBeforeClose !== null)
-        store.dispatch({
-          kind: 'ruleAskedInMenu',
-          words,
-          menuAt: menuAtBeforeClose,
-        });
-    },
-    [store],
-  );
-  let letGoOfRuleInMenu = React.useCallback(() => {
-    store.dispatch({
-      kind: 'ruleInMenuLetGo',
-    });
-    suggestRulesInMenu();
-  }, [store, suggestRulesInMenu]);
-  let pointAtRuleSuggestion = React.useCallback<CellContextMenuProps['onSuggestedRulePointedAt']>(
-    (rules) =>
-      onConditionalFormatsAct({
-        kind: 'pointAtSuggestion',
-        rules,
-      }),
-    [onConditionalFormatsAct],
-  );
-  let takeRuleSuggestion = React.useCallback<CellContextMenuProps['onSuggestedRuleTaken']>(
-    (rules) =>
-      onConditionalFormatsAct({
-        kind: 'takeSuggestion',
-        rules,
-      }),
-    [onConditionalFormatsAct],
-  );
-  let startOrShowRules = React.useCallback<CellContextMenuProps['onRulesAsked']>(
-    (choice) =>
-      onConditionalFormatsAct({
-        kind: choice === 'newRule' ? 'startRule' : 'showInPane',
-      }),
-    [onConditionalFormatsAct],
-  );
-  let keepRulesOffer = React.useCallback(
-    () =>
-      onConditionalFormatsAct({
-        kind: 'keepOffer',
-      }),
-    [onConditionalFormatsAct],
-  );
-  let stepBackInRules = React.useCallback(
-    () =>
-      onConditionalFormatsAct({
-        kind: 'stepBack',
-      }),
-    [onConditionalFormatsAct],
-  );
   let chooseBorders = React.useCallback(
-    (choice: BorderChoice, pen?: Partial<BorderLine>) =>
+    (choice: BorderChoice) =>
       store.dispatch({
         kind: 'bordersChosen',
         choice,
-        ...(pen !== undefined && {
-          pen,
-        }),
       }),
     [store],
   );
   let chooseMergeChange = React.useCallback<FormattingToolbarProps['onMergeChangeChosen']>(
     (change) => {
-      leaveEntryIfEditing();
       store.dispatch({
         kind: 'mergeChangeChosenInToolbar',
         change,
       });
       returnFocusIfOnBody();
     },
-    [store, leaveEntryIfEditing, returnFocusIfOnBody],
+    [store, returnFocusIfOnBody],
   );
   let setCheckboxesInToolbar = React.useCallback<FormattingToolbarProps['onCheckboxesSet']>(
     (isChecking) => {
-      leaveEntryIfEditing();
       store.dispatch({
         kind: 'checkboxesSetInToolbar',
         isChecking,
       });
       returnFocusIfOnBody();
     },
-    [store, leaveEntryIfEditing, returnFocusIfOnBody],
+    [store, returnFocusIfOnBody],
   );
   let setCheckboxesOfCellTypes = React.useCallback(
     (isChecking: boolean) => {
@@ -7349,7 +6987,6 @@ export function SheetsPage({
   );
   let chooseSheetChangeInToolbar = React.useCallback<FormattingToolbarProps['onSheetChangeChosen']>(
     (change) => {
-      leaveEntryIfEditing();
       store.dispatch({
         kind: 'sheetChangeChosen',
         change,
@@ -7362,8 +6999,14 @@ export function SheetsPage({
       });
       returnFocusIfOnBody();
     },
-    [store, leaveEntryIfEditing, returnFocusIfOnBody],
+    [store, returnFocusIfOnBody],
   );
+  let askSortOfSheet = React.useCallback(() => {
+    store.dispatch({
+      kind: 'sortPaneAsked',
+      of: 'sheet',
+    });
+  }, [store]);
   let actOnRowsAskedFor = React.useCallback<SortFilterCardListProps['onAct']>(
     (act) => {
       if (act.kind !== 'take' && act.kind !== 'takeAnswer' && act.kind !== 'takeNamedView')
@@ -7397,7 +7040,6 @@ export function SheetsPage({
   }, [store]);
   let chooseFigureInToolbar = React.useCallback<FormattingToolbarProps['onFigureChosen']>(
     (figure) => {
-      leaveEntryIfEditing();
       store.dispatch({
         kind: 'figureChosen',
         figure,
@@ -7405,7 +7047,7 @@ export function SheetsPage({
       });
       returnFocusIfOnBody();
     },
-    [store, leaveEntryIfEditing, returnFocusIfOnBody],
+    [store, returnFocusIfOnBody],
   );
   let toggleSidePane = React.useCallback(() => {
     store.dispatch({
@@ -7434,7 +7076,7 @@ export function SheetsPage({
       }),
     [store],
   );
-  let chooseCellFormatInMenu = React.useCallback<CellContextMenuProps['onFormatChosen']>(
+  let chooseCellFormatInMenu = React.useCallback<CellControlInsertCalls['onFormatChosen']>(
     (choice) =>
       store.dispatch({
         kind: 'cellFormatChosen',
@@ -7454,8 +7096,6 @@ export function SheetsPage({
   );
   let choosePeopleListRow = React.useCallback<PeopleListProps['onRowChosen']>(
     (row) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = performance.now();
       store.dispatch({
         kind: 'peopleListRowChosen',
         row,
@@ -7464,9 +7104,7 @@ export function SheetsPage({
     [store],
   );
   let pressWordsOffered = React.useCallback<WordsOfferedButtonProps['onPressed']>(
-    ({ cellId, typed, offered }, pressedAt) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = pressedAt;
+    ({ cellId, typed, offered }) => {
       store.dispatch({
         kind: 'wordsOfferedPressed',
         cellId,
@@ -7486,7 +7124,6 @@ export function SheetsPage({
   );
   let askCardOfOption = React.useCallback<DropdownListUnderCellProps['onCardOfOptionAsked']>(
     (optionId) => {
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'cardOfOptionAsked',
         optionId,
@@ -7524,29 +7161,16 @@ export function SheetsPage({
     [dispatchThenNoteChange],
   );
   let focusKeptOnListRowRef = React.useRef<Element | null>(null);
-  let giveCaretBackToCells = React.useCallback(
-    () =>
-      getTypingTargetElement()?.focus({
-        preventScroll: true,
-      }),
-    [getTypingTargetElement],
-  );
   let isAnythingOpenUnderCell = view.openUnderCell !== null;
   React.useLayoutEffect(() => {
     let row = focusKeptOnListRowRef.current;
     if (row === null || (row.isConnected && isAnythingOpenUnderCell)) return;
     focusKeptOnListRowRef.current = null;
     let { activeElement, body } = row.ownerDocument;
-    let caretTarget = activeElement === row || activeElement === body ? whatHasCaretAfter() : false;
-    if (caretTarget !== false)
-      caretTarget.focus({
-        preventScroll: true,
-      });
+    if (activeElement === row || activeElement === body) giveCaretAfterClose();
   });
   let chooseCardRow = React.useCallback<DropdownListUnderCellProps['onCardRowChosen']>(
     (row) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = performance.now();
       store.dispatch({
         kind: 'cardRowChosen',
         row,
@@ -7565,7 +7189,6 @@ export function SheetsPage({
     (event) => {
       if (event.target instanceof Node && cellsRef.current?.contains(event.target) === true) return;
       if (event.target === formulaBarRef.current) return;
-      clicksSinceCaretMovedRef.current = 0;
       store.dispatch({
         kind: 'peopleListShut',
       });
@@ -7574,8 +7197,6 @@ export function SheetsPage({
   );
   let chooseTimeListRow = React.useCallback<TimeListPopupProps['onRowChosen']>(
     (row) => {
-      clicksSinceCaretMovedRef.current = 0;
-      lastProgrammaticActMsRef.current = performance.now();
       store.dispatch({
         kind: 'timeListRowChosen',
         row,
@@ -7593,7 +7214,6 @@ export function SheetsPage({
   );
   let onTimeListBlur = React.useCallback<TimeListPopupProps['onShut']>(
     (event) => {
-      clicksSinceCaretMovedRef.current = 0;
       if (!(event.target instanceof Node && cellsRef.current?.contains(event.target) === true))
         store.dispatch({
           kind: 'timeListShut',
@@ -7603,16 +7223,6 @@ export function SheetsPage({
   );
   let dispatchFromEntryHelper = React.useCallback(
     (event: PageEvent) => {
-      if (
-        event.kind === 'functionListRowChosen' ||
-        event.kind === 'formulaOfferRowChosen' ||
-        event.kind === 'wordsOfFormulaAskedBack' ||
-        event.kind === 'formulaOfAgentKept' ||
-        event.kind === 'formulaAskStopped'
-      ) {
-        clicksSinceCaretMovedRef.current = 0;
-        lastProgrammaticActMsRef.current = performance.now();
-      }
       if (!(event.kind === 'entryCaretMoved' && !isFormulaText(event.text) && store.getView().grid.editorLooks === undefined)) store.dispatch(event);
     },
     [store],
@@ -7659,6 +7269,7 @@ export function SheetsPage({
           : eventToSend,
       );
       if (event.kind === 'sheetListShut' || event.kind === 'sheetListOpened') return;
+      if (event.kind === 'changedSheetSeen') return;
       store.onceEventsAreFinished(() => {
         let formulaBar = formulaBarRef.current;
         if (formulaBar !== null && formulaBar === formulaBar.ownerDocument.activeElement && store.getView().mode.kind === 'navigating') focusCaret();
@@ -7674,22 +7285,17 @@ export function SheetsPage({
   );
   let closeToastIfFocusLeft = () => {
     let active = cellsRef.current?.ownerDocument.activeElement;
-    if (isFocusOutsideSearchOrErrors(active)) refocusTypingTarget();
+    if (isFocusOutsideSearchOrErrors(active) && !isCaretLeftForComment()) refocusTypingTarget();
   };
   let closeToastIfInsideUnpinned = () => {
     let doc = cellsRef.current?.ownerDocument;
-    if (doc?.hasFocus() === true && isInsideUnpinnedToast(doc.activeElement)) refocusTypingTarget();
+    if (doc?.hasFocus() !== true || !isInsideUnpinnedToast(doc.activeElement)) return;
+    if (!isCaretLeftForComment()) refocusTypingTarget();
   };
-  let dispatchFileImport = React.useCallback(
-    (event: PageEvent) => {
-      for (let eventBefore of EVENTS_BEFORE_FILE_IMPORT) store.dispatch(eventBefore);
-      store.dispatch(event);
-    },
-    [store],
-  );
   let importFilePicker = useImportFilePicker({
     mostBytes: view.mostBytesOfAFileToImport,
-    dispatch: dispatchFileImport,
+    locale,
+    dispatch: store.dispatch,
   });
   let { choose: chooseFileToImport, takeDropped: takeDroppedFile, forget: forgetFileToImport } = importFilePicker;
   let dropImport = React.useCallback(() => {
@@ -7727,32 +7333,40 @@ export function SheetsPage({
     shell.offerImport((isByKey) => {
       if (isModalOpen(store.getView())) return;
       scrollGesture.begin();
-      dispatchFileImport({
+      store.dispatch({
         kind: 'importAskedByHost',
         isByKey,
       });
     });
     return () => shell.offerImport(null);
-  }, [shell, store, dispatchFileImport, canImportFile, scrollGesture]);
+  }, [shell, store, canImportFile, scrollGesture]);
   let askFilesForAgent = React.useCallback<SheetPickerProps['onFileForAgentChosen']>(
     (source) => {
       const doc = cellsRef.current?.ownerDocument;
       if (doc?.hasFocus() === false) doc.defaultView?.focus();
       filesForAgent.ask(source);
-      clicksSinceCaretMovedRef.current = 0;
     },
     [filesForAgent],
   );
   let takeDroppedImport = React.useCallback(
     (file: FileOrWhyNotRead) => {
+      if (file instanceof File && isUnimportableFile(file)) {
+        forgetFileToImport();
+        store.dispatch({
+          kind: 'fileToImportNotRead',
+          why: 'notText',
+          isTableByName: false,
+        });
+        return;
+      }
       if (!(file instanceof File && isExcelFileName(file) && filesForAgent.offered().includes('computer'))) return takeDroppedFile(file);
       forgetFileToImport();
-      dispatchFileImport({
+      store.dispatch({
         kind: 'fileToImportNotRead',
         why: 'excelFileDropped',
       });
     },
-    [filesForAgent, dispatchFileImport, takeDroppedFile, forgetFileToImport],
+    [store, filesForAgent, takeDroppedFile, forgetFileToImport],
   );
   let chooseImportFile = React.useCallback<SheetPickerProps['onImportChosen']>(
     (choices) => {
@@ -7769,8 +7383,7 @@ export function SheetsPage({
   );
   let cellsAddedToChat = React.useMemo(() => trackCellsAddedToChat(chatWithAgent), [chatWithAgent]);
   let askForRulesInChat = React.useCallback(
-    (words: string) => (
-      (lastProgrammaticActMsRef.current = performance.now()),
+    (words: string) =>
       askAgentForRulesInChat(store, cellsAddedToChat, words).then((isAsked) => {
         let conditionalFormats = store.getView().conditionalFormats;
         if (isAsked && conditionalFormats?.drawnAs === 'card' && conditionalFormats.isAskBeyondRules)
@@ -7780,13 +7393,11 @@ export function SheetsPage({
             isOpen: false,
           });
         return isAsked;
-      })
-    ),
+      }),
     [store, cellsAddedToChat],
   );
   let askForNumberFormatInChat = React.useCallback(
     (words: string) => {
-      lastProgrammaticActMsRef.current = performance.now();
       let cells = store.getView().selectionByAddress;
       askAgentInWords(store, cellsAddedToChat, {
         words,
@@ -7826,6 +7437,7 @@ export function SheetsPage({
   let isRuleEditorOpen = view.conditionalFormats !== null && view.conditionalFormats.editor !== null;
   let isChartMenuOpen = view.contextBarMenu === 'chart';
   let isConnectedTableWayOutAsk = connectedTableBar?.wayOut === 'askAgent';
+  let isSourcePaneOpen = view.sourcePane !== null;
   let isPeopleListOpen = view.peopleList !== null;
   React.useEffect(() => {
     if (
@@ -7835,6 +7447,7 @@ export function SheetsPage({
         isChartMenuOpen ||
         isRuleEditorOpen ||
         isConnectedTableWayOutAsk ||
+        isSourcePaneOpen ||
         (isPeopleListOpen && !chatWithAgent.isKeptFromLeaving())) &&
       !areWaysInToComeSoon
     )
@@ -7847,9 +7460,12 @@ export function SheetsPage({
     isChartMenuOpen,
     isRuleEditorOpen,
     isConnectedTableWayOutAsk,
+    isSourcePaneOpen,
     isPeopleListOpen,
     areWaysInToComeSoon,
   ]);
+  let isEventUnfinishedNow = () => store.isEventUnfinished();
+  let isRangeAskedOfAgent = rangeAskedOfAgent(view, React.useSyncExternalStore(store.subscribe, isEventUnfinishedNow, isEventUnfinishedNow));
   let askAgentToFixAfterEdit = React.useCallback(
     () => askAgentToFixOfferedErrors(store, cellsAddedToChat, 'afterEdit'),
     [store, cellsAddedToChat],
@@ -7868,13 +7484,11 @@ export function SheetsPage({
   let [pressForFixesTracker] = React.useState(createPressForFixesTracker);
   React.useEffect(() => pressForFixesTracker.forget, [pressForFixesTracker]);
   let onFixesAct = React.useCallback(
-    (act: FixesAct, howActBegan?: HowActBegan) => {
+    (act: FixesAct) => {
       if (act !== 'asked')
         return store.dispatch({
           kind: act === 'kept' ? 'fixesKept' : 'fixesEnded',
-          ...howActBegan,
         });
-      if (store.isEventUnfinished()) return;
       pressForFixesTracker.note(cellsRef.current?.ownerDocument.defaultView ?? null);
       return store.dispatch({
         kind: 'fixesInPlaceAsked',
@@ -7884,11 +7498,12 @@ export function SheetsPage({
   );
   let returnFocusAfterErrorsNotice = React.useCallback(() => {
     if (cellsRef.current?.ownerDocument.hasFocus() !== true) return;
-    let caretAfter = whatHasCaretAfterMenu();
-    (caretAfter === false ? getTypingTargetElement() : caretAfter)?.focus({
+    if (isCaretLeftForComment()) return;
+    if (whatHasCaretAfter() === cellEditorRef.current) markZoomSettling();
+    getTypingTargetElement()?.focus({
       preventScroll: true,
     });
-  }, [whatHasCaretAfterMenu, getTypingTargetElement]);
+  }, [whatHasCaretAfter, markZoomSettling, getTypingTargetElement, isCaretLeftForComment]);
   let onErrorsNoticeKeyDown = React.useCallback(
     (event: React.KeyboardEvent<Element>) => {
       if ((event.ctrlKey || event.metaKey || event.altKey) && event.key === 'Escape') return;
@@ -7906,6 +7521,20 @@ export function SheetsPage({
     (event: React.KeyboardEvent<Element>) => onPartKeyDown(event, 'guide', null),
     [onPartKeyDown],
   );
+  let { shut: shutGuide, noteKeyboardInGuide } = walkthrough;
+  let guideWayToCells = React.useMemo(
+    () => ({
+      shut: shutGuide,
+      onKeyDown(event: React.KeyboardEvent<Element>) {
+        if (event.key !== 'Tab' || event.ctrlKey || event.metaKey || event.altKey) onPartKeyDown(event, 'guideCard', null);
+        else if (moveCaretFromCells('guideCard', event.shiftKey ? -1 : 1)) event.preventDefault();
+      },
+      giveCaretOn: () => void moveCaretTo('guideCard', 1),
+      giveCaretBack: returnFocusAfterErrorsNotice,
+      noteKeyboardInGuide,
+    }),
+    [shutGuide, onPartKeyDown, moveCaretTo, moveCaretFromCells, returnFocusAfterErrorsNotice, noteKeyboardInGuide],
+  );
   let shownSheetNumber = React.useCallback(
     () => store.getView().listedSheets.findIndex(({ isShown }) => isShown) + 1,
     [store],
@@ -7915,12 +7544,16 @@ export function SheetsPage({
     [chatWithAgent, shownSheetNumber],
   );
   let openChatAboutRefresh = React.useCallback(() => {
-    let { connectedTableBar: bar, hasUnsavedEdits } = store.getView();
+    let { connectedTableBar: bar, hasUnsavedEdits, listedSheets } = store.getView();
     let stands = bar?.stands;
     if (stands?.kind !== 'refused' || hasUnsavedEdits || store.isEventUnfinished()) return;
     let label = connectedTableMessages.connectedTable();
-    chatWithAgent.openAboutRefresh(label, stands.why, shownSheetNumber());
-  }, [store, chatWithAgent, shownSheetNumber]);
+    chatWithAgent.openAboutRefresh(label, stands.why, listedSheets.findIndex(({ sheetId }) => sheetId === bar?.sheetId) + 1);
+  }, [store, chatWithAgent]);
+  let openChatToChangeConnectedTable = React.useCallback(
+    () => void chatWithAgent.openToChangeConnectedTable(connectedTableMessages.connectedTable(), shownSheetNumber()),
+    [chatWithAgent, shownSheetNumber],
+  );
   let [chartMaking, setChartMaking] = React.useState<ChartMaking | null>(null);
   let openChatAboutChart = React.useCallback(
     (chart: string) => {
@@ -7979,6 +7612,11 @@ export function SheetsPage({
     [chatWithAgent, store],
   );
   let isChatToBeHadOrWas = isChatToBeHad ?? wasChatToBeHad;
+  let openChatToConnectData = React.useCallback(
+    () => void chatWithAgent.openToConnectData(connectedTableMessages.connectData()),
+    [chatWithAgent],
+  );
+  let askToConnectData = isRefreshOfferedNow && isChatToBeHadOrWas ? openChatToConnectData : null;
   let canAskInChatAboutRules = isChatToBeHadOrWas && view.selectionByAddress !== null;
   let conditionalFormatsCard = React.useMemo(
     () =>
@@ -8008,7 +7646,6 @@ export function SheetsPage({
     let errorsAtOpening = store.getView().errorsAtOpening;
     if (errorsAtOpening === null || isAskingFixesAtOpeningRef.current) return;
     if (isInPlace) {
-      if (store.isEventUnfinished()) return;
       pressForFixesTracker.note(cellsRef.current?.ownerDocument.defaultView ?? null);
       store.dispatch({
         kind: 'fixesOfErrorsAtOpeningAsked',
@@ -8043,11 +7680,20 @@ export function SheetsPage({
     (mayAskToFix) => void askAgentAboutSelection(cellsAddedToChat, store, mayAskToFix),
     [cellsAddedToChat, store],
   );
-  let askFixFromCellMenu = React.useCallback(() => askFixFromMenu(store, closeMenu), [store, closeMenu]);
+  let askAgentOfTableSelection = (ask: AskOfSelectedRecords) =>
+    void askAgentOfSelection(
+      {
+        ...chatWithAgent,
+        ...cellsAddedToChat,
+      },
+      store,
+      ask,
+    );
+  let askFixFromCellMenu = React.useCallback(() => askFixOfCellShut(store, closeMenu), [store, closeMenu]);
   let askFixesOfSelectedCells = React.useCallback(() => {
     let errorsAtOpening = store.getView().errorsAtOpening;
     pressForFixesTracker.note(cellsRef.current?.ownerDocument.defaultView ?? null);
-    if (!askFixesOfSelectedCellsFromMenu(store, closeMenu)) return pressForFixesTracker.forget();
+    askFixesOfSelection(store, closeMenu);
     store.lookOnceEventsAreFinished(() => {
       if (errorsAtOpening !== null && store.getView().errorsAtOpening?.sheetId !== errorsAtOpening.sheetId)
         noteErrorsKnownOf(errorsAtOpening.sheetId, errorsAtOpening.count);
@@ -8086,6 +7732,28 @@ export function SheetsPage({
     () => (addedChartOnCard === null ? undoOfferShown : undoOfferOfChartAdded(addedChartOnCard)),
     [addedChartOnCard, undoOfferShown],
   );
+  let isAnyUndoOfferUp = undoOfferOnCard !== null || view.doneByAgent?.isCardUp === true;
+  let isUndoOfferLingering = useLingeringValue(isAnyUndoOfferUp || null) !== null;
+  let pageOfBars = React.useCallback(() => overGridRef.current?.parentElement ?? null, []);
+  let canBarsGoAway = () => {
+    let latestView = store.getView();
+    return (
+      isPhoneWide() &&
+      latestView.mode.kind !== 'editing' &&
+      latestView.contextBarMenu === null &&
+      !latestView.isAgentWorking &&
+      !isAnyLayerHeldBack &&
+      !isSidePaneDrawn &&
+      !isWalkthroughOn &&
+      !isUndoOfferLingering &&
+      footNotice === null &&
+      versionLook === null &&
+      !areTabsAway &&
+      getKeyboardInset() === 0 &&
+      getBottomSafeAreaInset() === 0
+    );
+  };
+  let barsPulledByFinger = useBarsPulledByFinger(pageOfBars, canBarsGoAway);
   let isPlainUndoOfferShown = addedChartOnCard === null && undoOfferShown?.taken === 'undoOfferTaken';
   let takeUndoOfferShown = () => {
     if (undoOfferShown !== null)
@@ -8183,7 +7851,6 @@ export function SheetsPage({
   let isChartWritingLeftSheetRef = React.useRef(false);
   let isChartBeingPlacedRef = React.useRef(false);
   let [chartAskFault, setChartAskFault] = React.useState<ChartAskFault | null>(null);
-  let [isLastAskNotToBeRepeated, setIsLastAskNotToBeRepeated] = React.useState(false);
   let [chartAskTyped, setChartAskTyped] = React.useState('');
   let [isChartKindAsked, setIsChartKindAsked] = React.useState(false);
   let [wasChartMenuOpen, setWasChartMenuOpen] = React.useState(isChartMenuOpen);
@@ -8198,10 +7865,9 @@ export function SheetsPage({
       let latestView = store.getView();
       let chartMenuOpensBefore = chartMenuOpenCountRef.current;
       let isByRow = words === '';
-      let cellsForChart = (isByRow ? null : store.tablesForChartByAgent()) ?? store.cellsForChartByAgent();
-      let heldCells = cellsForChart !== null && 'held' in cellsForChart ? cellsForChart : null;
+      let heldCells = isByRow ? store.cellsForChartByAgent() : null;
       let isSingleCell = heldCells !== null && isSingleCellSample(heldCells) && latestView.selectionSeen.cellsAre !== 'number';
-      if (cellsForChart === null || (isSingleCell && isByRow)) {
+      if (isByRow && (heldCells === null || isSingleCell)) {
         setChartAskFault({
           why: 'forChat',
           wasByRow: isByRow,
@@ -8216,7 +7882,6 @@ export function SheetsPage({
       setIsChartKindAsked(chartKind !== 'any');
       setChartMaking(awaited);
       setChartAskFault(null);
-      setIsLastAskNotToBeRepeated(false);
       setChartBeingWritten({
         asked: chartCaptionOrName(chartKind, words),
         sheetId: shownSheetIdOf(latestView),
@@ -8253,6 +7918,7 @@ export function SheetsPage({
             nodeId,
             name: chartName,
             cells,
+            onSheet: sheetId,
             at: placeAtPerson?.cell ?? null,
           })
           .finally(() => {
@@ -8261,24 +7927,28 @@ export function SheetsPage({
       };
       let program = STOCK_CHART_PROGRAMS[chartKind === 'any' ? 'bar' : chartKind];
       let [agent, mostUnitsOfAsked] = [chartsWrittenByAgent, mostAskedUnitsWithKind()];
-      let outcome = await (() => {
+      let outcome = await (async () => {
         let asked = askWordsOfKind(chartKind, words);
-        if (!('held' in cellsForChart))
+        if (heldCells === null) {
+          let tablesForChart = await store.tablesOfEverySheetForChartByAgent();
+          if (chartWritingGivenUpNthRef.current >= nth) return 'stopped';
+          if (tablesForChart === null) return 'forChat';
           return insertChartWrittenForTables(
             {
               agent,
-              add: (nodeId: string, tableId: string) => addChart(nodeId, cellsForChart.heldOf(tableId)),
+              add: (nodeId: string, tableId: string) => addChart(nodeId, tablesForChart.heldOf(tableId)),
             },
             {
               program,
-              tables: cellsForChart.tables,
+              sheets: tablesForChart.sheets,
             },
             {
               asked,
               mostUnitsOfAsked,
             },
           );
-        let { held, ...chartCells } = cellsForChart;
+        }
+        let { held, ...chartCells } = heldCells;
         return insertChartWrittenByAgent(
           {
             agent,
@@ -8308,7 +7978,6 @@ export function SheetsPage({
               }
             : null,
       });
-      setIsLastAskNotToBeRepeated(outcome === 'full');
       mayTakeCaretFromBarRef.current = isChartMenuOpenNow;
       let settled = chartMakingOutcome(outcome, isChartMenuOpenNow, isChartWritingLeftSheetRef.current);
       if (outcome === 'noAgent') {
@@ -8386,7 +8055,6 @@ export function SheetsPage({
       if (selection === null) return ['waiting', 'page'];
       let chartMenuOpensBefore = chartMenuOpenCountRef.current;
       let isChartMenuOpenNow = store.getView().contextBarMenu === 'chart';
-      lastProgrammaticActMsRef.current = performance.now();
       let askWords = cleanAskWords(words);
       let isByPageFirst = isChartMadeByPage(store.getView().chartsOnOffer[0], isChartWritingOn);
       let pageOutcome = isByPageFirst ? await makeChartByPage(chartKind, askWords) : null;
@@ -8395,7 +8063,8 @@ export function SheetsPage({
         return ['refused', 'page'];
       }
       let whyNothing = pageOutcome === null ? store.whyNothingToChart() : null;
-      let areTablesForAgent = whyNothing === 'noCells' && askWords !== '' && store.tablesForChartByAgent() !== null;
+      let areTablesForAgent =
+        whyNothing === 'noCells' && askWords !== '' && (store.getView().listedSheets.length > 1 || store.tablesForChartByAgent() !== null);
       let cellsForChart = pageOutcome === null && whyNothing === null ? store.cellsForChartByAgent() : null;
       let isSingleCell = cellsForChart !== null && isSingleCellSample(cellsForChart) && store.getView().selectionSeen.cellsAre !== 'number';
       if (whyNothing === 'tablesNotFoundYet') return ['waiting', 'page'];
@@ -8459,6 +8128,7 @@ export function SheetsPage({
       writeChartByAgent,
     ],
   );
+  let areChartsKeptNow = React.useSyncExternalStore(areChartsKept.onChanged, areChartsKept.now, areChartsKept.now);
   let chartNotice = view.isOneRangeNeeded
     ? CHART_MESSAGES.oneRangeNeeded()
     : view.isSelectionCutByOwnFilters && (isChatToBeHad !== false || chartsMadeByPage.isToBeHad)
@@ -8506,8 +8176,11 @@ export function SheetsPage({
   if (areChartOffersHeld !== (isChartMenuOpen && chartOffers.length > 0 && canChartNow)) setAreChartOffersHeld(!areChartOffersHeld);
   let askChartCounted = React.useCallback(
     async (chartKind: ChartKindOrAny, words: string): Promise<void> => {
-      if (store.getView().contextBarMenu !== 'chart') return void (await askChart(chartKind, words));
-      let countAsk = countChartAsk(chartCardCounted, chartAskKindWord(chartKind, cleanAskWords(words) !== '', chartOffers.length > 0));
+      let isInChartMenu = store.getView().contextBarMenu === 'chart';
+      let countAsk = countChartAsk(
+        chartCardCounted,
+        chartAskKindWord(chartKind, cleanAskWords(words) !== '', !isInChartMenu || chartOffers.length > 0),
+      );
       try {
         countAsk(...(await askChart(chartKind, words)));
       } catch (error) {
@@ -8530,7 +8203,7 @@ export function SheetsPage({
         ? <ChartAskMenu onOffer={chartOffers} whyNot={chartWhyNot} canPageMakeChart={canPageMakeChart} areKindsForPage={areChartKindsForPage} canBeScattered={canChartBeScattered} onAsked={askChartCounted} change={chartBeingWritten === null ? null : 'agentWrites'} askedOfAgent={chartBeingWritten?.asked ?? ''} isKindAsked={isChartKindAsked} onSteppedBackFromChange={stepBackFromChartWriting} noteOnLastAsk={chartFaultShown === null ? null : chartRefusalText(chartFaultShown)} isNoteOfFault={chartFaultShown !== 'forChat' &&
               chartFaultShown !== 'notHere' &&
               chartFaultShown !== 'noCells' &&
-              chartFaultShown !== 'filterCutsTable'} isLastAskNotToBeRepeated={isLastAskNotToBeRepeated} typed={chartAskTyped} onTyped={(typed) => {
+              chartFaultShown !== 'filterCutsTable'} typed={chartAskTyped} onTyped={(typed) => {
               setChartAskTyped(typed);
               setChartAskFault(null);
             }} />
@@ -8547,14 +8220,12 @@ export function SheetsPage({
       isChartKindAsked,
       stepBackFromChartWriting,
       chartFaultShown,
-      isLastAskNotToBeRepeated,
       chartAskTyped,
     ],
   );
   const { rowsAskedFor } = view;
   let askRowsInChat = React.useCallback(
     (words: string) => {
-      lastProgrammaticActMsRef.current = performance.now();
       let { selectionByAddress: selection, rowsAskedFor: asked } = store.getView();
       let cellsOfTable = asked?.cellsOfTable ?? null;
       let cells =
@@ -8609,7 +8280,8 @@ export function SheetsPage({
       : isFilterListOpenerShown
         ? filterListOpener.tableKey
         : null;
-  let tableCardSpot = tableCardPlacement(view.grid, tableCardKey, zoom, TABLE_CARD_WIDTH);
+  let [rootFontScaleAtStart] = React.useState(rootFontScale);
+  let tableCardSpot = tableCardPlacement(view.grid, tableCardKey, zoom, TABLE_CARD_WIDTH * rootFontScaleAtStart);
   let [tableCardHang, setTableCardHang] = React.useState<TableCardHang | null>(null);
   if ((tableCardHang?.tableKey ?? null) !== tableCardKey)
     setTableCardHang(
@@ -8617,10 +8289,10 @@ export function SheetsPage({
         ? null
         : {
             tableKey: tableCardKey,
-            hangBeside: tableCardSpot !== null,
+            hangBeside: isFilterNotDrawnYet && tableCardSpot !== null,
           },
     );
-  let hangsBesideTable = view.recordsOfTable === null && (tableCardHang?.hangBeside ?? tableCardSpot !== null);
+  let hangsBesideTable = view.recordsOfTable === null && (tableCardHang?.hangBeside ?? (isFilterNotDrawnYet && tableCardSpot !== null));
   let [tableCardX, tableCardY] = tableCardSpot === null ? [null, 0] : [tableCardSpot.x, tableCardSpot.y];
   let tableCardAnchor = useZoomedVirtualAnchor(
     cellsRef,
@@ -8722,34 +8394,10 @@ export function SheetsPage({
     ],
   );
   let isFilterListFromButton = filterListOpener?.isChip === false && view.recordsOfTable === null;
-  let owedAfterSortCardRef = React.useRef<OpenerOwed | null>(null);
-  let askSortCardFromFilterList = React.useCallback(
-    (isByKey: boolean) => {
-      let tableKey = filterListOpener?.tableKey ?? null;
-      if (tableKey === null) return;
-      owedAfterSortCardRef.current =
-        isByKey && filterListOpenerElement !== null
-          ? {
-              opener: filterListOpenerElement,
-              presses: focusTrackerRef.current?.timesBegun() ?? 0,
-            }
-          : null;
-      onMenuOpenChange('sort', true, null, tableKey);
-      store.lookOnceEventsAreFinished(() => {
-        if (store.getView().rowsAskedFor === null) owedAfterSortCardRef.current = null;
-      });
-    },
-    [store, filterListOpener, filterListOpenerElement, onMenuOpenChange],
-  );
-  let whatHasCaretAfterFilterBarCard = React.useCallback(() => {
-    let owedAfterBack = owedAfterSortCardRef.current;
-    owedAfterSortCardRef.current = null;
-    return whatHasCaretAfterOwnFilterCard(store.getView(), {
-      owedAfterBack,
-      pressesNow: timesFocusBegun(),
-      afterMenu: whatHasCaretAfter,
-    });
-  }, [store, whatHasCaretAfter, timesFocusBegun]);
+  let askSortCardFromFilterList = React.useCallback(() => {
+    let tableKey = filterListOpener?.tableKey ?? null;
+    if (tableKey !== null) onMenuOpenChange('sort', true, null, tableKey);
+  }, [filterListOpener, onMenuOpenChange]);
   let filterListChip = React.useMemo(
     () =>
       filterListTableKey === null || filterListColumn === null || filterListOpener?.isChip !== true
@@ -8762,29 +8410,35 @@ export function SheetsPage({
   );
   let isCoarsePointer = useCoarsePointer();
   let isWrapOffered =
-    view.grid.offersAtSelection?.isTextCutOff === true && view.grid.offersAtSelection.besideIfShort !== null && !isCoarsePointer;
-  let chartOnOffer = chartOfferAtSelection(view.chartsOnOffer);
+    view.grid.offersAtSelection?.isTextCutOff === true && view.grid.offersAtSelection.beside !== null && !isCoarsePointer;
+  let chartOnOffer = view.chartsOnOffer[0];
   let chartOfferedAtSelection =
     view.grid.offersAtSelection?.isOneCell === false &&
+    view.grid.offersAtSelection.beside !== null &&
+    !isCoarsePointer &&
     view.viewOnlyBecause === null &&
     !view.isSelectionCutByOwnFilters &&
+    !view.isSelectionCutByOwnSort &&
+    !view.isChartOfSelectionThere &&
     isChartMadeByPage(chartOnOffer, isChartWritingOn) &&
-    chartsMadeByPage.isToBeHad
+    chartsMadeByPage.isToBeHad &&
+    areChartsKeptNow
       ? chartOnOffer
       : undefined;
-  let resetToDefaultsWords = view.resetOffered === null || view.viewOnlyBecause !== null ? null : resetToDefaultsLabel(view.resetOffered);
+  let ofFoundTablesShown = useOfFoundTablesShown(view.grid, filterButtonPointedAt, {
+    zoom,
+    isOfferDrawn: isWrapOffered || chartOfferedAtSelection !== undefined,
+  });
   let offersAtSelection = React.useMemo(
     (): OfferAtSelection[] => [
       ...(isWrapOffered
         ? [
             {
               ...wrapTextTool(),
-              onPress(event: React.MouseEvent<HTMLButtonElement>) {
-                swallowRestOfPress(event);
+              onPress: () =>
                 chooseCellFormat({
                   wrapText: true,
-                });
-              },
+                }),
             },
           ]
         : []),
@@ -8886,7 +8540,6 @@ export function SheetsPage({
     if (placementBefore === undefined) return;
     if (wasMenuOwed && isPlacementStillThere(placementBefore)) return;
     let isCaretNowhere = doc.activeElement === doc.body || placementIdOfElement(doc.activeElement) !== null;
-    if (isCaretNowhere && doc.hasFocus() && awaitKeyUnderTypist()) return;
     if (isCaretNowhere && doc.hasFocus()) return focusCaret();
     if (isCaretNowhere && doc.activeElement instanceof HTMLElement) doc.activeElement.blur();
     return;
@@ -8992,7 +8645,9 @@ export function SheetsPage({
   }, [store, notice, isExcelDropNoticeUseless]);
   let { peopleList } = view;
   let highlightedPerson = peopleList?.rows[peopleList.highlightedRow];
-  let personChipGoneTo = peopleList?.inField?.find(({ userId }) => userId === peopleList.chipGoneTo);
+  let personChipGoneTo =
+    peopleList?.inField?.find(({ userId }) => userId === peopleList.chipGoneTo)?.name ??
+    optionsInField?.find(({ optionId }) => optionId === dropdownList?.chipGoneTo)?.label;
   let peopleListAnnouncement = highlightedOptionAnnouncement(peopleList?.card ?? null);
   let [isEntryLiveRegionOn, setIsEntryLiveRegionOn] = React.useState(true);
   let [isListLiveRegionOn, setIsListLiveRegionOn] = React.useState(true);
@@ -9014,18 +8669,11 @@ export function SheetsPage({
     mode.kind === 'navigating' && dropdownList === null && peopleList !== null ? peopleListIdsForVoiceOver(peopleList) : null;
   let dropdownAriaOnIos =
     mode.kind === 'navigating' && dropdownList !== null ? dropdownListIdsForVoiceOver(dropdownList) : peopleListAriaForVoiceOver;
+  let isListOfHiddenTextOpen = useInvisibleGridText && (dropdownList !== null || (peopleList?.rows.length ?? 0) > 0);
   let isAndroidPickUnanswered = IS_ANDROID_SHEET_BROWSER && view.isPickFromDropdownUnanswered;
-  let isGridHiddenFromReaders = isGridHiddenFromVoiceOver({
-    isListOpen: dropdownList !== null ||
-      isAndroidPickUnanswered || (peopleList !== null && isPeopleListShown(peopleList)) || view.timeList !== null,
-    calendar: view.calendar === null || !IS_IOS_BROWSER ? 'shut' : isCalendarOpenedByTouch ? 'hasTakenCaret' : 'open',
-    hasEntryTheCaret: typingTarget !== 'grid',
-    isWaitingBoxTiedToList: dropdownAriaOnIos !== null || isAndroidPickUnanswered,
-    doesGridTakeKeys: isGridFocusHeld,
-  });
-  let areRowsHiddenFromReaders = isGridHiddenFromReaders && partWithFocus !== 'grid';
-  let isGridTabStop = areRowsHiddenFromReaders && typingTarget === 'grid';
-  let isListTiedOnMacSafari = dropdownAriaOnIos !== null && IS_MAC_SAFARI;
+  let isGridHiddenFromReaders = useGridHiddenFromReaders(cellsRef, isAndroidPickUnanswered);
+  let isGridTabStop = isGridHiddenFromReaders && typingTarget === 'grid';
+  let isListTiedOnMacSafari = dropdownAriaOnIos !== null && IS_APPLE_SYSTEM_FONT;
   let [wasListTiedOnMacSafari, setWasListTiedOnMacSafari] = React.useState(isListTiedOnMacSafari);
   if (wasListTiedOnMacSafari !== isListTiedOnMacSafari) {
     setWasListTiedOnMacSafari(isListTiedOnMacSafari);
@@ -9033,16 +8681,23 @@ export function SheetsPage({
   }
   React.useLayoutEffect(() => (isListTiedOnMacSafari ? markZoomSettling : undefined), [isListTiedOnMacSafari, markZoomSettling]);
   let entryOverlapOfGridlines = gridNow.editorBox === null ? NO_OFFSET : entryGridlineOverlap(gridNow.editorBox, gridNow.editorScale);
-  let sheetBesidePaneProps = sheetBesideSidePaneProps(sidePaneWidth, isSidePaneDrawn);
   let sheetBehindSidePaneClass = isSidePaneDrawn ? SHEET_BEHIND_SIDE_PANE_CLASS : '';
   let tabsAway = useTabsAway(mode.kind === 'editing');
   let areTabsAway = tabsAway.areTabsAway && !isSidePaneDrawn;
   let isFrameShortened = tabsAway.isFrameShortened && !isSidePaneDrawn;
+  let areAllBarsTallerThanTabs = barsPulledByFinger.heightOfAll > barsPulledByFinger.heightOfTabs;
+  if (barsPulledByFinger.bars === 'away' && (!canBarsGoAway() || areAllBarsTallerThanTabs !== (footBar !== null))) barsPulledByFinger.bringBack();
+  let barsAtFoot = useIsPhoneWide() && mode.kind !== 'editing' && !areTabsAway ? barsPulledByFinger.bars : 'inPlace';
+  React.useLayoutEffect(() => {
+    if (barsAtFoot !== 'comingBack') measureGridRef.current?.();
+  }, [barsAtFoot]);
   let isNarrowWithFormatBar = useNarrowByTouch() && view.formatOfSelection !== null;
+  let narrowLayout = useNarrowLayout(overGridRef, zoom);
+  let areToolsDocked = narrowLayout.mayToolsDock && view.formatOfSelection !== null && versionLook === null && !isSidePaneDrawn;
+  let doTabsGiveWay = areToolsDocked && !narrowLayout.isRoomForTabs;
   let isFootCovered = areTabsAway || (mode.kind === 'editing' && !isSidePaneDrawn);
   useFootInsetOf(isNarrowWithFormatBar && isFootCovered ? footBar : null);
-  let leaveMenuAndEntryOnPress = (event: React.MouseEvent<HTMLButtonElement>) => {
-    swallowRestOfPress(event);
+  let leaveMenuAndEntryOnPress = () => {
     let { contextBarMenu, mode: latestMode } = store.getView();
     if (contextBarMenu !== null) onMenuOpenChange(contextBarMenu, false, null);
     if (latestMode.kind === 'editing')
@@ -9058,13 +8713,21 @@ export function SheetsPage({
       });
   };
   let shownSheet = view.listedSheets.find(({ isShown }) => isShown);
-  let swallowRestOfGuardedPress = (event: React.SyntheticEvent<Element>) => {
-    if (pressGuard.isRestOfPressSwallowed()) event.stopPropagation();
-  };
   let shownSheetName = shownSheet?.name ?? sheetMessages.sheet();
-  let cellEditorDescribedBy = view.areFormulasShown ? `${KEY_TO_LIST_OF_KEYS_ID} ${FORMULAS_SHOWN_ID}` : KEY_TO_LIST_OF_KEYS_ID;
+  useSheetSwitchMotion(zoomedGridRef, {
+    tabs: view.listedSheets,
+    isAgentFollowed: view.isFollowingAgent,
+    isEntryOpen: view.mode.kind === 'editing',
+    zoom,
+    grid: gridNow,
+  });
+  let cellEditorDescribedBy = describedByOfCellEditor(isKeyboardLikely || isKeyboardSeenInMoves, view.areFormulasShown);
   let activeCellElementId =
-    view.isCaretWithCellsBeforeEntryEnds || isZoomSettling ? null : gridNow.activeCellElementId;
+    view.isCaretWithCellsBeforeEntryEnds || isZoomSettling || (isEditorBlurredOnAndroid && !isGridFocusHeld)
+      ? null
+      : gridNow.activeCellElementId;
+  let activeDescendantOfCells =
+    IS_ANDROID_SHEET_BROWSER && !isGridFocusHeld && !view.isCaretWithCellsBeforeEntryEnds ? gridNow.activeCellElementId : activeCellElementId;
   let entryBoxStyle =
     gridNow.editorBox === null
       ? null
@@ -9077,10 +8740,15 @@ export function SheetsPage({
     view.referencesInEntry.some(({ writtenAt }) => writtenAt !== undefined) &&
     formulaFromWords.stage?.kind !== 'asked' &&
     !(formulaFromWords.stage?.kind === 'proposed' && formulaFromWords.stage.isArriving);
+  let areReferencesOfCellHued =
+    mode.kind !== 'editing' &&
+    view.formulaOfFixOnEntryCell === null &&
+    !(formulaBarLines.areLinesFolded && formulaBarLines.opensAsCard) &&
+    view.referencesOfEntryCell.length > 0;
   let areReferencesHued =
     areReferencesWritten &&
     !isInBoxOfOneLine &&
-    !gridNow.isEntryAmongPeople &&
+    !gridNow.isEntryAmongChips &&
     gridNow.editorPaints.fill === null &&
     gridNow.editorPaints.text === null;
   let isEditingFormula = mode.kind === 'editing' && !isInBoxOfOneLine && isFormulaText(mode.text);
@@ -9123,8 +8791,11 @@ export function SheetsPage({
     };
     let { autoComplete, ...editorPropsWithoutAutoComplete } = editorProps;
     return isWaitingBox
-      ? <input ref={setCellEditorElement} {...GRID_KEY_FIELD_PROPS} {...editorProps} aria-describedby={cellEditorDescribedBy} />
-      : <LingeringEntryInput ofCell={entryCellOnPhone} drawn={!gridNow.isEntryAmongPeople
+      ? <VersionNameField ref={setCellEditorElement} {...GRID_KEY_FIELD_PROPS} {...editorProps} aria-describedby={cellEditorDescribedBy} onBlur={({ relatedTarget, currentTarget }: React.FocusEvent<HTMLElement>) => noteEditorBlur(relatedTarget, currentTarget.ownerDocument)} onFocus={() => {
+            editorProps.onFocus();
+            noteEditorFocus();
+          }} />
+      : <LingeringEntryInput ofCell={entryCellOnPhone} drawn={!gridNow.isEntryAmongChips
             ? {
                 as: 'editor',
                 ref: setTypingFieldElement,
@@ -9155,25 +8826,34 @@ export function SheetsPage({
                 ref: setTypingFieldElement,
                 rows: 1,
                 ...editorProps,
-                placeholder: peopleListField === null ? undefined : addPeopleHint(peopleListField),
+                placeholder:
+                  chipCountInField === null
+                    ? undefined
+                    : addPeopleOrOptionsLabel({
+                        people: peopleInField,
+                        options: optionsInField,
+                      }),
               }} />;
   };
   let cellEditor = <>{(isInBoxOfOneLine ? null : renderCellEditor(false)) ??
         <LingeringEntryInput drawn={null} />}{(isInBoxOfOneLine ? renderCellEditor(true) : null) ??
-        (<input ref={setCellEditorElement} {...GRID_KEY_FIELD_PROPS} className="sheet-cell-editor" lang={sheetLanguageMarker()} data-is-waiting data-frame-waiting-field onBlur={({ relatedTarget, currentTarget: { ownerDocument: doc } }) => {
+        (<VersionNameField ref={setCellEditorElement} {...GRID_KEY_FIELD_PROPS} className="sheet-cell-editor" lang={sheetLanguageMarker()} data-is-waiting data-frame-waiting-field onBlur={({ relatedTarget, currentTarget: { ownerDocument: doc } }: React.FocusEvent<HTMLElement>) => {
             isShiftHeldRef.current = false;
+            noteEditorBlur(relatedTarget, doc);
             if (relatedTarget !== null || focusTrackerRef.current?.isUnderWay() === true) return;
             if (isModalOpen(store.getView())) return;
             setTimeout(() => {
               if (doc.hasFocus()) restoreFocus();
             });
-          }} onFocus={() => {
+          }} onFocus={({ relatedTarget }: React.FocusEvent<HTMLElement>) => {
             let latestView = store.getView();
             if (areCellsOffLimits(latestView) && latestView.mode.kind !== 'editing')
               gridFocusRef.current?.focus({
                 preventScroll: true,
               });
-          }} hidden={isViewOnly} readOnly={isViewOnly || doCellsTakeNoText} aria-hidden={typingTarget !== 'grid' || undefined} tabIndex={isGridTabStop ? 0 :-1} aria-label={shownSheetName} aria-describedby={cellEditorDescribedBy} {...(dropdownAriaOnIos === null ? cellEntryComboboxProps(isGridHiddenFromReaders ? null : activeCellElementId) : comboboxAriaProps(true, dropdownAriaOnIos))} {...PLAIN_TEXT_FIELD_PROPS} {...cellFieldKeyProps} style={peopleListPlacement !== null
+            else if (IS_ANDROID_SHEET_BROWSER && !(wasEditorLeftForNothingRef.current && relatedTarget === null)) markZoomSettling();
+            noteEditorFocus();
+          }} hidden={isViewOnly} readOnly={isViewOnly} aria-hidden={typingTarget !== 'grid' || undefined} tabIndex={isGridTabStop ? 0 :-1} aria-label={shownSheetName} aria-describedby={cellEditorDescribedBy} {...(dropdownAriaOnIos === null ? cellEntryComboboxProps(isGridHiddenFromReaders || isListOfHiddenTextOpen ? null : activeCellElementId) : comboboxAriaProps(true, dropdownAriaOnIos))} {...PLAIN_TEXT_FIELD_PROPS} {...cellFieldKeyProps} style={peopleListPlacement !== null
               ? entryEditorLineStyle(CHIP_FIELD_LINE_HEIGHT, DEFAULT_CELL_FORMAT.font)
               : entryEditorStyle(
                   gridNow.boxUnderWaitingBox === null
@@ -9184,7 +8864,7 @@ export function SheetsPage({
                     : cellEntryBoxStyle(gridNow.boxUnderWaitingBox, gridNow.body, gridNow.editorFormat, gridNow.waitingBoxKeepsClear),
                   gridNow.editorFormat.font,
                   false,
-                )} value={waitingBoxText} onChange={(event) => onFieldInput('cell', event)} onKeyDown={(event) => {
+                )} value={waitingBoxText} onChange={(event: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => onFieldInput('cell', event)} onKeyDown={(event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
             cellFieldKeyProps.onKeyDown(event);
             keepCaretAtEndOnTyping(event);
           }} />)}</>;
@@ -9231,10 +8911,9 @@ export function SheetsPage({
       onAgentAsked: askAgentForNumberFormat,
       onEscaped: escapeCustomNumberFormat,
       onEntered: enterCustomNumberFormat,
-      onActHeld: holdActAtNumberFormat,
       onTaken: () => {},
     }),
-    [store, askAgentForNumberFormat, escapeCustomNumberFormat, enterCustomNumberFormat, holdActAtNumberFormat],
+    [store, askAgentForNumberFormat, escapeCustomNumberFormat, enterCustomNumberFormat],
   );
   let customNumberFormatInList = view.customNumberFormat?.typedIn === 'list' ? view.customNumberFormat : null;
   let isAgentOfferedForPattern = view.isAgentOfferedForPattern && !isComposing;
@@ -9248,45 +8927,34 @@ export function SheetsPage({
   );
   let contextBar =
     view.formatOfSelection !== null &&
-    (<div className="sheet-context-bar" data-is-shown="true" data-stands="footBar"><FormattingToolbar ref={formatToolsRef} isSwipedRow={isNarrowWithFormatBar} isEntryOpen={mode.kind === 'editing'} whyNoToolForCells={selectedPlacementId === undefined ? null : chartMessages.toolIsNotForCharts()} formatOfSelection={view.formatOfSelection} sectionShows={contextToolsNext.shown} onSectionRestedOn={setAreContextToolsRestedOn} arePeopleSelected={view.selectionSeen.cellsAre === 'person'} selectedRowCount={view.selectedRowCount} selectedColumnCount={view.selectedColumnCount} canMergeSelection={view.canMergeSelection && !view.isOneRangeNeeded} canUnmergeSelection={view.canUnmergeSelection && !view.isOneRangeNeeded} isOneRangeNeeded={view.isOneRangeNeeded} onMergeChangeChosen={chooseMergeChange} onCheckboxesSet={setCheckboxesInToolbar} onSheetChangeChosen={chooseSheetChangeInToolbar} canWriteFigures={view.hasFiguresToWrite} onFigureChosen={chooseFigureInToolbar} isPaneOfDropdownOpen={view.isSidePaneAboutDropdown} canDropdownBeRemoved={view.canDropdownBeRemoved} onPaneOfDropdownAsked={toggleSidePane} openMenu={isFilterBarAskShown ? null : view.contextBarMenu} isSheetMenuOpen={view.menu?.isOfContextBar === true && !isMenuHoldingField(view.menu)} onFormatChosen={chooseCellFormatAtFoot} onChosenByOwnTool={ownToolOfFormatCounted} workbookInFormatMenu={workbookSettings} formatInList={numberFormatList} borderPen={view.borderPen} onBordersChosen={chooseBorders} onBorderPenChanged={changeBorderPen} areGridlinesHidden={view.grid.areGridlinesHidden} onGridlinesToggled={toggleGridlines} whatColorPickerShows={store.whatColorPickerShows} onMenuOpenChange={onMenuOpenChange} howPickerWasAskedInCellsMenu={getContextBarMenuOpenedBy} onSheetMenuAsked={askSheetMenu} areConditionalFormatsOpen={conditionalFormats?.drawnAs === 'pane'} onConditionalFormatsAsked={askConditionalFormats} isPickerAskedByKeyRef={isPickerAskedByKeyRef} cardOfConditionalFormats={conditionalFormatsCard} cardOfChart={chartAskMenu} cardOfSortAndFilter={isFilterBarAskShown ? null : sortFilterCards} isSortAndFilterOnBar={contextToolsNext.hasSortAndFilter} whyNoChart={chartNotice} whatHasCaretAfterMenu={whatHasCaretAfter} onKeyDown={onToolbarKeyDown} inserts={insertChoicesOfCellControls} onInsertChosen={insertCellControlFromToolbar} /></div>);
-  let readerBar = isInteractiveWritable && view.interactive !== null && (
-    <InteractiveSheetBar
-      ref={readerBarRef}
-      countOfCellsToReset={view.interactive.countOfCellsToReset}
-      hasChangesToUndo={view.interactive.hasChangesToUndo}
-      hasDefaultsToSave={view.interactive.hasDefaultsToSave}
-      comment={null}
-      onChosen={(chosen) => {
-        store.dispatch(
-          chosen === 'reset'
-            ? {
-                kind: 'interactiveResetChosen',
-                ...newInteractiveSitting(),
-              }
-            : chosen === 'undoAll'
-              ? {
-                  kind: 'reversalInInteractiveAsked',
-                  reversal: 'undoOfAll',
-                }
-              : {
-                  kind: 'interactiveSaveAsDefaultChosen',
-                },
-        );
-        focusCaret();
-      }}
-      onKeyDown={onToolbarKeyDown}
-    />
-  );
-  let children = <AddressField address={view.allSelectedText} nameOfSelection={view.nameOfSelection} namedRanges={view.namedRangesToGoTo} store={store} isUnfinishedFormulaOpen={view.isUnfinishedFormulaOpen} leaveEntry={leaveEntryIfEditing} onPaneAsked={view.viewOnlyBecause === null ? askNamedRanges : null} onMenuOpenChange={onNamedRangesLayerOpenChange} whatHasCaretAfter={whatHasCaretAfter} giveKeyboardToSheet={giveCaretBackToTyping} hasKeyBroughtKeyboard={hasKeyBroughtKeyboard} />;
+    (<div className="sheet-context-bar" data-is-shown="true" data-stands="footBar"><FormattingToolbar ref={formatToolsRef} isSwipedRow={isNarrowWithFormatBar} isPolishOn placesInSharedBar={null} onSortOfSheetAsked={view.columnToSortBy === null ? null : askSortOfSheet} isEntryOpen={mode.kind === 'editing'} whyNoToolForCells={selectedPlacementId === undefined ? null : chartMessages.toolIsNotForCharts()} formatOfSelection={view.formatOfSelection} sectionShows={contextToolsNext.shown} onSectionRestedOn={setAreContextToolsRestedOn} arePeopleSelected={view.selectionSeen.cellsAre === 'person'} selectedRowCount={view.selectedRowCount} selectedColumnCount={view.selectedColumnCount} canMergeSelection={view.canMergeSelection && !view.isOneRangeNeeded} canUnmergeSelection={view.canUnmergeSelection && !view.isOneRangeNeeded} isOneRangeNeeded={view.isOneRangeNeeded} colorsThatWin={view.colorsThatWin} onMergeChangeChosen={chooseMergeChange} onCheckboxesSet={setCheckboxesInToolbar} onSheetChangeChosen={chooseSheetChangeInToolbar} canWriteFigures={view.hasFiguresToWrite} onFigureChosen={chooseFigureInToolbar} isPaneOfDropdownOpen={view.isSidePaneAboutDropdown} canDropdownBeRemoved={view.canDropdownBeRemoved} onPaneOfDropdownAsked={toggleSidePane} openMenu={isFilterBarAskShown ? null : view.contextBarMenu} isSheetMenuOpen={view.menu?.isOfContextBar === true && !isMenuHoldingField(view.menu)} onFormatChosen={chooseCellFormatAtFoot} onChosenByOwnTool={ownToolOfFormatCounted} workbookInFormatMenu={workbookSettings} formatInList={numberFormatList} borderPen={view.borderPen} onBordersChosen={chooseBorders} onBorderPenChanged={changeBorderPen} areGridlinesHidden={view.grid.areGridlinesHidden} onGridlinesToggled={toggleGridlines} whatColorPickerShows={store.whatColorPickerShows} onMenuOpenChange={onMenuOpenChange} howPickerWasAskedInCellsMenu={getContextBarMenuOpenedBy} onSheetMenuAsked={askContextBarMenu} areConditionalFormatsOpen={conditionalFormats?.drawnAs === 'pane'} onConditionalFormatsAsked={askConditionalFormats} isPickerAskedByKeyRef={isPickerAskedByKeyRef} cardOfConditionalFormats={conditionalFormatsCard} cardOfChart={chartAskMenu} cardOfSortAndFilter={isFilterBarAskShown ? null : sortFilterCards} isSortAndFilterOnBar={contextToolsNext.hasSortAndFilter} isChartOffered={areChartsKeptNow} whyNoChart={chartNotice} onKeyDown={onToolbarKeyDown} inserts={insertChoicesOfCellControls} onInsertChosen={insertCellControlFromToolbar} /></div>);
+  let versionBar =
+    versionLook !== null &&
+    view.versionHistory !== null &&
+    (<EarlierVersionBar history={view.versionHistory} look={versionLook} onAct={onVersionHistoryAct} barRef={versionBarRef} onRoomForRestore={setIsRestoreInBar} onKeyDown={onFormatToolsKeyDown} onGoneWithKeyboard={focusCaret} />);
+  let children = <AddressField address={rangeOfLinesOf(view.allSelectedText, view.selectionIsOf)} nameOfSelection={view.nameOfSelection} namedRanges={view.namedRangesToGoTo} store={store} isUnfinishedFormulaOpen={view.isUnfinishedFormulaOpen} leaveEntry={leaveEntryIfEditing} onPaneAsked={view.viewOnlyBecause === null ? askNamedRanges : null} onMenuOpenChange={onNamedRangesLayerOpenChange} hasKeyBroughtKeyboard={hasKeyBroughtKeyboard} isPolishOn />;
   let interactiveViewId = view.interactive?.viewId ?? null;
+  let isAboutSelectionOffered =
+    versionLook === null && view.recordsOfTable === null && interactiveViewId === null && (selectedPlacementId !== undefined || view.selectedCellCount > 1);
   let [cellsOfferedFor, setCellsOfferedFor] = React.useState<string | null>(null);
   let [isInteractiveDrawn, setIsInteractiveDrawn] = React.useState(false);
+  let canWriteInInteractive =
+    view.interactive !== null &&
+    view.viewOnlyBecause === null &&
+    (view.interactive.countOfCellsToReset > 0 || view.interactive.hasDefaultsToSave || view.interactive.hasChangesToUndo);
   let isTablePointedIn = view.recordsOfTable !== null && view.sheetPointedIn !== null;
   let isOwnEntryOpen = view.recordsOfTable !== null && isEditingWithoutPointing(view);
   let isRecordsPointedIn = isTablePointedIn || isOwnEntryOpen;
   let { at: pointedAt, anchor: pointedAnchor } = view.pointedReference ?? {};
   let pointedColumnId = pointedAt?.sheetId === view.recordsOfTable?.sheetId ? (pointedAt?.columnId ?? null) : null;
-  let sheetOfOwnBar = interactiveViewId ?? (isRecordsPointedIn ? null : view.recordsOfTable?.sheetId) ?? null;
+  let sheetOfOwnBar = interactiveViewId ?? (isTablePointedIn ? null : view.recordsOfTable?.sheetId) ?? null;
+  let isSidePaneCard = isSidePaneDrawn;
+  let sidePaneCardOver: SidePaneCardOver | null = !isSidePaneCard ? null : sheetOfOwnBar !== null || view.recordsOfTable !== null ? 'whatStandsForCells' : 'cells';
+  let sheetBesidePaneProps = besideSidePaneProps(sidePaneWidth, isSidePaneDrawn, isSidePaneCard);
+  React.useLayoutEffect(() => {
+    sidePaneCardOverRef.current = sidePaneCardOver;
+    measureGridRef.current?.();
+  }, [sidePaneCardOver]);
   let pickColumnOfTable = React.useCallback<RecordsTableProps['onNamePressed']>(
     (c, element, isExtending) => {
       let latestView = store.getView();
@@ -9317,6 +8985,33 @@ export function SheetsPage({
       if (typeof pickedBy !== 'string') store.lookOnceEventsAreFinished(pickedBy.key.oncePicked);
     },
     [store, caretInEntryNow],
+  );
+  let isTableOpen = view.recordsOfTable !== null;
+  let askMenuInTable = React.useCallback<RecordsTableProps['onMenuAsked']>(
+    ({ x, y }, on, pressedBy) => {
+      let cells = cellsRef.current;
+      if (cells === null) return;
+      let opensAt = pointInZoomedElement(cells, zoom, {
+        clientX: x,
+        clientY: y,
+      });
+      store.dispatch({
+        kind: 'menuAsked',
+        at: null,
+        inTable: {
+          opensAt,
+          on,
+        },
+        ...(pressedBy === 'mouse' && {
+          isByMouse: true,
+        }),
+      });
+      if (!(pressedBy instanceof Element)) return;
+      store.onceEventsAreFinished(() => {
+        if (store.getView().menu !== null) armCellMenuTouchGuard(pressedBy);
+      });
+    },
+    [store, zoom],
   );
   let lastCellOfTableMeasuredRef = React.useRef('');
   let onCellMeasured = React.useCallback<RecordsTableProps['onCellMeasured']>(
@@ -9390,7 +9085,7 @@ export function SheetsPage({
     let { mode: latestMode, escapeInCells, notice: latestNotice, isFormulaBarReadOnly } = store.getView();
     let act = keyActOf(latestMode, key, null, escapeInCells === 'letsGo' ? escapeInCells : 'leaves');
     let keyOnRecords = act === null ? undefined : KEY_ACTS_ON_RECORDS.get(act.kind);
-    if (act === null || keyOnRecords === undefined || isComposingKey(event.nativeEvent) || event.key === 'Tab') return;
+    if (act === null || keyOnRecords === undefined || isAddressComposing(event.nativeEvent) || event.key === 'Tab') return;
     if (!mayKeyActHere(event, act, latestMode) || isKeyOfMenu(event)) return;
     event.preventDefault();
     if (latestNotice !== null && doesStepOutLeaveNotice(act, latestNotice, saveCard)) {
@@ -9466,12 +9161,23 @@ export function SheetsPage({
       ask:
         isInteractiveAskOffered && interactiveViewId !== null
           ? (press) =>
-              sendToChatAboutChart('sendPressAboutChart', interactiveViewId, press, interactiveSheetMessages.interactive())
+              sendToChatAboutChart('sendPressAboutChart', interactiveViewId, press, INTERACTIVE_SHEET_WORDS.interactive())
           : null,
+      hasRoomForButton: true,
       giveChartCaret: focusCaret,
     }),
     [isInteractiveAskOffered, interactiveViewId, isViewOnly, lookAtChatUnlessComingSoon, sendToChatAboutChart, focusCaret],
   );
+  let editInteractiveWithAgent = React.useCallback(
+    (sheetId: SheetId) => openAboutInteractiveChart(store, chatWithAgent, sheetId),
+    [chatWithAgent, store],
+  );
+  let isAnySheetInteractive = !isViewOnly && view.listedSheets.some(({ isInteractive }) => isInteractive);
+  React.useEffect(() => {
+    if (isAnySheetInteractive) lookAtChatUnlessComingSoon();
+  }, [isAnySheetInteractive, lookAtChatUnlessComingSoon]);
+  let isInteractiveCantWriteNotice =
+    isInteractiveAskOffered && interactiveViewId !== null && notice?.kind === 'editRefused' && notice.why === 'interactiveCantWrite';
   let interactiveViewIdBeforeRef = React.useRef(sheetOfOwnBar);
   React.useLayoutEffect(() => {
     if (interactiveViewIdBeforeRef.current !== sheetOfOwnBar) onInteractiveChanged();
@@ -9485,25 +9191,10 @@ export function SheetsPage({
     if (isAltShortcutKey(event) && !isVerticalArrowKey(event)) return;
     onToolsKeyDownForCells(event, null, 'showSheetBeside');
   };
-  let {
-    formatOfSelection,
-    selectedRowCount,
-    selectedColumnCount,
-    canMergeSelection,
-  } = view;
-  let {
-    isOneRangeNeeded,
-    isSidePaneAboutDropdown,
-    canUnmergeSelection,
-  } = view;
-  let { areGridlinesHidden } = view.grid;
-  let { borderPen } = view;
-  let hasFiguresToWrite = view.hasFiguresToWrite;
-  let [isChartSelected, sectionShows] = [selectedPlacementId !== undefined, contextToolsNext.shown];
-  let hasBarSortAndFilter = contextToolsNext.hasSortAndFilter;
+  let sectionShows = contextToolsNext.shown;
   let arePeopleSelected = view.selectionSeen.cellsAre === 'person';
   let areCellsBlank = view.selectionSeen.cellsAre === 'empty';
-  let cellTypes = React.useMemo<CellContextMenuProps['cellTypes']>(
+  let cellTypes = React.useMemo<CellTypesOfMenu>(
     () => ({
       arePeopleSelected,
       areCellsBlank,
@@ -9530,85 +9221,7 @@ export function SheetsPage({
       toggleSidePaneOfCellTypes,
     ],
   );
-  let menuBarCommands = React.useCallback(
-    () =>
-      formatOfSelection === null
-        ? []
-        : searchMenuBarCommands(
-            {
-              whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-              formatOfSelection,
-              sectionShows,
-              isSortAndFilterOnBar: hasBarSortAndFilter,
-              arePeopleSelected,
-              selectedRowCount,
-              selectedColumnCount,
-              canMergeSelection: canMergeSelection && !isOneRangeNeeded,
-              canUnmergeSelection: canUnmergeSelection && !isOneRangeNeeded,
-              areGridlinesHidden,
-              borderPen,
-              isOneRangeNeeded,
-              whyNoChart: chartNotice,
-              canWriteFigures: hasFiguresToWrite,
-              isPaneOfDropdownOpen: isSidePaneAboutDropdown,
-              inserts: insertChoicesOfCellControls,
-            },
-            {
-              onFormatChosen: chooseCellFormatAtFoot,
-              onBordersChosen: chooseBorders,
-              onMergeChangeChosen: chooseMergeChange,
-              onCheckboxesSet: setCheckboxesInToolbar,
-              onSheetChangeChosen: chooseSheetChangeInToolbar,
-              onFigureChosen: chooseFigureInToolbar,
-              onSortPaneAsked: askSortPaneFromToolbar,
-              onPaneOfDropdownAsked: toggleSidePane,
-              onInsertChosen: insertCellControlFromToolbar,
-              onBorderPenChanged: changeBorderPen,
-              onGridlinesToggled: toggleGridlines,
-              onLocaleAsked: workbookSettings.onLocaleAsked,
-              onTimeZoneAsked: workbookSettings.onTimeZoneAsked,
-              onPickerAsked(picker: BarPicker) {
-                if (picker === 'conditionalFormatting') return askRulesFromCells();
-                onMenuOpenChange(picker, true, null);
-                contextBarMenuOpenedByRef.current = menuOpenedByRef.current;
-              },
-            },
-          ),
-    [
-      formatOfSelection,
-      isChartSelected,
-      sectionShows,
-      hasBarSortAndFilter,
-      arePeopleSelected,
-      selectedRowCount,
-      selectedColumnCount,
-      canMergeSelection,
-      canUnmergeSelection,
-      areGridlinesHidden,
-      borderPen,
-      changeBorderPen,
-      toggleGridlines,
-      isOneRangeNeeded,
-      chartNotice,
-      hasFiguresToWrite,
-      isSidePaneAboutDropdown,
-      insertChoicesOfCellControls,
-      chooseCellFormatAtFoot,
-      chooseBorders,
-      chooseMergeChange,
-      setCheckboxesInToolbar,
-      chooseSheetChangeInToolbar,
-      chooseFigureInToolbar,
-      askSortPaneFromToolbar,
-      toggleSidePane,
-      insertCellControlFromToolbar,
-      askRulesFromCells,
-      onMenuOpenChange,
-      workbookSettings,
-    ],
-  );
   let askVersionHistory = () => {
-    leaveEntryIfEditing();
     store.dispatch({
       kind: 'versionHistoryAsked',
     });
@@ -9627,188 +9240,36 @@ export function SheetsPage({
     shell.offerHistory((): void => pressHistoryInHeader());
     return (): void => shell.offerHistory(null);
   }, [shell, isHistoryControlInHeader]);
-  let viewMenu = <ViewMenu gridZoom={gridZoom} side={areViewToolsAtFoot ? 'top' : 'bottom'} onOpenChange={onZoomLayerOpenChange} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onFitChartAsked={selectedPlacementIdOnPhone === undefined ? null : () => fitPlacedViewInSight(selectedPlacementIdOnPhone, false)} areFormulasShown={view.areFormulasShown} isEntryOpen={view.mode.kind !== 'navigating'} onFormulasShownToggled={toggleFormulasShown} density={view.density} onDensityChosen={chooseDensity} undoAndRedo={view.undoAndRedo} onUndoOrRedoChosen={chooseUndoOrRedo} onFindAsked={openFindEmpty} onFindAndReplaceAsked={view.viewOnlyBecause === null ? openReplace : null} onListOfKeysAsked={askListOfKeys} />;
-  let commandsOfBar = (): MenuCommand[] => {
-    let root = cellsRef.current?.ownerDocument.documentElement;
-    let sheetsWithTabs = view.listedSheets.filter(({ hasTab }) => hasTab);
-    let shownIndex = sheetsWithTabs.findIndex(({ isShown }) => isShown);
-    let shownListedSheet = sheetsWithTabs[shownIndex];
-    return [
-      ...menuBarCommands(),
-      ...viewCommands(
-        {
-          areFormulasShown: view.areFormulasShown,
-          isEntryOpen: view.mode.kind !== 'navigating',
-          density: view.density,
-          undoAndRedo:
-            view.undoAndRedo === null || view.mode.kind !== 'navigating'
-              ? view.undoAndRedo
-              : {
-                  undo: view.undoAndRedo.undo === 'nothingLeft' ? 'nothingLeft' : null,
-                  redo: view.undoAndRedo.redo === 'nothingLeft' ? 'nothingLeft' : null,
-                },
-          theme: asThemeMode(root?.getAttribute(THEME_CHOSEN_ATTRIBUTE) ?? null),
-        },
-        {
-          gridZoom,
-          onFitChartAsked: selectedPlacementIdOnPhone === undefined ? null : () => fitPlacedViewInSight(selectedPlacementIdOnPhone, false),
-          onFormulasShownToggled: toggleFormulasShown,
-          onDensityChosen: chooseDensity,
-          onUndoOrRedoChosen: chooseUndoOrRedo,
-          onFindAsked: openFindEmpty,
-          onFindAndReplaceAsked: view.viewOnlyBecause === null ? openReplace : null,
-          onListOfKeysAsked: askListOfKeys,
-          onThemeChosen(theme: ThemeMode | null) {
-            if (root !== undefined) chooseSheetsTheme(root, theme);
+  let fitCellsToWidth = () => {
+    if (cellsRef.current === null) return;
+    let { recordsOfTable, groupMargins } = store.getView();
+    let cellsWidth =
+      groupLevelCount(groupMargins.rows) + (recordsOfTable?.columns.reduce((sum, { widthInPixels }) => sum + widthInPixels, 0) ?? store.widthInUse());
+    gridZoom.set(zoomToFitWidth(cellsWidth, cellsWidthWithMargins(cellsRef.current) - sideCardOverlapRef.current));
+    recordsScrollerRef.current?.scrollTo({
+      left: 0,
+    });
+    store.dispatch({
+      kind: 'wheelTurned',
+      deltaX: -store.getView().grid.scroll.columns.by,
+      deltaY: 0,
+    });
+  };
+  let askInNameMenu = (isByKey: boolean) => {
+    if (cellsRef.current !== null) closeOpenMenusAndPopovers(cellsRef.current.ownerDocument);
+    isPointerPressedLastRef.current = !isByKey;
+    isBeforeAnyInputRef.current = false;
+    if (isByKey) scrollGesture.begin();
+  };
+  let viewMenu = <ViewMenu gridZoom={gridZoom} side={areViewToolsAtFoot ? 'top' : 'bottom'} isDots={false} nameMenu={null} isOutOfUse={isModalOpen(view)} onAskedInNameMenu={askInNameMenu} onOpenChange={onZoomLayerOpenChange} onFitToWidthAsked={isPageZoomOffered ? fitCellsToWidth : null} hasZoomKeys={isPageZoomOffered && !isZoomLeftToPageNow} zoomLeftToPage={isPageZoomOffered
+      ? {
+          isOn: isZoomLeftToPage,
+          onToggled: () => {
+            writeZoomLeftToPage(!isZoomLeftToPage);
+            setIsZoomLeftToPage(!isZoomLeftToPage);
           },
-        },
-      ),
-      ...(shownListedSheet === undefined
-        ? []
-        : sheetSearchCommands(
-            {
-              sheet: shownListedSheet,
-              isOnlySheet: view.listedSheets.length === 1,
-              placeAmongTabs: {
-                index: shownIndex,
-                count: sheetsWithTabs.length,
-              },
-              viewOnlyBecause: view.viewOnlyBecause,
-              isVersionHistoryOpen: view.versionHistory !== null,
-              filesForAgent: filesOfferedToAgent,
-              whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-            },
-            {
-              dispatch(event: SheetSearchEvent) {
-                if (event.kind === 'sheetRenameChosen') setTimesRenameBegunElsewhere((count) => count + 1);
-                dispatchFromSheetTabs(event);
-              },
-              onBlankChosen: blankSheetChooser(dispatchFromSheetList(view.listedSheets, dispatchFromSheetTabs)),
-              onImportChosen: chooseImportFile,
-              onFileForAgentChosen: askFilesForAgent,
-              onVersionHistoryAsked: askVersionHistory,
-              onAllFunctionsAsked: askAllFunctions,
-              onAllSheetsAsked: null,
-            },
-          )),
-      ...insertTools(
-        {
-          offers: atMenuOffers(new Date()),
-          viewOnlyBecause: view.viewOnlyBecause,
-          whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-          inserts: insertChoicesOfCellControls,
-          setMeets: view.menu?.setMeets ?? null,
-        },
-        {
-          onFormatChosen: chooseCellFormatAtFoot,
-          dispatch: (event: PageEvent) => store.dispatch(event),
-          onDayChosen: null,
-        },
-      ),
-    ];
-  };
-  let askCostsInMenu = React.useCallback(
-    () =>
-      store.dispatch({
-        kind: 'costsInMenuAsked',
-      }),
-    [store],
-  );
-  let functionCommandsState = {
-    canEdit: view.viewOnlyBecause === null,
-    isEntryOpen: view.mode.kind !== 'navigating',
-  };
-  let functionCommandsTold = {
-    onFunctionChosen: (name: string) => pickFunctionWhenSettled(name, store, returnFocusToEntry, watchCaretLeaving()),
-  };
-  let goToCommandsFor = (words: string) =>
-    goToSheetAndColumnCommands(
-      words,
-      MOST_TYPED_COMMANDS,
-      {
-        sheet: view.grid,
-        listedSheets: view.listedSheets,
-        columnsToGoTo: view.columnsToGoTo ?? [],
-      },
-      store,
-    );
-  let commandsOfTyped = (words: string): CommandsOfTypedWords | null => {
-    let colorCommands =
-      formatOfSelection === null
-        ? []
-        : hexColorCommands(
-            words,
-            {
-              whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-              formatOfSelection,
-            },
-            {
-              onFormatChosen: chooseCellFormatAtFoot,
-            },
-          );
-    if (colorCommands.length > 0)
-      return {
-        commands: colorCommands,
-        isFirstMeant: false,
-      };
-    if (words.trimStart().startsWith('='))
-      return {
-        commands: functionCommandsForFormula(words, MOST_TYPED_COMMANDS, functionCommandsState, functionCommandsTold),
-        isFirstMeant: true,
-      };
-    let borderCommands = borderCommandsFromWords(
-      words,
-      {
-        whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-      },
-      {
-        onBordersChosen: chooseBorders,
-      },
-    );
-    if (formatOfSelection !== null && borderCommands.length > 0)
-      return {
-        commands: borderCommands,
-        isFirstMeant: true,
-      };
-    let formatCommands =
-      formatOfSelection === null
-        ? []
-        : typedFontSizeCommands(
-            words,
-            {
-              whyNoToolForCells: isChartSelected ? chartMessages.toolIsNotForCharts() : null,
-              formatOfSelection,
-            },
-            {
-              onFormatChosen: chooseCellFormatAtFoot,
-            },
-          );
-    if (formatCommands.length > 0)
-      return {
-        commands: [...formatCommands, ...goToCommandsFor(words)],
-        isFirstMeant: true,
-      };
-    let goToCommands = goToCellsCommands(
-      words,
-      {
-        sheet: view.grid,
-      },
-      store,
-    );
-    return goToCommands.length === 0
-      ? null
-      : {
-          commands: [...goToCommands, ...goToCommandsFor(words)],
-          isFirstMeant: true,
-        };
-  };
-  let commandsByName = (words: string): CommandsUnderHeading<MenuCommand>[] => [
-    ...commandsUnderHeading(goToLabel(), goToCommandsFor(words)),
-    ...commandsUnderHeading(
-      autocompleteFunctionsHeading(),
-      functionCommandsForPrefix(words, MOST_TYPED_COMMANDS, functionCommandsState, functionCommandsTold),
-    ),
-  ];
+        }
+      : null} onFitChartAsked={selectedPlacementIdOnPhone === undefined ? null : () => fitPlacedViewInSight(selectedPlacementIdOnPhone, false)} areFormulasShown={view.areFormulasShown} isEntryOpen={view.mode.kind !== 'navigating'} onFormulasShownToggled={toggleFormulasShown} density={view.density} onDensityChosen={chooseDensity} undoAndRedo={view.undoAndRedo} onUndoOrRedoChosen={chooseUndoOrRedo} onFindAsked={openFindEmpty} onFindAndReplaceAsked={view.viewOnlyBecause === null ? openReplace : null} onListOfKeysAsked={askListOfKeys} />;
   let {
     ownFilterBar,
     hasFilterNotDrawnYet,
@@ -9828,11 +9289,10 @@ export function SheetsPage({
     [ownFilterBar, hasFilterNotDrawnYet, recordsUnderFilterNotDrawnYet, shownSheetId],
   );
   if ((view.ownFilterBar !== null || isFilterNotDrawnYet) && isFilterCleared) setIsFilterCleared(false);
-  let askAgentFromWaysIn = () => {
+  let askAgentFromWaysIn = (openChat: () => void) => {
     let wasInWaysIn = footNoticeRef.current?.contains(document.activeElement) === true;
-    openChatAboutBlankSheet();
+    openChat();
     noteAgentAsked();
-    lastProgrammaticActMsRef.current = performance.now();
     if (wasInWaysIn)
       getTypingTargetElement()?.focus({
         preventScroll: true,
@@ -9842,7 +9302,7 @@ export function SheetsPage({
   let { areSeen: areWaysInSeen, askAgent: askAgentFromWaysInOffer } = useWaysInShown({
     areDue: areWaysInUp,
     mayBeSeen: !isWaysInCovered,
-    offered: !view.isAgentOfferedAmongWaysIn || isChatToBeHad === false ? null : isChatToBeHad === null ? 'awaited' : askAgentFromWaysIn,
+    offered: !view.isAgentOfferedAmongWaysIn || isChatToBeHad === false ? null : isChatToBeHad === null ? 'awaited' : () => askAgentFromWaysIn(openChatAboutBlankSheet),
   });
   useWaysInOutOfSightReport(store, areWaysInUp && isWaysInCovered);
   useEscapeSendsWaysInAway(store, areWaysInUp && !isWaysInCovered);
@@ -9863,17 +9323,16 @@ export function SheetsPage({
         preventScroll: true,
       });
   };
-  let gridTabIndex = typingTarget === 'grid' && !areRowsHiddenFromReaders ? 0 : -1;
+  let gridTabIndex = typingTarget === 'grid' && !isGridHiddenFromReaders ? 0 : -1;
   let gridAriaAttributes = {
     lang: sheetLanguageMarker(),
-    'aria-hidden': areRowsHiddenFromReaders || undefined,
     'aria-label': shownSheetName,
     'aria-describedby': cellEditorDescribedBy,
-    'aria-readonly': isViewOnly,
+    'aria-readonly': IS_ANDROID_SHEET_BROWSER ? undefined : isViewOnly,
     'aria-multiselectable': true,
     'aria-rowcount': gridNow.rowCount + 1,
     'aria-colcount': gridNow.columnCount + 1,
-    'aria-activedescendant': activeCellElementId ?? undefined,
+    'aria-activedescendant': activeDescendantOfCells ?? undefined,
   };
   let onGridFocusFromOutside = (relatedTarget: EventTarget | null) => {
     if (didFocusLeaveByTabNow(relatedTarget) && !store.getView().isSteppedOutOfCells) markComeToByTab();
@@ -9888,25 +9347,19 @@ export function SheetsPage({
     });
     whenFocusStays(refocusTypingTarget);
   };
+  let lightOfAgent: LightOfAgent = 'off';
   let drawGrid = (freshGrid: FreshGridHost | null) =>
-    <ColumnButtonsShownContext value={ofFoundTablesShown}><KeyboardLikelyContext value={isKeyboardLikely}><SheetGridDrawing grid={gridOutsideOverlays} linesOnShow={linesOnShow} cornerOnTop={nameFlagsAtPointer.cornerOnTop} cornersCalledUp={nameFlagsAtPointer.cornersCalledUp} flagsHidden={nameFlagsAtPointer.flagsHidden} rowNumberUnderHandle={rowNumberUnderTableHandle(gridNow, tableHandleCalledFor)} freshGrid={freshGrid} /></KeyboardLikelyContext></ColumnButtonsShownContext>;
-  let sheetsPage = <div ref={listenForListUnderCellEvents} className={`relative flex h-full flex-col ${sheetBesidePaneProps.className}`} style={sheetBesidePaneProps.style} data-draws-entry-larger={gridNow.editorScale > 1 || undefined} onPointerDownCapture={(event) => {
-      takeViewBack();
-      let isInCells = event.target instanceof Node && cellsRef.current?.contains(event.target) === true;
+    <ColumnButtonsShownContext value={ofFoundTablesShown}><KeyboardLikelyContext value={isKeyboardLikely}><SheetGridDrawing grid={gridOutsideOverlays} linesOnShow={linesOnShow} cornerOnTop={nameFlagsAtPointer.cornerOnTop} cornersCalledUp={nameFlagsAtPointer.cornersCalledUp} flagsHidden={nameFlagsAtPointer.flagsHidden} rowNumberUnderHandle={rowNumberUnderTableHandle(gridNow, tableHandleCalledFor)} freshGrid={freshGrid} lightOfAgent={lightOfAgent} isAgentWorking={view.isAgentWorking && !isViewOnly} /></KeyboardLikelyContext></ColumnButtonsShownContext>;
+  let sheetsPage = <div ref={listenForListUnderCellEvents} className={`relative flex h-full flex-col outline-none ${sheetBesidePaneProps.className}`} style={sheetBesidePaneProps.style} data-mc-card-room={true} data-is-side-card-over-grid={sidePaneCardOver ?? undefined} data-draws-entry-larger={gridNow.editorScale > 1 || undefined} onPointerDownCapture={(event) => {
+      if (!isOnFaceElement(event)) takeViewBack();
       actsCountRef.current += 1;
-      let isTouch = event.pointerType === 'touch';
-      if (pressGuard.isPressSwallowed(isInCells && event.buttons !== 0, isTouch)) {
-        event.stopPropagation();
-        if (!isTouch) event.preventDefault();
-      }
       isEscapeHeldInEditRef.current = false;
-      isPointerPressedLastRef.current = event.buttons !== 0;
+      isPointerPressedLastRef.current = isPointerPressed(event);
       isBeforeAnyInputRef.current = false;
-      if (isPointerPressedLastRef.current) lastFocusedByKeyRef.current = null;
       wasFocusLostToNothingRef.current = false;
       let { target } = event;
-      wasPressInAskBoxRef.current = isInPlacedViewAskBox(target);
-      isFilterListLeftByPressRef.current = true;
+      if (isPointerPressedLastRef.current) lastFocusedByKeyRef.current = null;
+      else noteFocusByKey(event);
       if (!(target instanceof Node)) return;
       if ([cellsRef, formulaBarRef].some(({ current }) => current?.contains(target) === true)) forgetComeToByTab();
       let isPressAfterTimeOrKey = isPressOnActiveCellAfterLeave(event);
@@ -9918,15 +9371,19 @@ export function SheetsPage({
       let { key, nativeEvent, target } = event;
       lastKeyDownRef.current = nativeEvent;
       if (!nativeEvent.repeat) wasTabKeyDownRef.current = false;
-      wasPressInAskBoxRef.current = isInPlacedViewAskBox(target);
       if (nativeEvent.getModifierState(key)) return;
       actsCountRef.current += 1;
       if (nativeEvent.isTrusted && !nativeEvent.repeat) isPointerHeldOutsideRef.current = true;
       isPointerPressedLastRef.current = false;
       isBeforeAnyInputRef.current = false;
+      noteFocusByKey(event);
       let isEscapeHeld =
-        isEscapeHeldInEditRef.current && key === 'Escape' && store.getView().mode.kind === 'editing' && !isFieldInList(target);
-      if (!isEscapeHeld || !nativeEvent.repeat) isEscapeHeldInEditRef.current = false;
+        isEscapeHeldInEditRef.current &&
+        nativeEvent.repeat &&
+        key === 'Escape' &&
+        store.getView().mode.kind === 'editing' &&
+        !isFieldInList(target);
+      if (!isEscapeHeld) isEscapeHeldInEditRef.current = false;
       if (isEscapeHeld) {
         event.preventDefault();
         return event.stopPropagation();
@@ -9939,7 +9396,8 @@ export function SheetsPage({
       let isEscapeInTypingTarget =
         key === 'Escape' && target === getGridOrEditorElement() && !isAltShortcutKey(event) && !isCommandHeld(event);
       let { isFollowingPerson, escapeInCells } = store.getView();
-      if (!isEscapeInTypingTarget || !isFollowingPerson || escapeInCells !== 'letsGo') takeViewBack();
+      let isEscapeLettingGoOfPerson = isEscapeInTypingTarget && isFollowingPerson && escapeInCells === 'letsGo';
+      if (!isEscapeLettingGoOfPerson) takeViewBack();
       if (isListUnderCellRow(target) && key !== 'Enter' && key !== ' ') {
         if (doesKeyStepBackIntoCellsButF6(key)) forgetComeToByTab();
         getTypingTargetElement()?.focus({
@@ -9955,7 +9413,9 @@ export function SheetsPage({
           ? toolPartWithMenuHolding(target, {
               address: boxAtStartRef.current,
               functionsButton: functionsButtonRef.current,
-              viewTools: shownViewToolsRef.current,
+              viewTools: {
+                contains: isInViewTools,
+              },
               formatTools: formatToolsRef.current,
               barOfReader: readerBarRef.current,
             })
@@ -9969,26 +9429,19 @@ export function SheetsPage({
       if (!isTrustedPlainTab(nativeEvent, wasTabKeyDownRef.current)) return;
       wasTabKeyDownRef.current = false;
       if (target === getGridOrEditorElement() && store.getView().mode.kind === 'navigating') markComeToByTab();
-    }} onPointerUpCapture={swallowRestOfGuardedPress} onPointerCancelCapture={swallowRestOfGuardedPress} onMouseUpCapture={swallowRestOfGuardedPress} onMouseDownCapture={(event) => {
-      if (pressGuard.isRestOfPressSwallowed()) event.preventDefault();
-      swallowRestOfGuardedPress(event);
-    }} onDoubleClickCapture={(event) => {
-      if (pressGuard.isDoubleClickSwallowed()) event.stopPropagation();
-    }} onContextMenuCapture={(event) => {
-      if (!pressGuard.isMenuSwallowed()) return;
-      event.stopPropagation();
-      event.preventDefault();
     }} onClickCapture={(event) => {
       let { detail, target } = event;
-      takeViewBack();
-      if (pressGuard.isClickSwallowed(detail > 0)) event.stopPropagation();
+      if (!isOnFaceElement(event)) takeViewBack();
       let isFileInput = target instanceof HTMLInputElement && target.type === 'file';
       if (detail === 0 && !isFileInput) {
         isPointerPressedLastRef.current = false;
         isBeforeAnyInputRef.current = false;
       }
+      if (!isFileInput) noteFocusByKey(event);
       if (target instanceof Node && cellsRef.current?.contains(target) === true) forgetComeToByTab();
-    }} onFocusCapture={onFocusCapture} onBlurCapture={onBlurCapture} onFocus={({ target, relatedTarget, currentTarget }: React.FocusEvent<Element>) => {
+    }} onFocusCapture={() => setGuideLastUsedIn(null)} onBlurCapture={({ relatedTarget }) => {
+      if (relatedTarget === null) setGuideLastUsedIn(null);
+    }} onFocus={({ target, relatedTarget, currentTarget }: React.FocusEvent<Element>) => {
       let lastKey = lastKeyDownRef.current?.key;
       lastKeyDownRef.current = null;
       isEscapeHeldInEditRef.current = false;
@@ -9996,7 +9449,6 @@ export function SheetsPage({
       wasFocusLostToNothingRef.current = relatedTarget === null;
       focusBeforeMenuRef.current = null;
       let isInside = (ref: React.RefObject<Element | null>) => ref.current?.contains(target) === true;
-      let isInTools = isInside(shownViewToolsRef) || isInside(boxAtStartRef) || isInside(formatToolsRef) || isInside(readerBarRef);
       let isInPaneOrPlacement =
         isInside(sidePaneRef) || isInside(findBarRef) || isInside(replaceFieldRef) ||
         isAddressField(target) || placementIdOfElement(target) !== null;
@@ -10004,8 +9456,14 @@ export function SheetsPage({
       isEditKeptOnBlurRef.current = false;
       let isTabbedIn =
         (lastKey === 'Tab' || lastKey === 'F6') && currentTarget.contains(relatedTarget) && sidePaneRef.current?.contains(relatedTarget) !== true;
-      if (isInTools && target instanceof HTMLElement && !isPointerPressedLastRef.current) lastFocusedByKeyRef.current = target;
-      else if (currentTarget.contains(target) && (!isInside(sidePaneRef) || isTabbedIn)) lastFocusedByKeyRef.current = null;
+      if (relatedTarget !== null || !isInside(cellsRef))
+        noteFocusByKey(
+          {
+            target,
+            currentTarget,
+          },
+          isTabbedIn,
+        );
       let blurredPart = getSelectedPlacementId();
       if (blurredPart !== null) onPlacedViewCaret(blurredPart, 'left', target);
       focusWrapperRef.current = isWrapperOfDisabledControl(target) ? target : null;
@@ -10021,7 +9479,7 @@ export function SheetsPage({
         isPressUnderWay: focusTrackerRef.current?.isUnderWay() === true,
         isEntryOpen: store.getView().mode.kind !== 'navigating',
       });
-      focusKeptOnListRowRef.current = isFocusKeptOnRow ? target : null;
+      focusKeptOnListRowRef.current = isFocusKeptOnRow || target.matches('.sheet-chip-remove') ? target : null;
       if (isInListUnderCell(target) && !isFieldInList(target) && !isFocusKeptOnRow)
         getTypingTargetElement()?.focus({
           preventScroll: true,
@@ -10073,19 +9531,28 @@ export function SheetsPage({
       if (isToFunctionsButton || !(isToOwnPart || isOutOfPage)) return;
       if (event.relatedTarget !== null) return loseFocus(isLeftByPress);
       let { target } = event;
-      return whenBlurredToNothing(target, (isToNothing) => {
+      let isEntryBlurredOnAndroid =
+        IS_ANDROID_SHEET_BROWSER &&
+        [activeEditorRef, formulaBarRef].some((fieldRef) => fieldRef.current === target) &&
+        store.getView().mode.kind === 'editing' &&
+        focusTrackerRef.current?.isUnderWay() !== true &&
+        target.ownerDocument.hasFocus();
+      return (isEntryBlurredOnAndroid ? whenBlurredToNothingChecked : whenBlurredToNothing)(target, (isToNothing) => {
         let wasStillFocused = isToNothing && target.ownerDocument.activeElement === target;
+        if (isEntryBlurredOnAndroid && wasStillFocused) return;
         loseFocus(isLeftByPress);
         if (wasStillFocused) restoreFocus();
       });
-    }}><div ref={formulaRowRef} className="sheet-formula-row" aria-hidden={(isGridHiddenFromReaders && partWithFocus !== 'formulaRow' && typingTarget !== 'formulaBar') || undefined} style={headerRoomStyle} data-is-over-interactive={interactiveViewId !== null || undefined} data-starts-with-address={view.isAddressBoxDrawn || view.columnsInPlaceOfAddress !== null || undefined}><span id={CELL_ADDRESS_ID} hidden>{view.allSelectedText}</span>{view.isAddressBoxDrawn &&
+    }}><div ref={formulaRowRef} role="presentation" className="sheet-formula-row" onFocus={() => setGuideLastUsedIn(walkthrough.onShow)} onKeyDownCapture={() => setGuideLastUsedIn(walkthrough.onShow)} style={headerRoomStyle} data-is-over-interactive={interactiveViewId !== null || undefined} data-is-under-find-bar={(isFindBarShown && (view.find?.liftOfBar ?? 0) > 0) || undefined} data-starts-with-address={view.isAddressBoxDrawn || view.columnsInPlaceOfAddress !== null || undefined} data-fits-address={view.isAddressBoxDrawn || view.cellBehindInteractive !== null || undefined}><span id={CELL_ADDRESS_ID} hidden>{view.activeCellAmongSelected === null
+                ? view.allSelectedText
+                : cellWithSelectionLabel(view.activeCellAmongSelected, view.allSelectedText)}</span>{view.isAddressBoxDrawn &&
             <span ref={boxAtStartRef} role="presentation" className="sheet-address-before-formula" onMouseDown={preventMouseDownDefault} onKeyDown={onAddressKeyDown}><TooltipGroup>{children}</TooltipGroup></span>}{view.columnsInPlaceOfAddress !== null &&
             <span ref={boxAtStartRef} aria-hidden className="sheet-address-before-formula" onMouseDown={preventMouseDownDefault}><bdi className="sheet-columns-in-place-of-address">{view.columnsInPlaceOfAddress}</bdi></span>}{isViewOnly || sheetOfOwnBar !== null
             ? <span aria-hidden className="sheet-formula-sign"><Icon name={FUNCTION_ICON_PROPS.icon} size="auto" /></span>
             : (<span ref={functionsButtonRef} role="presentation" className="sheet-formula-sign" onMouseDown={preventMouseDownDefault} onKeyDown={onFunctionsButtonKeyDown} onKeyDownCapture={onFunctionListKeyDown}><Button variant="ghost" iconOnly icon={FUNCTION_ICON_PROPS.icon} className="text-muted" aria-label={functionListLabel()} aria-haspopup="listbox" aria-expanded={view.functionList !== null} tooltipSide="bottom" {...{
                     [OPENS_FUNCTION_LIST_ATTRIBUTE]: true,
                   }} onClick={askAllFunctions} /></span>)}{interactiveViewId !== null &&
-                <CellBehindBar cell={view.cellBehindInteractive} areCellsOffered={cellsOfferedFor === interactiveViewId} canWrite={isInteractiveWritable} isDrawn={isInteractiveDrawn} onGoneTo={({ sheetId, address }) => {
+                <CellBehindBar cell={view.cellBehindInteractive} areCellsOffered={cellsOfferedFor === interactiveViewId} canWrite={canWriteInInteractive} isDrawn={isInteractiveDrawn} onGoneTo={({ sheetId, address }) => {
                     store.dispatch({
                       kind: 'cellsLinkedTo',
                       place: {
@@ -10094,7 +9561,7 @@ export function SheetsPage({
                       },
                     });
                     focusCaret();
-                  }} onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => onPartKeyDown(event, 'formulaBar', null)} />}<WaitForFormula stage={formulaFromWords.stage} /><textarea key={formulaBarKey} ref={setFormulaBarElement} rows={Math.min(formulaBarLines.lineCountWithCaret, isNarrowPhone ? FORMULA_FIELD_MAX_ROWS_OPENED : FORMULA_FIELD_MAX_ROWS)} data-has-lines={formulaBarLines.opensAsCard || undefined} data-folds-lines={formulaBarLines.areLinesFolded || undefined} data-is-first-line-cut={formulaBarLines.isFirstLineCut || undefined} data-is-first-line-of-several={formulaBarLines.widthOfFirstLineOfSeveral !== null || undefined} style={formulaFirstLineStyle} id={FORMULA_FIELD_ID} lang={sheetLanguageMarker()} data-comment-target="" className="sheet-formula-field" data-is-under-hues={areReferencesWritten || undefined} aria-label={sheetMessages.formulaBar()} aria-describedby={CELL_ADDRESS_ID} aria-busy={formulaFromWords.stage?.kind === 'asked' || undefined} {...comboboxAriaProps(
+                  }} onKeyDown={(event: React.KeyboardEvent<HTMLElement>) => onPartKeyDown(event, 'formulaBar', null)} />}<WaitForFormula stage={formulaFromWords.stage} /><textarea key={formulaBarKey} ref={setFormulaBarElement} rows={Math.min(formulaBarLines.lineCountWithCaret, isNarrowPhone ? FORMULA_FIELD_MAX_ROWS_OPENED : FORMULA_FIELD_MAX_ROWS)} data-has-lines={formulaBarLines.opensAsCard || undefined} data-folds-lines={formulaBarLines.areLinesFolded || undefined} data-is-first-line-cut={formulaBarLines.isFirstLineCut || undefined} data-is-first-line-of-several={formulaBarLines.widthOfFirstLineOfSeveral !== null || undefined} style={formulaFirstLineStyle} id={FORMULA_FIELD_ID} lang={sheetLanguageMarker()} data-comment-target="" className="sheet-formula-field" data-is-under-hues={areReferencesWritten || areReferencesOfCellHued || undefined} aria-label={sheetMessages.formulaBar()} aria-describedby={CELL_ADDRESS_ID} aria-busy={formulaFromWords.stage?.kind === 'asked' || undefined} {...comboboxAriaProps(
                 false,
                 peopleList?.under === 'formulaBar'
                   ? peopleListCardIds(peopleList)
@@ -10147,17 +9614,17 @@ export function SheetsPage({
                   isFocusMoveExpectedRef.current = true;
                 }
                 if (button === 0 && pointerType !== 'touch') forgetCaretPlacement(formulaBar, store.getView().mode);
-              }} onClick={moveEntryToFormulaBar} onKeyDown={onFieldKeyDown} />{(areReferencesWritten || view.matchingBrackets !== null) &&
-            !isComposing &&
-            mode.kind === 'editing' &&
-            mode.text === view.formulaBarText &&
-            <FormulaBarReferenceHues key={`${formulaBarKey} ${typingTarget} ${JSON.stringify(formulaBarLines)} ${isNarrowPhone}`} text={view.formulaBarText} references={view.referencesInEntry} brackets={view.matchingBrackets} box={formulaBarRef} />}{!areViewToolsAtFoot &&
-            (<div ref={setViewToolsInRowElement} role="presentation" className="sheet-view-tools" onMouseDown={preventMouseDownDefault} onKeyDown={onViewToolsKeyDown}><TooltipGroup>{viewMenu}{view.viewOnlyBecause !== 'readOnly' &&
-                    !isHistoryControlInHeader &&
-                    <Button variant="ghost" iconOnly icon="History" aria-label={versionHistoryMessages.title()} pressed={view.versionHistory !== null} {...historyButtonDisabled} onClick={askVersionHistory} />}</TooltipGroup></div>)}</div><ThemeChangeNotice zoomButton={getViewToolsButton} side={areViewToolsAtFoot ? 'top' : 'bottom'} isEntryOpen={view.mode.kind !== 'navigating'} whatHasCaretAfter={whatHasCaretAfter} /><SelectedRangeAnnouncer selectedRange={view.selectedRange} /><OpenedSheetAnnouncer isUnsaid={isFocusLostUntouched && isKeyboardLikely} areOtherWordsFirst={areWaysInSeen || isErrorsAtOpeningOffered} store={store} wordsOfLoad={wordsOfLoad} /><PointedCellsAnnouncer pointedCells={view.pointedCells} isEntryOpen={mode.kind === 'editing'} /><AgentSaidAnnouncer said={view.saidOfAgent} doneByAgent={view.doneByAgent} /><EarlierVersionAnnouncer look={versionLook} isEarlierVersionLeft={isEarlierVersionLeft} /><CellsAddedAnnouncer store={store} chat={cellsAddedToChat} placeOfKeyboard={whereIsFocus} isChatCovered={false} /><WaysInHintAnnouncer areUp={areWaysInSeen} canAskAgent={typeof askAgentFromWaysInOffer === 'function'} wordsOfLoad={wordsOfLoad} /><span id={FORMULAS_SHOWN_ID} hidden>{describeLastDone({
+              }} onClick={moveEntryToFormulaBar} onKeyDown={onFieldKeyDown} />{(areReferencesOfCellHued ||
+            ((areReferencesWritten || view.matchingBrackets !== null) &&
+              !isComposing &&
+              mode.kind === 'editing' &&
+              mode.text === view.formulaBarText)) &&
+            <FormulaBarReferenceHues key={`${formulaBarKey} ${typingTarget} ${JSON.stringify(formulaBarLines)} ${isNarrowPhone}`} text={view.formulaBarText} references={areReferencesOfCellHued ? view.referencesOfEntryCell : view.referencesInEntry} hasBadges={!areReferencesOfCellHued} brackets={view.matchingBrackets} box={formulaBarRef} />}{(!areViewToolsAtFoot || isHistoryInViewTools) &&
+            (<div ref={rowViewToolsRef} role="presentation" className="sheet-view-tools" onMouseDown={preventMouseDownDefault} onKeyDown={(event) => onViewToolsKeyDown(event, 'viewTools')}><TooltipGroup>{!areViewToolsAtFoot && viewMenu}{isHistoryInViewTools &&
+                    (<Button variant="ghost" iconOnly icon="History" aria-label={versionHistoryMessages.title()} pressed={view.versionHistory !== null} pressedVariant="selected" {...historyButtonDisabled} onClick={askVersionHistory} />)}</TooltipGroup></div>)}</div><ThemeChangeNotice zoomButton={getThemeNoticeAnchor} side={areViewToolsAtFoot ? 'top' : 'bottom'} isUnderView={false} isEntryOpen={view.mode.kind !== 'navigating'} /><SelectedRangeAnnouncer selectedRange={view.selectedRange} /><OpenedSheetAnnouncer isUnsaid={isFocusLostUntouched && isKeyboardLikely} areOtherWordsFirst={areWaysInSeen || isErrorsAtOpeningOffered} store={store} wordsOfLoad={wordsOfLoad} /><PointedCellsAnnouncer pointedCells={view.pointedCells} isEntryOpen={mode.kind === 'editing'} /><AgentSaidAnnouncer said={view.saidOfAgent} doneByAgent={view.doneByAgent} /><RuleEditorCursor isCursorShown={view.grid.roomOfAgentAtWork !== null} /><EarlierVersionAnnouncer look={versionLook} isEarlierVersionLeft={isEarlierVersionLeft} /><CellsAddedAnnouncer store={store} chat={cellsAddedToChat} placeOfKeyboard={whereIsFocus} /><WaysInHintAnnouncer areUp={areWaysInSeen} canAskAgent={typeof askAgentFromWaysInOffer === 'function'} wordsOfLoad={wordsOfLoad} /><span id={FORMULAS_SHOWN_ID} hidden>{describeLastDone({
           what: 'formulasShown',
         })}</span><span id={KEY_TO_LIST_OF_KEYS_ID} hidden>{shortcutListMessages.keyThatOpensIt(IS_APPLE_PLATFORM)}</span>{IS_IOS_BROWSER &&
-        <ReaderPageAnnouncer grid={gridNow} store={store} />}<CellAddressAnnouncement cell={view.cellBehindToSay} /><LiveAnnouncer words={lastDoneWords !== null && lastDoneWords.what !== 'replaced' && describeLastDone(lastDoneWords)} timesSaid={view.lastDone === null ? 0 : objectKey(view.lastDone)} /><LiveAnnouncer words={saveLineWords ?? (connectionBackSay === 'backSaid' ? reconnectedText() : null)} />{isRetryingLong &&
+        <ReaderPageAnnouncer grid={gridNow} store={store} />}<CellAddressAnnouncement cell={view.cellBehindToSay} /><LiveAnnouncer words={lastDoneWords !== null && lastDoneWords.what !== 'replaced' && describeLastDone(lastDoneWords, true)} timesSaid={view.lastDone === null ? 0 : objectKey(view.lastDone)} /><LiveAnnouncer words={saveLineWords ?? (connectionBackSay === 'backSaid' ? reconnectedText() : null)} />{isRetryingLong &&
         <div role="alert" className="sr-only">{saveStatus}</div>}<LiveAnnouncer words={view.calculating === 'wrong'
             ? formulasTookTooLongWords()
             : view.isLongCalculationTold
@@ -10173,24 +9640,23 @@ export function SheetsPage({
             view.linkExplained.urls.length,
             view.linkExplained.urls[view.linkExplained.marked] ?? '',
             view.linkExplained.areKeysNewOnCard,
-          )} /><LiveAnnouncer words={personChipGoneTo !== undefined && personChipRemoveHint(personChipGoneTo.name)} /><LiveAnnouncer words={peopleListAnnouncement !== null
+          )} /><LiveAnnouncer words={personChipGoneTo !== undefined && personChipRemoveHint(personChipGoneTo)} /><LiveAnnouncer words={peopleListAnnouncement !== null
             ? !isComboboxInCell && peopleListAnnouncement
             : highlightedPerson !== undefined &&
               peopleListAriaForVoiceOver === null &&
               (mode.kind === 'navigating' || !isComboboxInCell || highlightedPerson.kind === 'keepAsText') &&
               peopleListRowWords(highlightedPerson)} />{(saveCard !== null ||
-        typingWaitsWords !== null ||
         view.fractionSavedToShow !== null ||
         isLongSaveToldNow ||
         view.isLongCalculationTold ||
         allSavedSay === 'said') &&
-        (<SaveStatusToast card={saveCard} typingWaits={typingWaitsWords} fractionSaved={view.fractionSavedToShow} isLongSaveTold={isLongSaveToldNow} isLongCalculationTold={view.isLongCalculationTold} ownViewShownAsApplied={view.ownViewShownAsApplied} isAllSavedSaid={allSavedSay === 'said'} action={saveCard?.offersReload === true && reloadPage !== null
+        (<SaveStatusToast card={saveCard} fractionSaved={view.fractionSavedToShow} isLongSaveTold={isLongSaveToldNow} isLongCalculationTold={view.isLongCalculationTold} ownViewShownAsApplied={view.ownViewShownAsApplied} isAllSavedSaid={allSavedSay === 'said'} action={saveCard?.offersReload === true && reloadPage !== null
               ? <ReloadPageButton reload={reloadPage} />
               : undefined} onUp={() => {
             setAnnouncedConnectionWords(connectionWords);
             if (view.saving === 'retrying' && saveCard?.isAboutConnection === false) setAllSavedSay('owed');
           }} onBarUp={() => setAllSavedSay('owed')} />)}<ErrorsAtOpeningAnnouncer store={store} wordsOfLoad={wordsOfLoad} inPageOf={cellsRef} isToastUp={isErrorsAtOpeningOffered} />{isErrorsAtOpeningOffered &&
-        (<ErrorsAtOpeningToast key={view.errorsAtOpening!.sheetId} count={view.errorsAtOpening!.count} onAgentAsked={(isInPlace) => void askFixesOfErrorsAtOpening(isInPlace)} onTakenDown={closeToastIfInsideUnpinned} cells={view.errorsAtOpening!.cells} canAttach={mode.kind !== 'editing' && (view.selectionByAddress !== null || view.isOneRangeNeeded)} fixedHere={!areFixesOffered ? 'no' : view.errorsAtOpening!.areFixesHeldBack || fixesStage === 'undecided' ? 'notNow' : 'now'} onDismissed={() => {
+        (<ErrorsAtOpeningToast key={view.errorsAtOpening!.sheetId} count={view.errorsAtOpening!.count} onAgentAsked={(isInPlace) => void askFixesOfErrorsAtOpening(isInPlace)} onTakenDown={closeToastIfInsideUnpinned} cells={view.errorsAtOpening!.cells} canAttach={mode.kind !== 'editing' && (view.selectionByAddress !== null || view.isOneRangeNeeded)} isBusy={mode.kind !== 'editing' && isRangeAskedOfAgent} fixedHere={!areFixesOffered ? 'no' : view.errorsAtOpening!.areFixesHeldBack || fixesStage === 'undecided' ? 'notNow' : 'now'} onDismissed={() => {
               let errorsAtOpening = store.getView().errorsAtOpening;
               if (errorsAtOpening === null) return;
               noteErrorsKnownOf(errorsAtOpening.sheetId, errorsAtOpening.count);
@@ -10210,7 +9676,7 @@ export function SheetsPage({
             });
             whenFocusStays(closeToastIfFocusLeft, 'dispatchesNothing');
           }} />)}<SettledWordsAnnouncer words={labelForFixRejection(view.noticeOfNoFix?.why ?? null,canPersonEdit && isChatToBeHad === true)} about={view.noticeOfNoFix?.cells ?? null} store={store} inPageOf={cellsRef} />{view.noticeOfNoFix !== null &&
-        (<NoFixToast key={`${view.noticeOfNoFix.cells} ${view.noticeOfNoFix.why}`} why={view.noticeOfNoFix.why} isChatOffered={canPersonEdit && isChatToBeHad === true} canAttach={mode.kind !== 'editing' && (view.selectionByAddress !== null || view.isOneRangeNeeded)} onAgentAsked={() => void openChatAfterNoFix()} onOver={({ byUser }) => {
+        (<NoFixToast key={`${view.noticeOfNoFix.cells} ${view.noticeOfNoFix.why}`} why={view.noticeOfNoFix.why} isChatOffered={canPersonEdit && isChatToBeHad === true} canAttach={mode.kind !== 'editing' && (view.selectionByAddress !== null || view.isOneRangeNeeded)} isBusy={mode.kind !== 'editing' && isRangeAskedOfAgent} onAgentAsked={() => void openChatAfterNoFix()} onOver={({ byUser }) => {
               store.dispatch({
                 kind: 'noticeOfNoFixPutAway',
               });
@@ -10222,10 +9688,10 @@ export function SheetsPage({
             })} staysUntilClosed={false} onOver={({ byUser }) => {
               setChartChangeUndoNotice(null);
               if (byUser) whenFocusStays(closeToastIfFocusLeft, 'dispatchesNothing');
-            }} onTakenDown={closeToastIfInsideUnpinned} />)}<SettledWordsAnnouncer words={typingWaitsWords} about="typingWaits" store={store} inPageOf={cellsRef} /><UndoOfferAnnouncer store={store} inPageOf={cellsRef} /><SettledWordsAnnouncer words={chartAddedAnnouncement(chartMaking?.is === 'notAdded' ? chartMaking : addedChartOnCard, true)} about={chartMaking === null ? null : String(chartMaking.nth)} store={store} inPageOf={cellsRef} /><SettledWordsAnnouncer words={chartChangeAnnouncement(chartChangeUndoNotice?.says ?? null)} about={chartChangeUndoNotice?.nodes.to ?? null} store={store} inPageOf={cellsRef} />{notice !== null &&
+            }} onTakenDown={closeToastIfInsideUnpinned} />)}<UndoOfferAnnouncer store={store} inPageOf={cellsRef} /><SettledWordsAnnouncer words={chartAddedAnnouncement(chartMaking?.is === 'notAdded' ? chartMaking : addedChartOnCard, true)} about={chartMaking === null ? null : String(chartMaking.nth)} store={store} inPageOf={cellsRef} /><SettledWordsAnnouncer words={chartChangeAnnouncement(chartChangeUndoNotice?.says ?? null)} about={chartChangeUndoNotice?.nodes.to ?? null} store={store} inPageOf={cellsRef} />{notice !== null &&
         <div key={`said ${objectKey(notice)}`} role="alert" className="sr-only">{(isSavingStoppedRefusal(notice) ? saveStatus : null) ?? noticeText(notice)}</div>}{notice !== null &&
         !isNoticeShown &&
-        (<MountedToast key={`toast ${objectKey(notice)}`} words={noticeText(notice)} {...(notice.kind === 'callsForFixesFailed' && WARNING_TOAST_ICON_PROPS)} action={notice.kind === 'fileNotImported' && notice.why === 'excelFileDropped'
+        (<MountedToast key={`toast ${objectKey(notice)}`} words={isInteractiveCantWriteNotice ? INTERACTIVE_SHEET_WORDS.controlCantWrite() : noticeText(notice)} {...(notice.kind === 'callsForFixesFailed' && WARNING_TOAST_ICON_PROPS)} {...(notice.kind === 'linkNotCopied' && LINK_NOT_COPIED_NOTICE)} action={notice.kind === 'fileNotImported' && notice.why === 'excelFileDropped'
                 ? (<Button variant="secondary" size="sm" onClick={() => {
                       askFilesForAgent('computer');
                       store.dispatch({
@@ -10233,20 +9699,28 @@ export function SheetsPage({
                         notice,
                       });
                     }}>{sheetMessages.importFromExcel()}</Button>)
-                : undefined} staysUntilClosed={!noticeGivesWay(notice) || mode.kind === 'editing'} onOver={({ byUser }) => {
+                : isInteractiveCantWriteNotice
+                  ? (<PlacedViewFixAsk isInToast words={INTERACTIVE_SHEET_WORDS.askToFixControl()} ask={async (request) => {
+                        let outcome = (await interactiveChartAsk.ask?.(request)) ?? 'failed';
+                        if (outcome === 'taken')
+                          store.dispatch({
+                            kind: 'noticeDismissed',
+                            notice,
+                          });
+                        return outcome;
+                      }} />)
+                  : undefined} staysUntilClosed={!noticeGivesWay(notice) || mode.kind === 'editing'} onOver={({ byUser }) => {
               store.dispatch({
                 kind: 'noticeDismissed',
                 notice,
               });
               if (byUser) whenFocusStays(closeToastIfFocusLeft, 'dispatchesNothing');
-            }} onTakenDown={closeToastIfInsideUnpinned} />)}{wasSomethingKeptOff &&
-        <div role="alert" className="sr-only">{agentMissedMessageText()}</div>}{wasSomethingKeptOff &&
-        <MountedToast words={agentMissedMessageText()} staysUntilClosed onOver={() => {}} onTakenDown={closeToastIfInsideUnpinned} />}{isEditingBackNoticeShown &&
+            }} onTakenDown={closeToastIfInsideUnpinned} />)}{isEditingBackNoticeShown &&
         (<MountedToast words={editingBackOnText()} staysUntilClosed={false} onOver={() => {
             setIsEditingBackNoticeShown(false);
             closeToastIfInsideUnpinned();
-          }} onTakenDown={closeToastIfInsideUnpinned} />)}<AgentUnavailableToast store={store} chat={chatWithAgent} placeOfKeyboard={whereIsFocus} hasWindowFocus={hasPageFocus} isSaidElsewhere={({ pressed, chartId, request }) =>
-          pressed === INSERT_CHART_LABEL
+          }} onTakenDown={closeToastIfInsideUnpinned} />)}<AgentUnavailableToast store={store} chat={chatWithAgent} placeOfKeyboard={whereIsFocus} hasWindowFocus={hasPageFocus} isSaidElsewhere={({ pressed, range, chartId, request }) =>
+          pressed === INSERT_CHART_LABEL && range !== undefined
             ? chatWithAgent.isToBeHad() !== true
             : chartId !== undefined && request !== undefined && chatWithAgent.isToBeHad() !== false} standInFor={commentInsteadOfChat} onToastUp={() => observeToasts()} onGone={closeToastIfInsideUnpinned} /><AddedToMessageToast store={store} chat={cellsAddedToChat} placeOfKeyboard={whereIsFocus} hasWindowFocus={hasPageFocus} isAgentWorking={view.isAgentWorking} isChatCovered={false} onGone={closeToastIfInsideUnpinned} />{commentsLayer}{doesCommentModePickCells &&
         !view.hasCommentModeRefused &&
@@ -10258,15 +9732,23 @@ export function SheetsPage({
                 notice: newsOfLoss,
               });
               closeToastIfInsideUnpinned();
-            }} onTakenDown={closeToastIfInsideUnpinned} />)}<SortFilterCardPopover cardToAdd={filterNotDrawnCard} whatHasCaretAfterCard={whatHasCaretAfterFilterBarCard} onColumnAsked={openFilterListAt} timesPressed={timesFocusBegun} crossPressed={null} />{view.ownFilterBar !== null &&
-        <OwnFilterBarView bar={view.ownFilterBar} cardToAdd={filterBarCard} whatHasCaretAfterCard={whatHasCaretAfterFilterBarCard} onColumnAsked={openFilterListAt} columnOpen={filterListChip} timesPressed={timesFocusBegun} onLineRemoved={removeOwnFilterLine} onSortRemoved={removeOwnSort} onSortMadeForEveryone={view.viewOnlyBecause === null ? makeOwnSortForEveryone : null} actsOnNamedViews={actsOnNamedViews} onRefreshed={refreshOwnFilters} onCleared={clearOwnFiltersOfSheet} onLookAgain={lookAtOwnFiltersAgain} onGoingWithCaret={focusCaret} onKeyDown={onOwnFilterBarKeyDown} className={sheetBehindSidePaneClass} style={headerRoomStyle} ref={ownFilterBarRef} />}{connectedTableBar !== null &&
-        <ConnectedTableBar bar={connectedTableBar} howItStandsInWords={connectedTableStandsWords} onRefresh={isRefreshOfferedNow ? connectedTableActs.refresh : null} onRefusalSentAway={connectedTableActs.sendRefusalAway} onAgentAsked={isChatToBeHadOrWas ? openChatAboutRefresh : null} hasUnsavedEdits={view.hasUnsavedEdits} onSourceToggled={connectedTableActs.toggleSource} onKeyDown={onConnectedTableBarKeyDown} className={sheetBehindSidePaneClass} style={headerRoomStyle} ref={connectedTableBarRef} />}{view.pivotTableOutOfDate !== null &&
-        <PivotTableOutOfDateBar isTableClear={view.pivotTableOutOfDate.isTableClear} onPress={view.viewOnlyBecause === null ? updatePivotTableOutOfDate : null} onKeyDown={onPivotTableBarKeyDown} className={sheetBehindSidePaneClass} style={headerRoomStyle} ref={pivotTableBarRef} />}<LiveAnnouncer words={view.pivotTableOutOfDate !== null && pivotOutOfDateWords(view.pivotTableOutOfDate.isTableClear)} /><LiveAnnouncer words={connectedTableBar !== null && joinMessageParts(connectedTableStandsWords)} />{findBar}<div ref={watchKeyboardSlides} {...edgeStretchPressProps} className="sheet-with-group-margins" data-are-tabs-away={areTabsAway || undefined} data-is-frame-shortened={isFrameShortened || undefined} data-is-bar-of-phone={isNarrowWithFormatBar || undefined} style={{
+            }} onTakenDown={closeToastIfInsideUnpinned} />)}<SortFilterCardPopover cardToAdd={filterNotDrawnCard} onColumnAsked={openFilterListAt} isCardAlone />{view.ownFilterBar !== null &&
+        (<TooltipGroup><OwnFilterBarView bar={view.ownFilterBar} cardToAdd={filterBarCard} onColumnAsked={openFilterListAt} columnOpen={filterListChip} onLineRemoved={removeOwnFilterLine} onSortRemoved={removeOwnSort} onSortSet={setOwnSort} onSortMadeForEveryone={view.viewOnlyBecause === null ? makeOwnSortForEveryone : null} actsOnNamedViews={actsOnNamedViews} onRefreshed={refreshOwnFilters} onCleared={clearOwnFiltersOfSheet} onLookAgain={lookAtOwnFiltersAgain} onGoingWithCaret={focusCaret} onKeyDown={onOwnFilterBarKeyDown} className={narrowLayout.isLow
+              ? `${sheetBehindSidePaneClass} sheet-in-low-window`
+              : sheetBehindSidePaneClass} style={headerRoomStyle} ref={ownFilterBarRef} /></TooltipGroup>)}{connectedTableBar !== null &&
+        isConnectedTableStandSaid &&
+        <ConnectedTableBar bar={connectedTableBar} isPaneHidden={false} howItStandsInWords={connectedTableStandsWords} onRefresh={isRefreshOfferedNow ? connectedTableActs.refresh : null} onRefusalSentAway={connectedTableActs.sendRefusalAway} onAgentAsked={isChatToBeHadOrWas ? openChatAboutRefresh : null} hasUnsavedEdits={view.hasUnsavedEdits} onSourceToggled={connectedTableActs.toggleSource} onKeyDown={onConnectedTableBarKeyDown} className={sheetBehindSidePaneClass} style={headerRoomStyle} ref={connectedTableBarRef} />}{view.pivotTableOutOfDate !== null &&
+        <PivotTableOutOfDateBar isTableClear={view.pivotTableOutOfDate.isTableClear} onPress={view.viewOnlyBecause === null ? updatePivotTableOutOfDate : null} onKeyDown={onPivotTableBarKeyDown} className={sheetBehindSidePaneClass} style={headerRoomStyle} ref={pivotTableBarRef} />}{view.changesInInteractive !== null &&
+        <SheetChangesBar key={interactiveViewId} changes={view.changesInInteractive.all} {...changesBarActs} onUndone={view.interactive?.hasChangesToUndo === true ? changesBarActs.onUndone : null} onSaved={view.interactive?.hasDefaultsToSave === true ? changesBarActs.onSaved : null} onGoingWithCaret={focusCaret} onKeyDown={onChangesBarKeyDown} className={sheetBehindSidePaneClass} ref={changesBarRef} />}<LiveAnnouncer words={view.pivotTableOutOfDate !== null && pivotOutOfDateWords(view.pivotTableOutOfDate.isTableClear)} /><LiveAnnouncer words={isConnectedTableBarShown(view) && isConnectedTableStandSaid && joinMessageParts(connectedTableStandsWords)} />{findBar}<div ref={watchKeyboardSlides} {...edgeStretchPressProps} className="sheet-with-group-margins" data-are-tabs-away={areTabsAway || undefined} data-are-tools-docked={areToolsDocked || undefined} data-do-tabs-give-way={doTabsGiveWay || undefined} data-is-frame-shortened={isFrameShortened || undefined} data-is-bar-of-phone={isNarrowWithFormatBar || undefined} data-bars-at-foot={barsAtFoot === 'inPlace' ? undefined : barsAtFoot} data-has-arrow-over-cells={true} style={{
+          ...(barsAtFoot !== 'inPlace' && {
+            '--sheet-height-of-tabs': `${barsPulledByFinger.heightOfTabs}px`,
+            '--sheet-height-of-bars-at-foot': `${barsPulledByFinger.heightOfAll}px`,
+          }),
           marginBlockStart: (view.find?.roomAboveGrid ?? 0) * zoom,
           ...groupMarginRoomStyle(view.groupMargins, zoom),
         }}>{view.groupMargins.columns !== null &&
-            <GroupMargin ref={setFooterExtra} isHiddenFromReaders={isGridHiddenFromReaders && partWithFocus !== 'stripsOfGroups'} margin={view.groupMargins.columns} zoom={zoom} onMarkPressed={onGroupMarkPressed} onLevelChosen={chooseGroupLevel} />}{view.groupMargins.rows !== null &&
-            <GroupMargin ref={setHeaderExtra} isHiddenFromReaders={isGridHiddenFromReaders && partWithFocus !== 'stripsOfGroups'} margin={view.groupMargins.rows} zoom={zoom} onMarkPressed={onGroupMarkPressed} onLevelChosen={chooseGroupLevel} />}<div className="sheet-under-find-bar relative flex min-h-0 flex-col overflow-clip"><LeaveCellsHint cells={cellsRef} doesEscapeStepOut={view.escapeInCells === 'stepsOut' && view.openUnderCell === null && !view.isEscapeForFix} isCardUnderCell={view.errorExplained !== null || view.linkExplained !== null} hasEscapeSteppedOut={view.lastDone?.what === 'steppedOutOfCells'} /><div ref={cellsRef} className="sheet-grid min-h-0 flex-1" inert={sheetOfOwnBar !== null && !isOwnEntryOpen} data-shows-entry-alone={isRecordsPointedIn || undefined} role="presentation" {...gridlinesDataAttribute(gridNow)} data-is-stepped-out-of={view.isSteppedOutOfCells} data-is-chart-asked-in-words={(isChartMenuOpen && chartAskTyped.trim() !== '') || undefined} data-is-come-to-by-tab={isComeToByTab || undefined} data-holds-edge-of={gridNow.edgeHeldOf ?? undefined} data-holds-fill-handle={gridNow.isFillHandleHeld} data-is-grabbed={isPointerHeldInCells ||
+            <GroupMargin ref={setFooterExtra} margin={view.groupMargins.columns} zoom={zoom} onMarkPressed={onGroupMarkPressed} onLevelChosen={chooseGroupLevel} />}{view.groupMargins.rows !== null &&
+            <GroupMargin ref={setHeaderExtra} margin={view.groupMargins.rows} zoom={zoom} onMarkPressed={onGroupMarkPressed} onLevelChosen={chooseGroupLevel} />}<div className="sheet-under-find-bar relative flex min-h-0 flex-col overflow-clip"><LeaveCellsHint cells={cellsRef} doesEscapeStepOut={view.escapeInCells === 'stepsOut' && view.openUnderCell === null && !view.isEscapeForFix} isCardUnderCell={view.errorExplained !== null || view.linkExplained !== null} hasEscapeSteppedOut={view.lastDone?.what === 'steppedOutOfCells'} /><div ref={cellsRef} className="sheet-grid min-h-0 flex-1" inert={sheetOfOwnBar !== null && !isOwnEntryOpen} data-shows-entry-alone={isRecordsPointedIn || undefined} role="presentation" {...gridlinesDataAttribute(gridNow)} data-is-stepped-out-of={view.isSteppedOutOfCells} data-is-chart-asked-in-words={(isChartMenuOpen && chartAskTyped.trim() !== '') || undefined} data-is-come-to-by-tab={isComeToByTab || undefined} data-holds-edge-of={gridNow.edgeHeldOf ?? undefined} data-holds-fill-handle={gridNow.isFillHandleHeld} data-is-grabbed={isPointerHeldInCells ||
                   gridNow.areLinesDragged ||
                   gridNow.columnsRiding !== null ||
                   gridNow.areCellsHeld ||
@@ -10275,12 +9757,7 @@ export function SheetsPage({
                     ? undefined
                     : {
                         cursor: rotatedResizeCursor(gridNow.placedViewHeldBy, 0),
-                      }} data-lines-to-take-hold-of={gridNow.linesToTakeHoldOf ?? undefined} data-are-columns-riding={gridNow.areColumnsDrawnAsLanded || undefined} onKeyDown={onCellsKeyDown} onKeyUp={noteModifierKeys} onPointerDown={onGridPointerDown} onMouseDown={onGridMouseDown} onMouseDownCapture={(event) => {
-                  if (!isRestOfPressSwallowedRef.current) return;
-                  isRestOfPressSwallowedRef.current = false;
-                  event.preventDefault();
-                  event.stopPropagation();
-                }} onPointerUpCapture={(event) => {
+                      }} data-lines-to-take-hold-of={(view.isOneRangeNeeded ? null : gridNow.linesToTakeHoldOf) ?? undefined} data-are-columns-riding={gridNow.areColumnsDrawnAsLanded || undefined} onKeyDown={onCellsKeyDown} onKeyUp={noteModifierKeys} onPointerDown={onGridPointerDown} onMouseDown={onGridMouseDown} onPointerUpCapture={(event) => {
                   linkPress.letGo(event, hasPointerMovedRef.current);
                   lineBoxPresses.letGo(event, hasPointerMovedRef.current);
                 }} onPointerMove={onGridPointerMove} onPointerEnter={(event) => {
@@ -10326,7 +9803,7 @@ export function SheetsPage({
                     })
                   )
                     isMouseDownHandledRef.current = true;
-                  pinchZoom.fingerLifted(event.pointerId, event.timeStamp);
+                  pinchZoom.fingerLifted(event.pointerId);
                   if (event.pointerId === secondFingerIdRef.current) secondFingerIdRef.current = null;
                   if (isSecondFinger(event)) return;
                   if (event.pointerId === firstFingerIdRef.current && secondFingerIdRef.current === null)
@@ -10392,13 +9869,11 @@ export function SheetsPage({
                 }} onPointerDownCapture={() => {
                   isClickToSwallowRef.current = false;
                   isMouseDownHandledRef.current = false;
-                  isRestOfPressSwallowedRef.current = false;
                 }} onClickCapture={(event) => {
                   if (isClickToSwallowRef.current && event.detail > 0) event.stopPropagation();
                   isClickToSwallowRef.current = false;
                 }} onClick={(event) => {
                   if (event.detail !== 2) shutDropdownLeftOpenByPress();
-                  if (isOnSkipTarget(event) && gridNow.selectionSummary?.opensMenu === true) askFigures();
                   let commentHandle = commentCornerKeyAtTarget(event);
                   if (commentHandle !== null)
                     store.dispatch({
@@ -10418,8 +9893,10 @@ export function SheetsPage({
                     !isPressForMenuRef.current &&
                     !event.metaKey &&
                     !event.ctrlKey
-                  )
+                  ) {
+                    placeCaretAtPressInLeftCell(event);
                     onPressedTwice(pointInGrid(event), false);
+                  }
                   shutDropdownLeftOpenByPress();
                 }}><span id={ERROR_DESCRIPTION_ID} hidden>{view.errorOfActiveCell !== null && errorExplanationWords(view.errorOfActiveCell, canPersonEdit)}</span><span id={LINK_ADDRESS_ID} hidden>{view.whereWordsOfActiveCellLink !== null && view.isAddressOfActiveCellBuilt
                         ? builtLinkAddressLabel(view.whereWordsOfActiveCellLink)
@@ -10443,34 +9920,34 @@ export function SheetsPage({
                                 })
                               : (<div ref={gridFocusRef} id={SHEET_ROWS_ID} className="sheet-rows" role="grid" tabIndex={gridTabIndex} onFocus={({ target, currentTarget, relatedTarget }) => {
                                 if (target === currentTarget) onGridFocusFromOutside(relatedTarget);
-                              }} {...gridAriaAttributes}>{drawGrid(null)}</div>)}</ReadersScroller><HiddenFromVoiceOverOnIos isHidden={isGridHiddenFromReaders && partWithFocus !== 'overCells'}><AddAtEndOfSheet key={shownSheet?.sheetId} grid={gridNow} isColumnCountCardOpen={isColumnCountCardOpen} onAdd={askLinesAtEnd} onColumnCountAsked={askColumnCountCard} onCaretAtEnd={setCaretAtEnd} onCaretLost={() => {
+                              }} {...gridAriaAttributes}>{drawGrid(null)}</div>)}</ReadersScroller><AddAtEndOfSheet key={shownSheet?.sheetId} grid={gridNow} isColumnCountCardOpen={isColumnCountCardOpen} onAdd={askLinesAtEnd} onColumnCountAsked={askColumnCountCard} onCaretAtEnd={setCaretAtEnd} onCaretLost={() => {
                                 setCaretAtEnd(null);
                                 if (cellsRef.current?.ownerDocument.hasFocus() === true) focusCaret();
-                              }} /><TableLookTransitions grid={gridNow} lines={linesOnShow} /><React.Fragment key={`filters-${shownSheet?.sheetId}`}><FilterTableOutlines outlines={gridNow.filteredTableOutlines} body={gridNow.body} filteredTablesDrawn={gridNow.filteredTablesDrawn} /><FilterButtonsLayer buttons={gridNow.filterButtons} filteredTablesDrawn={gridNow.filteredTablesDrawn} pointedAt={filterButtonPointedAt.pointedAt} ofFoundTablesShown={ofFoundTablesShown} body={gridNow.body} onListAsked={onFilterButtonPressed} onGoingWithCaret={focusCaret} /></React.Fragment><TableHandle grid={gridNow} calledFor={tableHandleCalledFor} isMenuOpen={view.menu?.ofHandleOfTable !== undefined} onWentFromSight={tableHandleCall.handleWentFromSight} /><ColumnGrips grid={gridNow} calledFor={columnHeadingsCall.calledFor} /><ColumnsRiding grid={gridNow} gridRef={cellsRef} zoom={zoom} /><CellsHeld held={gridNow.cellsHeld} body={gridNow.body} density={gridNow.density} /><OffersAtSelection grid={gridNow} zoom={zoom} offers={offersAtSelection} isHeldBack={isAnyLayerHeldBack} wasLastPressByMouse={() => wasLastPressByMouseRef.current} onCaretLost={focusCaret} /><PlacedViewsLayer placedViews={gridNow.placedViews} chartBeingMade={gridNow.chartBeingMade} sheetOnShow={shownSheetIdOf(view)} onChartBeingMadeGone={forgetChartBeingMade} body={gridNow.body} zoom={zoom} runsOn={chartsRunOn} tap={placedViewTap} hearPresses={chartTaps.hear} onAct={actOnPlacedView} onAskAgent={isChatToBeHad === true ? openChatAboutChart : null} doesChatTakeWords={doesChatTakeWordsAtOnce} onSendToAgent={sendAboutChart} onFixAsked={(isChatToBeHad ?? wasChatToBeHad) ? sendPressAboutChart : null} onNoticeWithFixCame={lookAtChatUnlessComingSoon} changes={changesOfCharts} pointChart={store.askForEditOfChart} onKeepAnswered={(nodes, says) =>
+                              }} /><TableLookTransitions grid={gridNow} lines={linesOnShow} /><React.Fragment key={`filters-${shownSheet?.sheetId}`}><FilterTableOutlines outlines={gridNow.filteredTableOutlines} body={gridNow.body} filteredTablesDrawn={gridNow.filteredTablesDrawn} /><FilterButtonsLayer buttons={gridNow.filterButtons} filteredTablesDrawn={gridNow.filteredTablesDrawn} pointedAt={filterButtonPointedAt.pointedAt} ofFoundTablesShown={ofFoundTablesShown} body={gridNow.body} onListAsked={onFilterButtonPressed} onGoingWithCaret={focusCaret} /></React.Fragment><TableHandle grid={gridNow} calledFor={tableHandleCalledFor} isMenuOpen={view.menu?.ofHandleOfTable !== undefined} onWentFromSight={tableHandleCall.handleWentFromSight} /><ColumnGrips grid={gridNow} calledFor={columnHeadingsCall.calledFor} /><ColumnsRiding grid={gridNow} gridRef={cellsRef} zoom={zoom} /><CellsHeld held={gridNow.cellsHeld} body={gridNow.body} density={gridNow.density} /><OffersAtSelection grid={gridNow} zoom={zoom} offers={offersAtSelection} isHeldBack={isAnyLayerHeldBack} onCaretLost={focusCaret} /><PlacedViewsLayer placedViews={gridNow.placedViews} chartBeingMade={gridNow.chartBeingMade} sheetOnShow={shownSheetIdOf(view)} onChartBeingMadeGone={forgetChartBeingMade} body={gridNow.body} footOfSideCard={gridNow.footOfSideCard} zoom={zoom} runsOn={chartsRunOn} tap={placedViewTap} hearPresses={chartTaps.hear} onAct={actOnPlacedView} onAskAgent={isChatToBeHad === true ? openChatAboutChart : null} doesChatTakeWords={doesChatTakeWordsAtOnce} onSendToAgent={sendAboutChart} onFixAsked={(isChatToBeHad ?? wasChatToBeHad) ? sendPressAboutChart : null} onNoticeWithFixCame={lookAtChatUnlessComingSoon} changes={changesOfCharts} pointChart={store.askForEditOfChart} onKeepAnswered={(nodes, says) =>
                               setChartChangeUndoNotice({
                                 says,
                                 nodes,
-                              })} isKeyOfMenu={isKeyOfMenu} onCardOpened={onChartMadeLastOvertaken} cardUnderChart={cardUnderChartRef} onCaret={onPlacedViewCaret} onSidesPressed={notePlacedViewPress} onCaretTaken={closeMenuAndRefocus} saidAtRest={renderSettledWordsAnnouncer} /><GridScrollbars grid={gridNow} store={store} zoom={zoom} /><ExpandedEntryFinishButton grid={gridNow} onFinished={() => dispatchThenFocusTyping('expandedEntryFinished')} /></HiddenFromVoiceOverOnIos><PeopleField people={peopleListField} chipGoneTo={view.peopleList?.chipGoneTo ?? null} place={peopleListPlacement} corners={entryBox === null ? undefined : cornerStyleOnTables(entryBox, gridNow)} keepsToColumn={doesPeopleListKeepToColumn} within={popupBounds} onPersonRemoved={removePersonFromField} onSized={noteEntryHelperRect} typed={entryTextLooks}><CellEntryHint grid={gridNow} /><WordsOffered grid={gridNow} offered={view.wordsOffered} isKeyDrawn={isOfferKeyDrawn} store={store} /><FormulaArriving grid={gridNow} stage={formulaFromWords.stage} actsHeld={formulaFromWords.actsHeld} text={mode.kind === 'editing' ? mode.text : ''} isInFontOfFormulas={isEditingFormula} dispatch={dispatchFromEntryHelper} />{cellEditor}</PeopleField><HiddenFromVoiceOverOnIos isHidden={isGridHiddenFromReaders && partWithFocus !== 'overCells'}><WordsOfferedButton grid={gridNow} offered={view.wordsOffered} isKeyDrawn={isOfferKeyDrawn} onPressed={pressWordsOffered} /><ExpandButtonAtSelection grid={gridNow} entryBoxRef={typingFieldRef} zoom={zoom} isHeldBack={isAnyLayerHeldBack || isWrapOffered} wasLastPressByMouse={() => wasLastPressByMouseRef.current} onPressed={() => dispatchThenFocusTyping('entryExpandedOrCollapsed')} /></HiddenFromVoiceOverOnIos></TextWidthProvider>{gridNow.editorBox !== null &&
+                              })} isKeyOfMenu={isKeyOfMenu} onCardOpened={onChartMadeLastOvertaken} cardUnderChart={cardUnderChartRef} onCaret={onPlacedViewCaret} onSidesPressed={notePlacedViewPress} onCaretTaken={closeMenuAndRefocus} saidAtRest={renderSettledWordsAnnouncer} /><GridScrollbars grid={gridNow} store={store} zoom={zoom} /><ExpandedEntryFinishButton grid={gridNow} onFinished={() => dispatchThenFocusTyping('expandedEntryFinished')} /><ChipPickerList people={peopleInField} options={optionsInField} chipGoneTo={(view.peopleList ?? dropdownList)?.chipGoneTo ?? null} place={peopleListPlacement} corners={entryBox === null ? undefined : cornerStyleOnTables(entryBox, gridNow)} keepsToColumn={doesPeopleListKeepToColumn} within={popupBounds} onChipRemoved={removePersonFromField} onSized={noteEntryHelperRect} typed={entryTextLooks}><CellEntryHint grid={gridNow} /><WordsOffered grid={gridNow} offered={view.wordsOffered} isKeyDrawn={isOfferKeyDrawn} store={store} /><FormulaArriving grid={gridNow} stage={formulaFromWords.stage} text={mode.kind === 'editing' ? mode.text : ''} isInFontOfFormulas={isEditingFormula} dispatch={dispatchFromEntryHelper} />{cellEditor}</ChipPickerList><WordsOfferedButton grid={gridNow} offered={view.wordsOffered} isKeyDrawn={isOfferKeyDrawn} onPressed={pressWordsOffered} /><ExpandButtonAtSelection grid={gridNow} entryBoxRef={typingFieldRef} zoom={zoom} isHeldBack={isAnyLayerHeldBack || isWrapOffered} onPressed={() => dispatchThenFocusTyping('entryExpandedOrCollapsed')} /></TextWidthProvider>{gridNow.editorBox !== null &&
                         gridNow.editorFlagStands !== null &&
                         entryCellLabel !== null &&
                         (<div aria-hidden className="sheet-name-flags-of-others sheet-flag-on-editor" data-stands={gridNow.editorFlagStands} style={outlineBoxInBody(gridNow.editorBox, gridNow.body)}><div><span style={{
-                                maxWidth: `min(240px, ${gridNow.body.width - gridNow.editorBox.left}px)`,
-                              }}><bdi>{entryCellLabel.sheet}</bdi>{entryCellLabel.cell}</span></div></div>)}</div></div>{importOnGrid.pictureOverGrid}<AddColumnsPopover isOpen={isColumnCountCardOpen} columnCount={gridNow.columnCount} opener={getAddColumnsButton} onShut={() => setIsColumnCountCardOpen(false)} onKeyPressed={noteCaretAtEndOnKey} onCountChosen={(count) => {
+                                maxWidth: `min(240px, ${Math.max(gridNow.body.width, gridNow.editorBox.showsIn.left + gridNow.editorBox.showsIn.width) - gridNow.editorBox.left}px)`,
+                              }}><bdi>{entryCellLabel.sheet}</bdi>{entryCellLabel.cell}</span></div></div>)}<div aria-hidden className={SHEET_COMES_GROUND_CLASS} /><div aria-hidden className={SHEET_COMES_VEIL_CLASS} /><div inert className={SHEET_COMES_STILL_CLASS} /></div></div>{importOnGrid.pictureOverGrid}<AddColumnsPopover isOpen={isColumnCountCardOpen} columnCount={gridNow.columnCount} opener={getAddColumnsButton} onShut={() => setIsColumnCountCardOpen(false)} onKeyPressed={noteCaretAtEndOnKey} onCountChosen={(count) => {
                   askLinesAtEnd('columns', count);
                   forgetComeToByTab();
-                }} whatHasCaretAfter={whatHasCaretAfter} /><CalendarUnderCell popupRef={calendarPopupRef} calendar={view.calendar} anchor={calendarAnchor} isEntryOpen={mode.kind === 'editing'} timesAsked={view.timesCalendarAsked} whatHasCaretAfter={whatHasCaretAfter} isKeyboardLeftOutside={isPageLeftWithoutPointer} onGivenUp={closeCalendarIfStill} onShut={closeCalendar} onDayChosen={chooseDay} onTimeChosen={chooseTime} onKeyDown={onCalendarKeyDown} onKeyBroughtCaret={redispatchKeyToFocused} onCaretCame={noteCalendarOpenedOnIos} />{connectedTableBar?.hasNoRecords === true &&
+                }} /><CalendarUnderCell popupRef={calendarPopupRef} calendar={view.calendar} anchor={calendarAnchor} isEntryOpen={mode.kind === 'editing'} timesAsked={view.timesCalendarAsked} isKeyboardLeftOutside={isPageLeftWithoutPointer} onGivenUp={closeCalendar} onShut={closeCalendar} onDayChosen={chooseDay} onTimeChosen={chooseTime} onKeyDown={onCalendarKeyDown} />{connectedTableBar?.hasNoRecords === true &&
                 !connectedTableBar.isLoading &&
                 view.sheetPointedIn === null &&
                 (<ConnectedTableIssueMessage bar={connectedTableBar} whyInWords={emptyConnectedTableWords(
                     connectedTableBar.stands,
                     connectedTableBar.connector,
                     isRefreshOfferedNow,
-                  )} onRefresh={isRefreshOfferedNow ? connectedTableActs.refresh : null} onAgentAsked={isChatToBeHadOrWas ? openChatAboutRefresh : null} hasUnsavedEdits={view.hasUnsavedEdits} onKeyDown={onConnectedTableBarKeyDown} zoom={zoom} isUnderFindBar={view.foundInTable?.isBarUp === true} ref={connectedTableMessageRef} />)}{view.recordsOfTable !== null &&
+                  )} onRefresh={isRefreshOfferedNow ? connectedTableActs.refresh : null} onAgentAsked={isChatToBeHadOrWas ? openChatAboutRefresh : null} hasUnsavedEdits={view.hasUnsavedEdits} onKeyDown={onConnectedTableBarKeyDown} zoom={zoom} reachOfFindBar={view.foundInTable?.reachOfBar ?? 0} ref={connectedTableMessageRef} />)}{view.recordsOfTable !== null &&
                 view.markedInTable !== null &&
                 (
-                <RecordsTable key={view.recordsOfTable.sheetId} records={view.recordsOfTable} found={view.foundInTable} selected={view.selectedInTable} marked={view.markedInTable} onCellPicked={pickCellOfTable} onCellMeasured={onCellMeasured} textOfEntryOutOfView={isOwnEntryOpen && mode.kind === 'editing' && gridNow.editorBox === null ? mode.text : null} isTextOfEntryPointed={mode.kind === 'editing' && view.pointedReference?.text === mode.text} mouseAroundErrors={errorCardHover} errorOfActiveRecordInWords={view.errorOfActiveCell === null
+                <RecordsTable key={view.recordsOfTable.sheetId} records={view.recordsOfTable} found={view.foundInTable} selected={view.selectedInTable} marked={view.markedInTable} onCellPicked={pickCellOfTable} onMenuAsked={askMenuInTable} onCellMeasured={onCellMeasured} textOfEntryOutOfView={isOwnEntryOpen && mode.kind === 'editing' && gridNow.editorBox === null ? mode.text : null} isTextOfEntryPointed={mode.kind === 'editing' && view.pointedReference?.text === mode.text} mouseAroundErrors={errorCardHover} errorOfActiveRecordInWords={view.errorOfActiveCell === null
                         ? null
-                        : errorExplanationWords(view.errorOfActiveCell, canPersonEdit)} isEventUnfinished={isTableEventUnfinished} onKeyForCells={onRecordsKeyDown} isLoading={connectedTableBar?.isLoading === true} zoom={zoom} onKeyDown={onInteractiveKeyDown} wasKeyPressedLast={wasKeyPressedLast} hasTabOrF6BroughtFocusFrom={hasTabOrF6BroughtFocusFrom} scrollerRef={recordsScrollerRef} isPointedIn={isRecordsPointedIn} columnInUse={isRecordsPointedIn ? pointedColumnId : filterListColumn} inUseFrom={isRecordsPointedIn ? (pointedAnchor?.columnId ?? null) : null} onNamePressed={pickColumnOfTable} onCopyChosen={copyFromTableColumn} isViewOnly={isViewOnly} onColumnSized={sizeColumnOfTable} isOwnEntryOpen={isOwnEntryOpen} onFormulaColumnAsked={onFormulaColumnAsked} onFormulaColumnActedOn={onFormulaColumnActedOn} />)}{view.interactive !== null &&
+                        : errorExplanationWords(view.errorOfActiveCell, canPersonEdit)} isEventUnfinished={isTableEventUnfinished} onKeyForCells={onRecordsKeyDown} isLoading={connectedTableBar?.isLoading === true} isFetching={connectedTableBar?.stands.kind === 'refreshing' || connectedTableBar?.stands.kind === 'loadingRows'} zoom={zoom} onKeyDown={onInteractiveKeyDown} wasKeyPressedLast={wasKeyPressedLast} hasTabOrF6BroughtFocusFrom={hasTabOrF6BroughtFocusFrom} scrollerRef={recordsScrollerRef} widthUnderSideCardRef={sideCardOverlapRef} isPointedIn={isRecordsPointedIn} columnInUse={isRecordsPointedIn ? pointedColumnId : filterListColumn} inUseFrom={isRecordsPointedIn ? (pointedAnchor?.columnId ?? null) : null} onNamePressed={pickColumnOfTable} onCopyChosen={copyFromTableColumn} isViewOnly={isViewOnly} onColumnSized={sizeColumnOfTable} isOwnEntryOpen={isOwnEntryOpen} onFormulaColumnAsked={onFormulaColumnAsked} onFormulaColumnActedOn={onFormulaColumnActedOn} />)}{view.interactive !== null &&
                 <InteractiveSheetSection key={interactiveViewId} sectionRef={interactiveSectionRef} wasKeyPressedLast={wasKeyPressedLast} runsOn={interactivesRunOn} interactive={view.interactive} zoom={zoom} isViewOnly={isViewOnly} onWrite={(cells, press, whenWritten) => {
                     if (interactiveViewId !== null)
                       store.dispatch({
@@ -10504,24 +9981,27 @@ export function SheetsPage({
                           kind: 'reversalInInteractiveAsked',
                           reversal: focusMove === 'undo' ? 'undoOfAPress' : 'redo',
                         })
-                      : void moveCaretTo('cells', focusMove === 'nextPart' ? 1 : -1)} onKeyDown={onInteractiveKeyDown} onGoneWithKeyboard={focusCaret} fix={interactiveChartAsk} />}</div><ErrorsOfferNotice count={canPersonEdit && !isErrorsAtOpeningOffered && ((isChatToBeHad ?? wasChatToBeHad) || view.fixesOnCells !== null)
+                      : void moveCaretTo('cells', focusMove === 'nextPart' ? 1 : -1)} onKeyDown={onInteractiveKeyDown} onGoneWithKeyboard={focusCaret} fix={interactiveChartAsk} />}</div><ErrorsNotice count={canPersonEdit && !isErrorsAtOpeningOffered && ((isChatToBeHad ?? wasChatToBeHad) || view.fixesOnCells !== null)
                 ? (view.errorsOffered?.count ?? null)
-                : null} countOffered={view.countOfErrorsOffered} isHeldBack={isAnyLayerHeldBack || isErrorsAtOpeningOffered || cornerOfErrorsOffered === null} areItsCellsInView={view.grid.areCellsOfErrorsOfferInView} canAttach={view.selectionByAddress !== null || view.isOneRangeNeeded} isChatToBeHad={isChatToBeHad ?? wasChatToBeHad} anchor={errorCornerAnchor} place={`${errorCornerLeft} ${errorCornerTop}`} stageOfFixes={view.fixesOnCells?.stage ?? null} countOfFixes={view.fixesOnCells?.count ?? 0} pressForFixes={pressForFixesTracker} holdOnFixes={view.holdsOnAgentsAnswers.fixes} onActHeldAtFixes={holdActAtFixes} onFixesActedOn={onFixesAct} onFixAsked={askAgentToFixAfterEdit} onPutAway={putAwayErrorsOffer} onWheelTurned={forwardWheelToCells} onKeyPressed={onErrorsNoticeKeyDown} onGoneWithFocus={returnFocusAfterErrorsNotice} watchPopup={watchErrorsOffer} /><FixPill cellKey={actableFixPillKey} cell={pillOfFix?.cell ?? null} shown={pillOfFix?.shown ?? null} formulaIfCut={pillOfFix?.formulaIfCut ?? null} cellHeight={(fixPillHeight ?? 0) * zoom} came={fixKeyCameAt} anchor={fixPillAnchor} side={pillOfFix?.side ?? null} hold={view.holdsOnAgentsAnswers.fixes} onActHeld={holdActAtFixes} onActedOn={onFixActedOn} onPointed={fixPointer.isOnPill} isKeyboardLikely={isKeyboardLikely} onGoneWithFocus={returnFocusAfterErrorsNotice} watchPopup={watchFixPill} /><div className={`sheet-bar ${sheetBehindSidePaneClass}`} aria-hidden={(isGridHiddenFromReaders && partWithFocus !== 'barOfSheets') || undefined} style={headerRoomStyle} onPointerDownCapture={({ pointerType }) => {
+                : null} countOffered={view.countOfErrorsOffered} isHeldBack={isAnyLayerHeldBack || isErrorsAtOpeningOffered || cornerOfErrorsOffered === null} areItsCellsInView={view.grid.areCellsOfErrorsOfferInView} canAttach={view.selectionByAddress !== null || view.isOneRangeNeeded} isBusy={isRangeAskedOfAgent} isChatToBeHad={isChatToBeHad ?? wasChatToBeHad} anchor={errorCornerAnchor} stageOfFixes={view.fixesOnCells?.stage ?? null} countOfFixes={view.fixesOnCells?.count ?? 0} pressForFixes={pressForFixesTracker} onFixesActedOn={onFixesAct} onFixAsked={askAgentToFixAfterEdit} onPutAway={putAwayErrorsOffer} onWheelTurned={forwardWheelToCells} onKeyPressed={onErrorsNoticeKeyDown} onGoneWithFocus={returnFocusAfterErrorsNotice} /><FixPill cellKey={actableFixPillKey} cell={pillOfFix?.cell ?? null} shown={pillOfFix?.shown ?? null} formulaIfCut={pillOfFix?.formulaIfCut ?? null} cellHeight={(fixPillHeight ?? 0) * zoom} anchor={fixPillAnchor} side={pillOfFix?.side ?? null} onActedOn={onFixActedOn} onPointed={fixPointer.isOnPill} isKeyboardLikely={isKeyboardLikely} onGoneWithFocus={returnFocusAfterErrorsNotice} /><div className={`sheet-bar ${sheetBehindSidePaneClass}`} style={headerRoomStyle} onPointerDownCapture={({ pointerType }) => {
               isSheetPointingBlockedRef.current = pointerType === 'touch';
             }} onKeyDownCapture={() => {
               isSheetPointingBlockedRef.current = false;
-            }}><SheetPicker ref={sheetTabsRef} addSheetButton={addSheetButtonRef} listedSheets={importOnGrid.listedSheets} viewOnlyBecause={view.viewOnlyBecause} isUnfinishedFormulaOpen={view.isUnfinishedFormulaOpen} onListOpenChange={onSheetsLayerOpenChange} whatHasCaretAfterList={whatHasCaretAfter} timesRenameBegunElsewhere={timesRenameBegunElsewhere} onKeyDown={onSheetsTabsKeyDown} isChosenForFormula={canSwitchSheet} onImportChosen={chooseImportFile} filesForAgent={filesOfferedToAgent} onFileForAgentChosen={askFilesForAgent} lookOnceEventsAreFinished={lookOnceEventsAreFinished} dispatch={dispatchFromSheetTabs} />{view.viewOnlyBecause === null && importFilePicker.input}{view.calculating !== null &&
+            }}><SheetPicker ref={sheetTabsRef} addSheetButton={addSheetButtonRef} listedSheets={importOnGrid.listedSheets} viewOnlyBecause={view.viewOnlyBecause} isUnfinishedFormulaOpen={view.isUnfinishedFormulaOpen} onListOpenChange={onSheetsLayerOpenChange} onKeyDown={onSheetsTabsKeyDown} isChosenForFormula={canSwitchSheet} onEditWithAgentChosen={isChatToBeHadOrWas ? editInteractiveWithAgent : null} onImportChosen={chooseImportFile} filesForAgent={filesOfferedToAgent} onFileForAgentChosen={askFilesForAgent} onConnectChosen={askToConnectData} lookOnceEventsAreFinished={lookOnceEventsAreFinished} dispatch={dispatchFromSheetTabs} />{view.viewOnlyBecause === null && importFilePicker.input}{view.calculating !== null &&
                 <CalculatingSpinner isTurning={view.calculating === 'underWay'} />}{connectedTableBar?.stands.kind === 'current' &&
                   !connectedTableBar.hasNoRecords &&
                   view.ownFilterBar?.isNothingAsked !== false && (
                     <span className="sheet-count-of-records text-body">
                       {connectedTableRowCountWords(connectedTableBar.stands.rowCount)}
                     </span>
-                  )}<ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onFiguresKeyDown}><SelectionFigures kept={view.figuresOfSelection} signsOfNumbers={view.signsOfNumbers} store={store} inPage={cellsRef} onMenuOpenChange={onFiguresLayerOpenChange} whatHasCaretAfter={whatHasCaretAfter} /></ContentsBox><ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onSheetsBarKeyDown}>{atEndOfSheetBar}</ContentsBox>{areViewToolsAtFoot &&
-                <div ref={shownViewToolsRef} role="presentation" className="sheet-view-tools" onMouseDown={preventMouseDownDefault} onKeyDown={onViewToolsKeyDown}><TooltipGroup>{viewMenu}</TooltipGroup></div>}</div><div ref={overGridRef} className="sheet-over-grid">{(view.formatOfSelection !== null || isInteractiveWritable || versionLook !== null) &&
+                  )}{view.ownFilterBar !== null &&
+                <RowsInView records={view.ownFilterBar.records} cellsBesideOutOfView={view.ownFilterBar.cellsBesideOutOfView} />}<ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onFiguresKeyDown}><SelectionFigures kept={view.figuresOfSelection} signsOfNumbers={view.signsOfNumbers} store={store} inPage={cellsRef} onMenuOpenChange={onFiguresLayerOpenChange} /></ContentsBox><ContentsBox onMouseDown={preventMouseDownDefault} onKeyDown={onSheetsBarKeyDown}>{atEndOfSheetBar}</ContentsBox>{areViewToolsAtFoot &&
+                <div ref={footViewToolsRef} role="presentation" className="sheet-view-tools" onMouseDown={preventMouseDownDefault} onKeyDown={(event) => onViewToolsKeyDown(event, 'sheets')}><TooltipGroup>{viewMenu}</TooltipGroup></div>}</div><div ref={overGridRef} className="sheet-over-grid">{(areToolsAtFoot || isWalkthroughOn || isUndoOfferLingering) &&
               (<div ref={setFootBar} className={`sheet-foot ${sheetBehindSidePaneClass}`} data-has-format-tools={contextBar !== false || undefined} data-is-entry-open={mode.kind === 'editing' || undefined} role="presentation">{areWaysInSeen &&
                     versionLook === null &&
-                    <ContentsBox {...waysInFocus}><WaysInToolbar ref={setFootNoticeElement} isHiddenFromReaders={isGridHiddenFromReaders && partWithFocus !== 'waysIn'} onAskAgent={askAgentFromWaysInOffer} onImportChosen={chooseImportFile} filesForAgent={filesOfferedToAgent} onFileForAgentChosen={askFilesForAgent} whatHasCaretAfter={whatHasCaretAfter} onMenuOpenChange={onWaysInLayerOpenChange} onKeyDown={onWaysInKeyDown} /></ContentsBox>}<UndoAgentTurnCard offer={undoOfferOnCard} isBeingTaken={addedChartOnCard === null && !isPlainUndoOfferShown && view.isUndoOfTurnAwaited} onTaken={addedChartOnCard === null ? takeUndoOfferShown : undoAddedChart} ref={setUndoOfTurnCard} isHiddenFromReaders={isGridHiddenFromReaders && partWithFocus !== 'undoCard'} onKeyDown={onUndoOfTurnKeyDown} onGoneWithKeyboard={focusCaret} onLeftAlone={liftUndoCardNextFrame} wait={addedChartOnCard === null ? (undoOfferShown?.wait ?? null) : null} onSeenLongEnough={(wait) =>
+                    <ContentsBox {...waysInFocus}><WaysInToolbar ref={setFootNoticeElement} onAskAgent={askAgentFromWaysInOffer} onImportChosen={chooseImportFile} filesForAgent={filesOfferedToAgent} onFileForAgentChosen={askFilesForAgent} onConnectChosen={isRefreshOfferedNow && isChatToBeHad === true
+                            ? () => askAgentFromWaysIn(openChatToConnectData)
+                            : null} onMenuOpenChange={onWaysInLayerOpenChange} onKeyDown={onWaysInKeyDown} /></ContentsBox>}<UndoAgentTurnCard offer={undoOfferOnCard} isBeingTaken={addedChartOnCard === null && !isPlainUndoOfferShown && view.isUndoOfTurnAwaited} onTaken={addedChartOnCard === null ? takeUndoOfferShown : undoAddedChart} ref={setUndoOfTurnCard} onKeyDown={onUndoOfTurnKeyDown} onGoneWithKeyboard={focusCaret} onLeftAlone={liftUndoCardNextFrame} wait={addedChartOnCard === null ? (undoOfferShown?.wait ?? null) : null} onSeenLongEnough={(wait) =>
                       store.dispatch(
                         isPlainUndoOfferShown
                           ? {
@@ -10532,22 +10012,51 @@ export function SheetsPage({
                               wait,
                             },
                       )} />{walkthrough.onShow !== null &&
-                    <WalkthroughControlStrip noteElement={setGuideControls} onShow={walkthrough.onShow} idOfWords={walkthrough.idOfWords} areCellsLit={areCellsLit} standsInPlaceOfTools={!areToolsAtFoot} isHiddenFromReaders={isGridHiddenFromReaders && partWithFocus !== 'guideControls'} goTo={walkthrough.goTo} shut={walkthrough.shut} onKeyDown={onGuideKeyDown} onLeftAlone={remeasureGridNextFrame} giveCaretBack={returnFocusAfterErrorsNotice} />}{areToolsAtFoot &&
-                    (<UiRoot render={<Surface elevation="panel" className="sheet-card-of-tools flex max-w-full items-center gap-1 p-1" aria-hidden={(isGridHiddenFromReaders &&
-                            partWithFocus !== 'tools' && !(isNarrowWithFormatBar && areTabsAway && view.calendar === null)) || undefined} onMouseDownCapture={leavePlacedViewOnPress} onClickCapture={leavePlacedViewOnPress} />}>{versionLook !== null &&
-                        view.versionHistory !== null &&
-                        <EarlierVersionBar history={view.versionHistory} look={versionLook} onAct={onVersionHistoryAct} barRef={versionBarRef} onRoomForRestore={setIsRestoreInBar} onKeyDown={onFormatToolsKeyDown} onGoneWithKeyboard={focusCaret} />}{versionLook === null && contextBar}{versionLook === null &&
+                    <WalkthroughNote noteElement={setGuideControls} onShow={walkthrough.onShow} idOfWords={walkthrough.idOfWords} areCellsLit={areCellsLit} standsInPlaceOfTools={!areToolsAtFoot} goTo={walkthrough.goTo} shut={walkthrough.shut} noteKeyboardInGuide={walkthrough.noteKeyboardInGuide} onKeyDown={onGuideKeyDown} onLeftAlone={remeasureGridNextFrame} giveCaretBack={returnFocusAfterErrorsNotice} />}{areToolsAtFoot &&
+                    (<UiRoot render={<BarSurface isFlat={isNarrowWithFormatBar || areToolsDocked} elevation="panel" className="sheet-card-of-tools flex max-w-full items-center gap-1 p-1" data-stays-with-typing={(isNarrowWithFormatBar && areTabsAway && view.calendar === null) || undefined} onMouseDownCapture={leavePlacedViewOnPress} onClickCapture={leavePlacedViewOnPress} />}>{versionBar}{versionLook === null && contextBar}{versionLook === null &&
                         isNarrowWithFormatBar &&
                         areTabsAway &&
                         !isFormulaAskedOrProposed(view) &&
-                        <HideKeyboardButton onPressed={leaveMenuAndEntryOnPress} />}{versionLook === null && readerBar}</UiRoot>)}<DoneByAgentCard done={addedChartOnCard === null && view.doneByAgent?.isCardUp === true ? view.doneByAgent : null} /></div>)}</div></div><CellContextMenu isOpen={view.menu !== null && !isMenuHoldingField(view.menu)} isAskedByKey={view.menu?.isAskedByKey === true} placeAsked={menuAt} onWindowLeftWithMenuAskedAt={closeMenuIfAskedAt} staysOpenAsWindowIsLeft={isBlurPending} isAskedToSearch={view.menu?.isToSearch === true} isOfContextBar={view.menu?.isOfContextBar === true} isOfHandleOfTable={view.menu?.ofHandleOfTable !== undefined} ofChart={chartMenuOf} cardUnderChart={cardUnderChartRef} onChartCopyChosen={chooseChartCopy} onChartDeleteChosen={chooseChartDelete} canInsertChart={chartNotice === null && areFormatToolsInView} canCellsMakeChart={view.chartsOnOffer.length > 0 && (canChartBeAsked !== false || areChartKindsForPage)} onChartCardAsked={askChartFromMenu} onKeyDownInMenuOfHandle={onTableMenuKeyDown} anchor={menuAnchor} side={view.menu?.side ?? null} whatHasCaretAfter={whatHasCaretAfterContextBarMenu} linkUrl={view.linkOfActiveCell} linkInWordsUrl={view.linkInWordsOfActiveCell?.url ?? null} isLinkInWordsBuilt={view.isAddressOfActiveCellBuilt} selectionIsOf={view.selectionIsOf} selectedRowCount={view.selectedRowCount} selectedColumnCount={view.selectedColumnCount} selectedCellCount={view.selectedCellCount} rowCountToSize={view.rowCountToSize} columnCountToSize={view.columnCountToSize} isOneRangeNeeded={view.isOneRangeNeeded} isSelectionCutByOwnFilters={view.isSelectionCutByOwnFilters} isSelectionCutByOwnSort={view.isSelectionCutByOwnSort} heldToPaste={lastPutHereHolds} canPasteValuesOnly={valuesOfLastPutHere !== null} canMergeSelection={view.canMergeSelection} canUnmergeSelection={view.canUnmergeSelection} canMoveSelectionBack={view.canMoveSelectionBack} canMoveSelectionOn={view.canMoveSelectionOn} freezeChoices={view.freezeChoices} groupChoices={view.groupChoices} canDeleteSelectedRows={view.canDeleteSelectedRows} canDeleteSelectedColumns={view.canDeleteSelectedColumns} areWholeRowsSelected={view.areWholeRowsSelected} areWholeColumnsSelected={view.areWholeColumnsSelected} columnToSortBy={view.columnToSortBy} canSortSelectedRange={view.canSortSelectedRange} columnToSortSelectedRangeBy={view.columnToSortSelectedRangeBy} columnsOfferedToSortBy={view.columnsOfferedToSortBy} headingToSortBy={view.headingToSortBy} headingToSortSelectedRangeBy={view.headingToSortSelectedRangeBy} keysToSortBy={view.keysToSortBy} canSortTableAtCell={view.canSortTableAtCell} menuSortsFor={view.menuSortsFor} keysToSortSelectedRangeBy={view.keysToSortSelectedRangeBy} formatOfSelection={view.menu === null ? null : view.formatOfSelection} holdsOnlyFigures={view.menu?.holds === 'figures'} holdsNoEdits={view.menu?.holds === 'noEdits'} ownFilterOffers={view.ownFilterOffers} formatAsTableOffer={view.formatAsTableOffer} figures={view.figures} isChatToBeHad={isChatToBeHad} wasChatToBeHad={wasChatToBeHad} hasAddressForAgent={view.selectionByAddress !== null} doCellsShowError={canPersonEdit && doesSelectionShowError(view)} canActiveCellBeFixedHere={fixOfferOfMenu === 'ofActiveCell' || fixOfferOfMenu === 'ofSelectedCells'} isFixOfActiveCellYetToBeKnown={fixOfferOfMenu === 'yetToBeKnown'} onFixAsked={fixOfferOfMenu === 'ofSelectedCells' ? askFixesOfSelectedCells : askFixFromCellMenu} onClosed={closeMenu} onLinkOpened={openLinkFromMenu} onLinkCopied={copyLinkAddress} linkByHandOffered={view.linkByHandOffered} doesKeyOpenLinkForm={view.doesKeyOpenLinkForm} onLinkFormAsked={askLinkForm} onLinkCardAsked={askLinkCard} isCommentOffered={view.isCommentOffered && versionLook === null} onCopyOrCutChosen={askCopyOrCutFromMenu} keyThatPastes={isKeyboardLikely ? PRIMARY_MODIFIER_NAME : null} onPasteChosen={pasteFromMenu} onPasteMeantForCells={notePasteEvent} onCommentChosen={chooseComment} onClearChosen={clearCellsFromMenu} onChangeChosen={chooseSheetChange} onOwnFilterAsked={askOwnFilter} onSortAndFilterAsked={askSortFromMenu} onOwnFilterByCellChosen={chooseOwnFilterByCell} onOwnFilterRemoved={clearOwnFiltersOfTable} onFormatAsTableChosen={chooseFormatAsTable} onColumnToSortByChosen={chooseColumnToSortBy} onFreezeChosen={chooseFreeze} onGroupLevelChosen={chooseGroupLevelFromMenu} onFormatChosen={chooseCellFormatInMenu} cellTypes={cellTypes} onConditionalFormatsAsked={askRulesFromCells} onSortPaneAsked={askSortPaneFromMenu} onFigureChosen={chooseFigure} areDropdownsSelected={view.canDropdownBeRemoved} onInsertChosen={insertCellControlFromMenu} isCellHistoryOffered={view.canCellHistoryBeAsked} onCellHistoryAsked={askCellHistory} onProtectionAsked={askProtectionOfSelection} isActiveCellOfPivotTable={view.isActiveCellOfPivotTable} onPivotTableAsked={askPivotTable} onNamedRangesAsked={askNamedRanges} labelOfReset={resetToDefaultsWords} onDefaultsAsked={askFromMenuLeavingEntry} onAgentAsked={askAgentAboutSelectionFromMenu} onAgentAskedInComment={chooseCommentForAgent} onFindAskedFor={view.menu === null ? ignoreFindAsked : openFind} addressOfActiveCell={view.menu === null ? null : (view.selectionByAddress?.activeCell ?? null)} commandsOfBar={view.menu === null ? noCommandsOfBar : commandsOfBar} commandsOfTyped={view.menu === null ? noCommandsOfTyped : commandsOfTyped} commandsByName={view.menu === null ? noCommandsByName : commandsByName} onSearchBegun={askCostsInMenu} askForCommands={askForCommands} canAskForCommands={store.canAskForCommands} isAgentForToolsExpected={isAgentForToolsExpected} onOpened={askWhetherAgentCanBeSent} couldCommentGoToAgent={couldSendToAgent} mightChatLeaveSheet={isChatOfferedInMenu} canRuleBeAskedInWords={view.doRulesOpenInCard && view.formatOfSelection !== null} rulesInMenu={conditionalFormatsInMenu?.isAboutWords === true ? conditionalFormatsInMenu : null} rulesSuggested={conditionalFormatsInMenu?.suggestions ?? null} onSuggestedRulesWanted={suggestRulesInMenu} onSuggestedRulePointedAt={pointAtRuleSuggestion} onSuggestedRuleTaken={takeRuleSuggestion} onRulesAsked={startOrShowRules} onRuleAskedInWords={askRuleInMenu} onRuleLetGo={letGoOfRuleInMenu} onRuleKept={keepRulesOffer} onRuleStopped={stepBackInRules} onCommandTaken={withMenuOpenedBy} /><DropdownListUnderCell list={dropdownList} anchor={dropdownAnchor} cellElementId={dropdownList === null ? null : gridNow.activeCellElementId} isCardBeside={isListLiveRegionOn} onRoomBesideMeasured={setIsListLiveRegionOn} onRowChosen={onDropdownRowChosen} onCardAsked={askCardByRestingPointer} onCardOfOptionAsked={askCardOfOption} onOptionsNamed={nameOptionsInList} onNewOptionNoLongerNamed={stopNamingNewOption} onOptionMoved={moveOptionInList} onCaretGivenBack={giveCaretBackToCells} onCardRowChosen={chooseCardRow} onCardShut={shutCard} onShut={onDropdownBlur} /><ConditionalFormattingPane pane={view.conditionalFormats} timesAsked={view.timesSidePaneAsked} changesAskedFor={view.grid.changesAskedFor} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} isChatCovered={false} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} whatColorPickerShows={store.whatColorPickerShows} onAct={onConditionalFormatsAct} lookOnceEventsAreFinished={lookOnceEventsAreFinished} onPressed={returnFocusFromConditionalFormats} onShut={shutSidePane} onAskAgent={isChatToBeHadOrWas ? askAgentAboutPaneRule : null} onAskedInChat={canAskInChatAboutRules ? askForRulesInChat : null} /><DropdownPane isOpen={view.isSidePaneAboutDropdown} editor={view.dropdownEditor} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} whatColorPickerShows={store.whatColorPickerShows} onAct={onDropdownEditorAct} onShut={shutSidePane} /><CustomSortPane pane={view.sortPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onSortPaneAct} onShut={shutSidePane} /><NamedRangesPane pane={view.namedRangesPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onNamedRangesPaneAct} onPressed={returnFocusFromNamedRanges} onShut={shutSidePane} /><ChangedCellsPane pane={view.changedCellsPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onChangedCellsPaneAct} onPressed={returnFocusFromChangedCells} onShut={shutSidePane} /><PivotTablePane pane={view.pivotTablePane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onPivotTablePaneAct} onShut={shutSidePane} /><SourceOfTablePane call={view.sourcePane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onPressed={returnFocusFromSourcePane} copy={copyOtherText} onShut={shutSidePane} /><VersionHistoryPane history={view.versionHistory} summaries={versionSummaries} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} takesNoTyping={sidePaneTakesNoTyping} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatHasCaretAfter={whatHasCaretAfter} wasPointerPressedLast={wasPointerPressedLast} onAct={onVersionHistoryAct} isRestoreInBar={isRestoreInBar} onPressed={returnFocusFromVersionHistory} onLookAgain={lookAtVersionsAgain} onShut={shutSidePane} /><ErrorCard error={gridNow.explainedCellBox === null ? null : (view.errorExplained?.error ?? null)} by={view.errorExplained?.by ?? null} cellKey={view.errorExplained?.cellKey ?? null} canPersonEdit={canPersonEdit} isHeldBack={isAnyLayerHeldBack} anchor={errorExplainedAnchor} side={view.errorExplained === null || gridNow.explainedCellBox === null ? null : gridNow.sideOfExplainedCell} placeOfCell={`${explainedCellLeft} ${explainedCellTop} ${gridBody.width} ${gridNow.clearBodyHeight}`} isFixOffered={canPersonEdit && isChatToBeHad === true &&
+                        <HideKeyboardButton onPressed={leaveMenuAndEntryOnPress} />}</UiRoot>)}<DoneByAgentCard done={addedChartOnCard === null && view.doneByAgent?.isCardUp === true ? view.doneByAgent : null} /></div>)}</div></div><CellMenu askForCommands={canPersonEdit ? shell.askForCommands : null} isOpen={view.menu !== null && !isMenuHoldingField(view.menu)} view={view} besideView={{
+          isCommentOffered: view.isCommentOffered && versionLook === null,
+          heldToPaste: lastPutHereHolds,
+          canPasteValuesOnly: valuesOfLastPutHere !== null,
+          keyThatPastes: isKeyboardLikely ? PRIMARY_MODIFIER_NAME : null,
+          canInsertChart: areChartsKeptNow && chartNotice === null && (isTableOpen || areFormatToolsInView),
+          canCellsMakeChart:
+            view.chartsOnOffer.length > 0 &&
+            (isTableOpen
+              ? view.selectionInTable !== null && (isChatToBeHad ?? wasChatToBeHad)
+              : canChartBeAsked !== false || areChartKindsForPage),
+          cellTypes,
+          isChatToBeHad,
+          doCellsShowError:
+            canPersonEdit && (isTableOpen ? askFixErrorOfActiveCell(view) !== null : doesSelectionShowError(view)),
+          canActiveCellBeFixedHere: fixOfferOfMenu === 'ofActiveCell' || fixOfferOfMenu === 'ofSelectedCells',
+          isFixOfActiveCellYetToBeKnown: fixOfferOfMenu === 'yetToBeKnown',
+          rulesSuggested: conditionalFormatsInMenu?.suggestions ?? null,
+          isPolishOn: true,
+        }} dispatch={store.dispatch} onLinkOpened={openLinkFromMenu} onLinkCopied={copyLinkAddress} onLinkFormAsked={askLinkForm} onCopyOrCutChosen={askCopyOrCutFromMenu} onPasteChosen={pasteFromMenu} onCommentChosen={chooseComment} onSortAndFilterAsked={askSortFromMenu} onChartCardAsked={isTableOpen ? () => askAgentOfTableSelection('chart') : askChartFromMenu} onOwnFilterRemoved={(tableKey) =>
+          clearOwnFilters(
+            {
+              tableKey,
+            },
+            CHOSEN_IN_MENU,
+          )} onFormatAsTableChosen={chooseFormatAsTable} onGroupLevelChosen={(lines, level) => chooseGroupLevel(lines, level, CHOSEN_IN_MENU)} onConditionalFormatsAsked={askRulesFromCells} onChartEditChosen={(placementId) => cardUnderChartRef.current?.edit(placementId)} onChartCopyChosen={chooseChartCopy} onChartDeleteChosen={chooseChartDelete} onWindowLeftWithMenuAskedAt={closeMenuIfAskedAt} anchor={menuAnchor} whatHasCaretAfter={whatHasCaretAfterContextBarMenu} wasChatToBeHad={wasChatToBeHad} onAgentAskedInComment={chooseCommentForAgent} onFixAsked={fixOfferOfMenu === 'ofSelectedCells' ? askFixesOfSelectedCells : askFixFromCellMenu} onClosed={closeMenu} onKeyDownInMenuOfHandle={onTableMenuKeyDown} onInsertChosen={insertCellControlFromMenu} onAgentAsked={isTableOpen
+          ? (doCellsShowError) => askAgentOfTableSelection(doCellsShowError ? 'fix' : 'about')
+          : askAgentAboutSelectionFromMenu} onOpened={askWhetherAgentCanBeSent} couldCommentGoToAgent={couldSendToAgent} onSuggestedRulesWanted={suggestRulesInMenu} /><DropdownListUnderCell list={dropdownList} anchor={dropdownAnchor} isCardBeside={isListLiveRegionOn} onRoomBesideMeasured={setIsListLiveRegionOn} onRowChosen={onDropdownRowChosen} onCardAsked={askCardByRestingPointer} onCardOfOptionAsked={askCardOfOption} onOptionsNamed={nameOptionsInList} onNewOptionNoLongerNamed={stopNamingNewOption} onOptionMoved={moveOptionInList} onCardRowChosen={chooseCardRow} onCardShut={shutCard} onShut={onDropdownBlur} /><ConditionalFormattingPane pane={view.conditionalFormats} timesAsked={view.timesSidePaneAsked} changesAskedFor={view.grid.changesAskedFor} paneRef={sidePaneRef} isChatCovered={false} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatColorPickerShows={store.whatColorPickerShows} onAct={onConditionalFormatsAct} lookOnceEventsAreFinished={lookOnceEventsAreFinished} onPressed={returnFocusFromConditionalFormats} onShut={shutSidePane} onAskAgent={isChatToBeHadOrWas ? askAgentAboutPaneRule : null} onAskedInChat={canAskInChatAboutRules ? askForRulesInChat : null} /><DropdownPane isOpen={view.isSidePaneAboutDropdown} editor={view.dropdownEditor} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} whatColorPickerShows={store.whatColorPickerShows} onAct={onDropdownEditorAct} onShut={shutSidePane} /><CustomSortPane pane={view.sortPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onAct={onSortPaneAct} onShut={shutSidePane} /><NamedRangesPane pane={view.namedRangesPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onAct={onNamedRangesPaneAct} onPressed={returnFocusFromNamedRanges} onShut={shutSidePane} /><ChangedCellsPane pane={view.changedCellsPane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onAct={onChangedCellsPaneAct} onPressed={returnFocusFromChangedCells} onShut={shutSidePane} /><PivotTablePane pane={view.pivotTablePane} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onAct={onPivotTablePaneAct} onShut={shutSidePane} /><TableSourcePane call={view.sourcePane} isUnasked={view.isSourcePaneUnasked} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onPressed={returnFocusFromSourcePane} copy={copyOtherText} onEditAsked={isRefreshOfferedNow && isChatToBeHadOrWas ? openChatToChangeConnectedTable : null} onShut={shutSidePane} /><VersionHistoryPane history={view.versionHistory} summaries={versionSummaries} timesAsked={view.timesSidePaneAsked} paneRef={sidePaneRef} paneWidth={sidePaneWidth} onPaneWidthChange={setSidePaneWidth} onKeyDownInPane={onSidePaneKeyDown} onAct={onVersionHistoryAct} isRestoreInBar={isRestoreInBar} onPressed={returnFocusFromVersionHistory} onLookAgain={lookAtVersionsAgain} onShut={shutSidePane} /><ErrorCard error={gridNow.explainedCellBox === null ? null : (view.errorExplained?.error ?? null)} by={view.errorExplained?.by ?? null} cellKey={view.errorExplained?.cellKey ?? null} canPersonEdit={canPersonEdit} isHeldBack={isAnyLayerHeldBack} anchor={errorExplainedAnchor} side={view.errorExplained === null || gridNow.explainedCellBox === null ? null : gridNow.sideOfExplainedCell} placeOfCell={`${explainedCellLeft} ${explainedCellTop} ${gridBody.width} ${gridNow.clearBodyHeight}`} isFixOffered={canPersonEdit && isChatToBeHad === true &&
           (view.recordsOfTable === null || view.errorExplained?.formulaColumnNumber !== null)} isFixedHere={canPersonEdit && view.errorExplained?.canBeFixedHere === true} canAttach={view.recordsOfTable === null
             ? view.selectionByAddress !== null || view.isOneRangeNeeded
-            : !view.hasUnsavedEdits} mouse={errorCardHover} onFixAsked={askFixFromErrorCard} onLoadAsked={isRefreshOfferedNow ? refreshTableOfSheet : null} onPutAway={putAwayErrorCard} onWheelTurned={forwardWheelToCells} /><LinkCard urls={linkExplainedRect === null ? null : (view.linkExplained?.urls ?? null)} urlsOnWords={view.linkExplained?.urlsOnWords ?? NO_URLS_ON_WORDS} isInWords={view.linkExplained?.isInWords ?? null} isBuilt={view.linkExplained?.isBuilt ?? null} by={view.linkExplained?.by ?? null} cellKey={view.linkExplained?.cellKey ?? null} marked={view.linkExplained?.marked ?? null} isHeldBack={isAnyLayerHeldBack} isBroughtByFingerOrPen={(view.linkExplained?.by !== 'pointer' || view.linkExplained.isByPress) && !isLinkCardPressedAway} anchor={linkExplainedAnchor} roomAbove={gridNow.roomAboveExplainedCell} seen={linkCardSeen} mouse={linkCardHover} onLinkOpened={openLinkFromCard} onLinkCopied={copyLinkIfSeen} onEditChosen={view.viewOnlyBecause === null ? chooseLinkEdit : null} onRemoveChosen={view.viewOnlyBecause === null && (view.linkExplained?.canBeTakenOff === true || (view.linkExplained?.urlsOnWords.length ?? 0) > 0)
+            : !view.hasUnsavedEdits} isBusy={view.recordsOfTable === null && isRangeAskedOfAgent} mouse={errorCardHover} onFixAsked={askFixFromErrorCard} onLoadAsked={isRefreshOfferedNow ? refreshTableOfSheet : null} onConnectAsked={askToConnectData} onPutAway={putAwayErrorCard} onWheelTurned={forwardWheelToCells} /><LinkCard urls={linkExplainedRect === null ? null : (view.linkExplained?.urls ?? null)} urlsOnWords={view.linkExplained?.urlsOnWords ?? NO_URLS_ON_WORDS} isInWords={view.linkExplained?.isInWords ?? null} isBuilt={view.linkExplained?.isBuilt ?? null} by={view.linkExplained?.by ?? null} cellKey={view.linkExplained?.cellKey ?? null} marked={view.linkExplained?.marked ?? null} isHeldBack={isAnyLayerHeldBack} isBroughtByFingerOrPen={(view.linkExplained?.by !== 'pointer' || view.linkExplained.isByPress) && !isLinkCardPressedAway} anchor={linkExplainedAnchor} roomAbove={gridNow.roomAboveExplainedCell} seen={linkCardSeen} mouse={linkCardHover} onLinkOpened={openLinkFromCard} onLinkCopied={copyLinkIfSeen} onEditChosen={view.viewOnlyBecause === null ? chooseLinkEdit : null} onRemoveChosen={view.viewOnlyBecause === null && (view.linkExplained?.canBeTakenOff === true || (view.linkExplained?.urlsOnWords.length ?? 0) > 0)
             ? chooseLinkRemove
-            : null} onCaretGivenBack={giveCaretBackToTyping} onPressedTooSoon={leaveLinkCard} onWheelTurned={forwardWheelToCells} onFingerCameDown={stopOnFingerDown} onSwipedByFinger={captureSwipe} /><LinkEditPopup form={isLinkFormShown ? view.linkForm : null} anchor={linkFormAnchor} whatHasCaretAfter={whatHasCaretAfter} onSaved={giveLink} onShut={shutLinkForm} /><PeopleList list={peopleList} cellAnchor={entryHelperAnchor} formulaBarAnchor={formulaBarTextStartAnchor} cellElementId={peopleList === null ? null : gridNow.activeCellElementId} isCardBeside={isEntryLiveRegionOn} onRoomBesideMeasured={setIsEntryLiveRegionOn} onRowChosen={choosePeopleListRow} onCardAsked={askCardByRestingPointer} onCardRowChosen={chooseCardRow} onCardShut={shutCard} onShut={onPeopleListBlur} /><TimeListPopup list={view.timeList} anchor={entryHelperAnchor} cellElementId={view.timeList === null ? null : gridNow.activeCellElementId} onRowChosen={chooseTimeListRow} onRowPointedAt={pointAtTimeListRow} onShut={onTimeListBlur} /><FunctionHelp list={view.functionList} guide={view.functionGuide} caretAfterPick={view.caretAfterPick} writtenWhole={view.functionWrittenWhole} typingIn={mode.kind === 'editing' ? mode.typingIn : null} isBoxInSight={typingTarget === 'formulaBar' || gridNow.editorBox !== null} isCellBoxAComboBox={isEditorACombobox} isReferencePointedAt={view.pointedCells !== null} cellAnchor={entryHelperAnchor} cellElementId={view.functionList === null ? null : gridNow.activeCellElementId} decimalSign={view.decimalSign} boxes={entryFieldRefs} dispatch={dispatchFromEntryHelper} /><FormulaFromWordsHelp formulaFromWords={formulaFromWords} typingIn={mode.kind === 'editing' ? mode.typingIn : null} typed={mode.kind === 'editing' ? mode.text : null} isKeyboardLeftOutside={isPageLeftUntouched} cellAnchor={entryHelperAnchor} cellElementId={formulaFromWords.stage === null ? null : gridNow.activeCellElementId} boxes={entryFieldRefs} dispatch={dispatchFromEntryHelper} isFormulaTyped={mode.kind === 'editing' && mode.text.startsWith('=')} /><KeyboardShortcutsDialog isOpen={view.isListOfKeysOpen} isViewOnly={isViewOnly} hasComments={view.hasCommentsOnCells} whatHasCaretAfter={whatHasCaretAfterKeysList} onShut={shutListOfKeys} />{guide !== undefined &&
-        <WalkthroughStopNote onShow={walkthrough.onShow} saidAsItCame={walkthrough.saidAsItCame} idOfWords={walkthrough.idOfWords} anchor={guideAnchor} isAtEnd={isGuideAtEnd} heightOfControlsOverBars={heightOfControlsOverBars} />}<CellHistoryPopover history={view.cellHistory} anchor={cellHistoryAnchor} decimalSign={view.decimalSign} whatHasCaretAfter={whatHasCaretAfterLayer} onScopeChosen={chooseCellHistoryScope} onTryAgain={askCellHistoryAgain} onLookAgain={lookAtCellHistoryAgain} onShut={shutCellHistory} /><OwnFilterList list={view.ownFilterList} clearAtFoot={!isFilterListOpenerShown ? filterListClearAtFoot : hangsBesideTable ? clearAtFoot : 0} onDrawn={!isFilterListOpenerShown ? noteFilterListDrawn : hangsBesideTable ? noteColumnsCardDrawn : null} anchor={!isFilterListOpenerShown ? filterListAnchor : hangsBesideTable ? besideTableAnchor : filterListOpener.anchor} whatHasCaretAfter={whatHasCaretAfterOwnFilterList} onGone={forgetClosedFilterListOpener} onBack={isFilterListFromButton ? askSortCardFromFilterList : null} onAct={onFilterListAct} onSort={view.viewOnlyBecause === null || view.ownFilterList?.sort?.isForOneself === true ? chooseFilterListSort : null} onShut={shutOwnFilterList} onActedWithin={clearFilterListLeftByPress} /><ColumnWidthDialog isOpen={isColumnWidthFieldOpen} columnCount={view.columnCountToSize} widthInPixels={view.selectedColumnWidth} whatHasCaretAfter={whatHasCaretAfterLayer} onWidthChosen={chooseColumnWidth} /><RowHeightDialog isOpen={isRowHeightFieldOpen} rowCount={view.rowCountToSize} heightInPixels={view.selectedRowHeight} isHeightGiven={view.isSelectedRowHeightGiven} density={view.density} onDensityChosen={chooseDensity} whatHasCaretAfter={whatHasCaretAfterLayer} onHeightChosen={chooseRowHeight} /><ProtectionDialog shown={view.protectionDialog} people={people} whatHasCaretAfter={whatHasCaretAfterLayer} onChosen={chooseProtection} /><DefaultAndLimitsDialog shown={view.defaultAndLimitsDialog} whatHasCaretAfter={whatHasCaretAfterLayer} onChosen={chooseDefaultAndLimits} /><SortScopeDialog asked={view.cellsToSortAsked} whatHasCaretAfter={whatHasCaretAfterPaneLayer} onChosen={chooseCellsToSort} /><CustomNumberFormatDialog entry={view.customNumberFormat?.typedIn === 'dialog' ? view.customNumberFormat : null} isAgentOffered={view.isAgentOfferedForPattern && !isComposing} whatHasCaretAfter={whatHasCaretAfterLayer} onTyped={typeCustomNumberFormat} onEntered={enterCustomNumberFormat} onDropped={dropCustomNumberFormat} onEscaped={escapeCustomNumberFormat} onAgentAsked={askAgentForNumberFormat} onAskedInChat={canAskInChatAboutRules ? askForNumberFormatInChat : null} onActHeld={holdActAtNumberFormat} /><AgentsAnswerHolds holds={view.holdsOnAgentsAnswers} store={store} /><HiddenTextPasteDialog shown={view.pasteThatWaits} whatHasCaretAfter={whatHasCaretAfterLayer} onAnswered={answerPasteThatWaits} /><CallConfirmDialog shown={view.callToConfirm} whatHasCaretAfter={whatHasCaretAfterLayer} onAnswered={answerCallToConfirm} /><LocaleTimeZoneDialog pick={view.pickForWorkbook} whatHasCaretAfter={whatHasCaretAfterLayer} onPicked={pickForWorkbook} onEntered={enterPickForWorkbook} onDropped={dropPickForWorkbook} /><ImportDialog importOfAFile={view.importOfAFile} fileAwaited={view.fileAwaited} whatHasCaretAfter={whatHasCaretAfterLayer} onAnswered={answerImportQuestion} onDestinationPicked={chooseImportDestination} onChangedByHand={changeImportByHand} onKindsWanted={askImportKinds} onWished={sendImportWish} onAskedAgain={askImportPlanAgain} onAwaitedNoLonger={stopAwaitingImportPlan} {...importOnGrid.dialog} onKept={keepImport} onFileAsked={chooseImportFileOfAnyKind} onFileDropped={takeDroppedFile} chooseButtonRef={chooseFileButtonRef} isKeyboardLeftOutside={callLatestAfterDialog} wasKeyPressedLast={wasKeyPressedLast} onCaretOwed={noteDialogReturn} /><ExportReadyDialog file={view.xlsxFileReady} whatHasCaretAfter={whatHasCaretAfterLayer} onShut={shutXlsxFileDialog} /><PageFileDrop isTaken={canTakeDroppedFile(view) && !isAnyLayerHeldBack} wayInByKeyboard={addSheetButtonRef} onDropped={takeDroppedImport} /></div>;
-  return <CanTakeFocusContext value={isPageReallyLeft}><SidePaneShutContext value={giveUpSidePane}><DateInputLocaleContext value={dateExample}>{sheetsPage}</DateInputLocaleContext></SidePaneShutContext></CanTakeFocusContext>;
+            : null} onWheelTurned={forwardWheelToCells} onFingerCameDown={stopOnFingerDown} onSwipedByFinger={captureSwipe} /><LinkEditPopup form={isLinkFormShown ? view.linkForm : null} anchor={linkFormAnchor} onSaved={giveLink} onShut={shutLinkForm} /><PeopleList list={peopleList} cellAnchor={entryHelperAnchor} formulaBarAnchor={formulaBarTextStartAnchor} isCardBeside={isEntryLiveRegionOn} onRoomBesideMeasured={setIsEntryLiveRegionOn} onRowChosen={choosePeopleListRow} onCardAsked={askCardByRestingPointer} onCardRowChosen={chooseCardRow} onCardShut={shutCard} onShut={onPeopleListBlur} /><TimeListPopup list={view.timeList} anchor={entryHelperAnchor} onRowChosen={chooseTimeListRow} onRowPointedAt={pointAtTimeListRow} onShut={onTimeListBlur} /><FunctionHelp list={view.functionList} guide={view.functionGuide} caretAfterPick={view.caretAfterPick} writtenWhole={view.functionWrittenWhole} typingIn={mode.kind === 'editing' ? mode.typingIn : null} isBoxInSight={typingTarget === 'formulaBar' || gridNow.editorBox !== null} isCellBoxAComboBox={isEditorACombobox} isReferencePointedAt={view.pointedCells !== null} cellAnchor={entryHelperAnchor} decimalSign={view.decimalSign} boxes={entryFieldRefs} dispatch={dispatchFromEntryHelper} /><FormulaFromWordsHelp formulaFromWords={formulaFromWords} typingIn={mode.kind === 'editing' ? mode.typingIn : null} typed={mode.kind === 'editing' ? mode.text : null} isKeyboardLeftOutside={isPageLeftUntouched} cellAnchor={entryHelperAnchor} boxes={entryFieldRefs} dispatch={dispatchFromEntryHelper} /><KeyboardShortcutsDialog isOpen={view.isListOfKeysOpen} isViewOnly={isViewOnly} hasZoomKeys={isPageZoomOffered && !isZoomLeftToPageNow} hasComments={view.hasCommentsOnCells} hasAskAgent={false} whatHasCaretAfter={whatHasCaretAfterKeysList} onShut={shutListOfKeys} />{guide !== undefined &&
+        (<WalkthroughCard onShow={walkthrough.onShow} said={walkthrough.said} idOfWords={walkthrough.idOfWords} goTo={walkthrough.goTo} areCellsLit={areCellsLit} wayToCells={guideWayToCells} anchor={guideAnchor} isAtEnd={isGuideAtEnd} isShortOfRoom={isGuideShortOfRoom && guideBottom === 0} isOutOfSight={isGuideOutOfSight({
+            isShortOfRoom: isGuideShortOfRoom && guideBottom === 0,
+            isEntryOpen: view.mode.kind === 'editing',
+            onShow: walkthrough.onShow,
+            asFormulaRowWasLastUsed: guideLastUsedIn,
+          })} heightOfControlsOverBars={heightOfControlsOverBars} />)}<CellHistoryPopover history={view.cellHistory} anchor={cellHistoryAnchor} decimalSign={view.decimalSign} onScopeChosen={chooseCellHistoryScope} onTryAgain={askCellHistoryAgain} onLookAgain={lookAtCellHistoryAgain} onShut={shutCellHistory} /><OwnFilterListView list={view.ownFilterList} clearAtFoot={!isFilterListOpenerShown ? filterListClearAtFoot : hangsBesideTable ? clearAtFoot : 0} onDrawn={!isFilterListOpenerShown ? noteFilterListDrawn : hangsBesideTable ? noteColumnsCardDrawn : null} anchor={!isFilterListOpenerShown ? filterListAnchor : hangsBesideTable ? besideTableAnchor : filterListOpener.anchor} onGone={forgetClosedFilterListOpener} onBack={isFilterListFromButton ? askSortCardFromFilterList : null} onAct={onFilterListAct} onSort={view.viewOnlyBecause === null || view.ownFilterList?.sort?.isForOneself === true ? chooseFilterListSort : null} onShut={shutOwnFilterList} /><ColumnWidthDialog isOpen={isColumnWidthFieldOpen} columnCount={view.columnCountToSize} widthInPixels={view.selectedColumnWidth} onWidthChosen={chooseColumnWidth} /><RowHeightDialog isOpen={isRowHeightFieldOpen} rowCount={view.rowCountToSize} heightInPixels={view.selectedRowHeight} isHeightGiven={view.isSelectedRowHeightGiven} density={view.density} onDensityChosen={chooseDensity} onHeightChosen={chooseRowHeight} /><ProtectionDialog shown={view.protectionDialog} people={people} onChosen={chooseProtection} /><DefaultAndLimitsDialog shown={view.defaultAndLimitsDialog} onChosen={chooseDefaultAndLimits} /><SortScopeDialog asked={view.cellsToSortAsked} onChosen={chooseCellsToSort} /><CustomNumberFormatDialog entry={view.customNumberFormat?.typedIn === 'dialog' ? view.customNumberFormat : null} isAgentOffered={view.isAgentOfferedForPattern && !isComposing} onTyped={typeCustomNumberFormat} onEntered={enterCustomNumberFormat} onDropped={dropCustomNumberFormat} onEscaped={escapeCustomNumberFormat} onAgentAsked={askAgentForNumberFormat} onAskedInChat={canAskInChatAboutRules ? askForNumberFormatInChat : null} /><HiddenTextPasteDialog shown={view.pasteThatWaits} onAnswered={answerPasteThatWaits} /><HiddenTextPasteCard shown={view.callToConfirm} onAnswered={answerCallToConfirm} /><LocaleTimeZoneDialog pick={view.pickForWorkbook} onPicked={pickForWorkbook} onEntered={enterPickForWorkbook} onDropped={dropPickForWorkbook} /><ImportDialog importOfAFile={view.importOfAFile} fileAwaited={view.fileAwaited} onAnswered={answerImportQuestion} onChangedByHand={changeImportByHand} onKindsWanted={askImportKinds} onWished={sendImportWish} onAskedAgain={askImportPlanAgain} onAwaitedNoLonger={stopAwaitingImportPlan} {...importOnGrid.dialog} onKept={keepImport} onFileAsked={chooseImportFileOfAnyKind} onFileDropped={takeDroppedFile} chooseButtonRef={chooseFileButtonRef} isKeyboardLeftOutside={isPageLeftUnpressed} wasKeyPressedLast={wasKeyPressedLast} onCaretOwed={noteDialogReturn} /><ExportReadyDialog file={view.xlsxFileReady} onShut={shutXlsxFileDialog} /><PageFileDrop isTaken={canTakeDroppedFile(view) && !isAnyLayerHeldBack} wayInByKeyboard={addSheetButtonRef} onDropped={takeDroppedImport} isTablePreferred /></div>;
+  return <LayerFocusContext value={layerFocus}><SidePaneShutContext value={giveUpSidePane}><InFormatMenuContext value={true}><WaitOnPersonContext value={waitOnPerson}><DateInputLocaleContext value={dateExample}>{sheetsPage}</DateInputLocaleContext></WaitOnPersonContext></InFormatMenuContext></SidePaneShutContext></LayerFocusContext>;
 }
 export function currentClockTime() {
   let date = new Date();
@@ -10556,6 +10065,24 @@ export function currentClockTime() {
     minute: date.getMinutes(),
     second: 0,
   };
+}
+
+export function watchHistoryInputOfField(
+  field: HTMLElement & Pick<HTMLInputElement, 'value'>,
+  onHistoryInCells: (direction: 'undo' | 'redo') => void,
+) {
+  let undoneToEmpty = false;
+  let onBeforeInput = (event: InputEvent) => {
+    if (!event.inputType.startsWith('history')) return void (undoneToEmpty = false);
+    let isUndo = event.inputType === 'historyUndo';
+    let isBlocked = isUndo ? field.value === '' : undoneToEmpty;
+    if (!field.hasAttribute('data-is-waiting') && !isBlocked) return;
+    undoneToEmpty ||= isUndo;
+    event.preventDefault();
+    if (event.isTrusted && field.matches('[data-is-waiting]:focus')) onHistoryInCells(isUndo ? 'undo' : 'redo');
+  };
+  field.addEventListener('beforeinput', onBeforeInput);
+  return () => field.removeEventListener('beforeinput', onBeforeInput);
 }
 export const DRAG_HELD_STILL_TICK_MS = 60;
 export const HELD_STILL_SLOW_TICKS = 16;
@@ -10567,9 +10094,34 @@ export const NO_DRAG_WAY: GridPoint = {
   x: 0,
   y: 0,
 };
+
+export let isCommandPress = ({ metaKey }: Pick<KeyboardEvent, 'metaKey'>) => IS_APPLE_PLATFORM && metaKey;
+
+export let textSelectionOfField = ({
+  value,
+  selectionStart,
+  selectionEnd,
+  selectionDirection,
+}: Pick<HTMLInputElement, 'value' | 'selectionStart' | 'selectionEnd' | 'selectionDirection'>): TextSelection => ({
+  text: value,
+  start: selectionStart ?? value.length,
+  end: selectionEnd ?? value.length,
+  isBackward: selectionDirection === 'backward',
+});
+
+export let isArrowKeyPress = ({ key }: Pick<KeyboardEvent, 'key'>) => key in ARROW_KEY_STEPS;
+
+export let isRadioInput = (element: unknown): element is HTMLInputElement => element instanceof HTMLInputElement && element.type === 'radio';
+
+export let isRangeOrNumberInput = (element: unknown): element is HTMLInputElement =>
+  element instanceof HTMLInputElement && ['range', 'number'].includes(element.type);
+
+export let isUndoKeyForCells = (
+  event: KeyWithModifiers,
+  { find, viewOnlyBecause, isAddressBoxDrawn }: Pick<PageView, 'find' | 'viewOnlyBecause' | 'isAddressBoxDrawn'>,
+) => isGoToCellKey(event, IS_APPLE_PLATFORM, find !== null) && viewOnlyBecause === null && isAddressBoxDrawn;
 export const toDomRect = ({ left, top: rectTop, width, height }: PaneRect) =>
   new DOMRect(left, rectTop, width, height);
-export const POINTER_DOWN_REPEAT_MS = 300;
 export const FILL_HANDLE_TOUCH_WINDOW_MS = 150;
 export const FOCUS_COMING_BACK_WAIT_MS = 200;
 export const INITIAL_FOCUS_SELECTOR = 'input[data-initial-focus],textarea[data-initial-focus],[data-initial-focus] [role=combobox]';
@@ -10583,6 +10135,7 @@ export const FORMULAS_SHOWN_ID = 'formulas-shown';
 export const KEY_TO_LIST_OF_KEYS_ID = 'key-to-list-of-keys';
 export const HAS_FOCUS_BY_KEY_ATTRIBUTE = 'data-has-focus-by-key';
 export const countsNothing = () => {};
+export const noCommentButton = (): HTMLElement | null => null;
 export const runAtOnce = (run: () => void) => (run(), () => {});
 /** A part of the page that F6 and Shift+F6 step through. */
 export type PagePart =
@@ -10593,8 +10146,10 @@ export type PagePart =
   | 'connectedTableBar'
   | 'ownFilterBar'
   | 'pivotTableBar'
+  | 'changesBar'
   | 'findBar'
   | 'cells'
+  | 'guideCard'
   | 'guide'
   | 'offersAtSelection'
   | 'charts'
@@ -10627,6 +10182,7 @@ export const PAGE_PARTS_IN_F6_ORDER: readonly PagePart[] = [
   'ownFilterBar',
   'connectedTableBar',
   'pivotTableBar',
+  'changesBar',
   'findBar',
   'cells',
   'offersAtSelection',
@@ -10636,6 +10192,7 @@ export const PAGE_PARTS_IN_F6_ORDER: readonly PagePart[] = [
   'toasts',
   'undoOfTurn',
   'waysIn',
+  'guideCard',
   'guide',
   'formatTools',
   'sheets',
@@ -10733,25 +10290,17 @@ export const GRID_KEY_FIELD_PROPS = {
   'data-bwignore': true,
   'data-form-type': 'other',
 } satisfies FieldAttributes;
+
+export let LINK_NOT_COPIED_NOTICE = {
+  icon: <Icon name="WarningCircleFilled" size="md" className="text-fill-danger" />,
+};
 export const isAltShortcutKey = (keyEvent: KeyEventFields) =>
   (keyEvent.altKey && !keyEvent.ctrlKey && !IS_APPLE_PLATFORM && keyEvent.key !== '=' &&
     fontMarkOfShortcut(readKeyPress(keyEvent, IS_APPLE_PLATFORM)) === undefined) ||
   (keyEvent.metaKey && ['`', '~'].includes(latinKeyOf(keyEvent, true)));
 export const normalizedKeyEvent = (keyEvent: KeyEventFields): KeyPress => readKeyPress(keyEvent, IS_APPLE_PLATFORM);
 export const REDISPATCHED_KEYDOWNS = new WeakSet<KeyboardEvent>();
-export const redispatchedKeydown = (sourceEvent: KeyboardEvent) => {
-  let redispatched = new globalThis.KeyboardEvent(
-    'keydown',
-    Object.assign(sourceEvent, {
-      modifierAltGraph: sourceEvent.getModifierState('AltGraph'),
-    }),
-  );
-  REDISPATCHED_KEYDOWNS.add(redispatched);
-  return redispatched;
-};
 export const isVerticalArrowKey = ({ key }: Pick<KeyboardEvent, 'key'>): boolean => key === 'ArrowUp' || key === 'ArrowDown';
-export const isGoToCellAvailable = (event: KeyWithModifiers, { find, viewOnlyBecause }: Pick<PageView, 'find' | 'viewOnlyBecause'>): boolean =>
-  isGoToCellKey(event, IS_APPLE_PLATFORM, find !== null) && viewOnlyBecause === null && !isCoarsePointerNow();
 export const POINTER_TEXT_REACH_PX = 200;
 export const SHIFT_SPACE_KEY: KeyPress = {
   key: ' ',
@@ -10763,7 +10312,6 @@ export const SHIFT_SPACE_KEY: KeyPress = {
 export const isMacCtrlLetterWhileEditing = (keyEvent: KeyEventFields, mode: PageMode) =>
   IS_APPLE_PLATFORM && keyEvent.ctrlKey && !keyEvent.metaKey && mode.kind === 'editing' && /^[a-z]$/i.test(normalizedKeyEvent(keyEvent).key);
 export const todayDate = () => isoDayOfDate(new Date());
-export const isOnSkipTarget = ({ target }: Pick<Event, 'target'>) => target instanceof Element && target.id === SELECTION_SUMMARY_ID;
 export const RELOAD_BUTTON_BUSY_MS = 60000;
 export const GRID_READER_DOM_MODE: ReaderScrollerForm = IS_IOS_BROWSER ? 'one' : IS_ANDROID_SHEET_BROWSER ? 'oneForEachWay' : 'off';
 export const NO_REFRESH_OFFER: RefreshOffered = {
@@ -10771,13 +10319,6 @@ export const NO_REFRESH_OFFER: RefreshOffered = {
   onChanged: () => () => {},
 };
 export const isNeverInStaffTrials = () => false;
-export const ignoreFindAsked = () => {
-  return;
-};
-export const noCommandsOfBar = (): MenuCommand[] => [];
-export const noCommandsOfTyped = () => null;
-export const noCommandsByName = (): CommandsUnderHeading<MenuCommand>[] => [];
-export const MOST_TYPED_COMMANDS = 8;
 /** Where a choice was made, when it was not made on the cells. */
 export interface ChoiceMadeIn {
   chosenIn?: ChosenIn;
@@ -10788,6 +10329,11 @@ export const CHOSEN_IN_MENU: ChoiceMadeIn = {
 export const NO_CHOSEN_IN: ChoiceMadeIn = {};
 export const ADDED_CHART_SELECT_TRIES = 3;
 export const isAgentNeverWorking = () => false;
+
+export let drawingOfPlacedView = async (placementId: string): Promise<Blob | null> =>
+  (await canDownloadFromHost(Reflect.get(window, 'agent')))
+    ? readDateInputShown(document.getElementById(placedViewDrawingId(placementId)))
+    : null;
 export const GUIDE_EDGE_GAP = 20;
 export const GUIDE_ROOM_ABOVE_OR_BELOW = 240;
 export const GUIDE_CARD_HEIGHT = 286;
@@ -10803,3 +10349,4 @@ export const isKeptInWaitingBox = ({
   isEntryOpen: boolean;
   text: string;
 }) => isInWaitingBox && (isCaretWithCellsBeforeEntryEnds || (!isEntryOpen && !isSpaceText(text)));
+export { redispatchKeyToFocused } from './sheet-page-values.ts';

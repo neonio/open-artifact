@@ -21,6 +21,8 @@ skills/open-artifacts/vendor/
 designs/
 films/
 artifacts/
+# Locally generated performance fixtures and recordings.
+/local-bench/
 # Persistent profile for npm run desktop (development only).
 /.desktop-dev/
 /.desktop-dev-workspace/

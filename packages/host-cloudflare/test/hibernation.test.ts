@@ -509,17 +509,27 @@ describe('page sockets on the hibernation API', { skip: POSIX_ROOM }, () => {
     await until(() => adaWs.events('rewired').length > 0);
     const generation = adaWs.events('rewired').at(-1)!.brokerGen as number;
     assert.ok(generation > 1);
-    // Bob loses access while the object sleeps.
+    const mayAsk = async (room: InstanceType<Rooms['ArtifactRoom']>) => {
+      const session = await room.fetch(request(artifact.id, evePath + 'api/frame/session'));
+      assert.equal(session.status, 200);
+      return ((await session.json()) as { agent: { available: boolean } }).agent.available;
+    };
+    assert.equal(await mayAsk(first.room), false);
+    // Bob loses access and Eve gets permission to send while the object sleeps.
+    await catalog.setArtifactSettings(artifact.id, { editorsCanAskAgent: true });
     await catalog.removeGrant(artifact.id, 'user', bob.id);
 
     const second = instance(state, true);
+    // Permission updates can arrive before another viewer joins. Each socket has its own cursor.
     const from = adaWs.sent.length;
+    const eveFrom = eveWs.sent.length;
     await second.room.enter();
     // Ada and Eve hear `hello` again, with the generation they have (no rewire, no reload); Bob is closed as a refresh closes him.
     const hello = adaWs.events('hello', from);
     assert.equal(hello.length, 1);
     assert.equal(hello[0]!.brokerGen, generation);
-    assert.equal(eveWs.events('hello', from).length, 1);
+    assert.equal(eveWs.events('hello', eveFrom).length, 1);
+    assert.equal(await mayAsk(second.room), true);
     assert.deepEqual(bobWs.closed, { code: 4001, reason: 'access changed' });
     await until(() => adaWs.events('peers', from).some((m) => m.peers.some((p: any) => p.peer === 'eveframe0001' && p.presence.cursor === 7)));
     // Eve's calls with the generation she has still run.

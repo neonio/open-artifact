@@ -12,6 +12,8 @@ import {
   fitVideoOptions,
   formatDuration,
   formatFileSize,
+  formatFrameRate,
+  frameRateMeter,
   frameRates,
   gifSizeAdvice,
   heldWhere,
@@ -20,7 +22,7 @@ import {
   suggestsHalfRate,
   unfinishedNote,
 } from '../src/export/options.ts';
-import { chosenShape, ratioOf, shapeIdOf, typedStart } from '../src/export/shapes.ts';
+import { chosenShape, ownShapeDetail, ratioOf, shapeIdOf, typedStart } from '../src/export/shapes.ts';
 import * as words from '../src/export/words.ts';
 
 const wide = { width: 1920, height: 1080 };
@@ -51,9 +53,19 @@ test('a shape choice makes another shape, nothing, or cannot be made', () => {
   assert.equal(typed.ratio, '3:2');
 });
 
-test('a typed ratio starts turned from the film’s own', () => {
-  assert.deepEqual(typedStart(wide), { kind: 'typed', across: 9, down: 16 });
-  assert.deepEqual(typedStart({ width: 500, height: 500 }), { kind: 'typed', across: 4, down: 3 });
+test('a typed ratio starts at 21:9, or 4:3 on a film that is 21:9', () => {
+  assert.deepEqual(typedStart(wide), { kind: 'typed', across: 21, down: 9 });
+  assert.deepEqual(typedStart({ width: 1920, height: 822 }), { kind: 'typed', across: 4, down: 3 });
+});
+
+test('a typed ratio is made as large as fits 1920 by 1080, either way up', () => {
+  const made = (across: number, down: number) => chosenShape({ kind: 'typed', across, down }, wide);
+  assert.deepEqual(made(21, 9), { ratio: '21:9', width: 1920, height: 822 });
+  assert.deepEqual(made(4, 3), { ratio: '4:3', width: 1440, height: 1080 });
+  assert.deepEqual(made(3, 4), { ratio: '3:4', width: 1080, height: 1440 });
+  assert.deepEqual(made(9, 16), FILM_SHAPES.vertical);
+  assert.equal(ownShapeDetail({ width: 1920, height: 804 }), '1920 × 804');
+  assert.equal(ownShapeDetail({ width: 1920, height: 822 }), '21:9');
 });
 
 test('frame rates offer a quarter only at 12 fps or more', () => {
@@ -117,6 +129,27 @@ test('held frames say where they were, and progress stays in 0 to 100', () => {
   assert.equal(progressPercent(5, 10), 50);
   assert.equal(progressPercent(5, 0), 0);
   assert.equal(progressPercent(12, 10), 100);
+});
+
+test('the frames a second an export draws are told over its last two seconds', () => {
+  const rate = frameRateMeter();
+  assert.equal(rate(0, 0), null);
+  // Under half a second in, there is no rate yet.
+  assert.equal(rate(40, 400), null);
+  let done = 40;
+  let last: number | null = null;
+  for (let at = 500; at <= 3000; at += 100) last = rate((done += 10), at);
+  assert.equal(last, 100);
+  // It slows down: two seconds later it says the new rate alone.
+  for (let at = 3100; at <= 5000; at += 100) last = rate((done += 1), at);
+  assert.equal(last, 10);
+  // A new try of the encoder starts over from its first frame.
+  assert.equal(rate(3, 5100), null);
+  assert.equal(rate(63, 5700), 100);
+  assert.equal(formatFrameRate(106.4), '106');
+  assert.equal(formatFrameRate(2.46), '2.5');
+  assert.equal(words.framesProgress(82, 12352, 1, '106'), '82 / 12352 frames · 1% · 106 fps');
+  assert.equal(words.framesProgress(82, 12352, 1), '82 / 12352 frames · 1%');
 });
 
 test('a failed pull is read as no film, a held frame, or the browser’s doing', () => {

@@ -1,6 +1,7 @@
 /**
  * Comments on the doc: threads on words, cells and paragraphs, drawn beside the text or listed all together; replies,
- * reactions, @mentions (the agent's takes the thread to it), links to a thread, and their keys and toolbar buttons.
+ * reactions, @mentions (the agent's takes the thread to it), links to a thread, and their keys and toolbar buttons; and
+ * in comment mode, marks drawn over the page that go with a comment (marks.ts, MarksLayer.tsx).
  */
 import { watchAgentStatus } from '@openartifactsai/editor-kit';
 import type { Peer } from '@openartifactsai/runtime';
@@ -13,9 +14,11 @@ import { getDocs, setDocs, useDocs } from '../app/store.ts';
 import { addEditorExtension } from '../editor/DocEditor.tsx';
 import { useEditor } from '../editor/format.ts';
 import { provideSuggestionReply } from '../suggest/reply.ts';
-import { commentOnSelection, commentOnSuggestion, revealThread, selectionCommentable } from './actions.ts';
+import { commentOnSelection, commentOnSuggestion, revealThread, sayCommentKeptOff, selectionCommentable } from './actions.ts';
 import { CommentsButton } from './CommentsButton.tsx';
-import { commentsPlugin, rangeAt } from './plugin.ts';
+import { commentsPlugin, onCommentKeptOff, rangeAt } from './plugin.ts';
+import { MarksLayer } from './MarksLayer.tsx';
+import './marks.ts';
 import { CommentsMargin, CommentsRail } from './Rail.tsx';
 import { SelectionReactionPicker } from './Reactions.tsx';
 import { startReads } from './reads.ts';
@@ -25,12 +28,14 @@ import { commentInLink, withoutComment } from './threads.ts';
 import './comments.css';
 
 addEditorExtension({ plugins: () => [commentsPlugin()] });
+onCommentKeptOff(sayCommentKeptOff);
 
 fillSlot('topBar', 'comments', CommentsButton, 30);
 fillSlot('rail', 'comments', CommentsRail, 10);
 fillSlot('margin', 'comments', CommentsMargin, 10);
 fillSlot('overlay', 'comment-reaction-picker', SelectionReactionPicker);
 fillSlot('float', 'refused-comments', RefusedDrafts, 40);
+fillSlot('float', 'comment-marks', MarksLayer, 5);
 
 provideSuggestionReply(target => void commentOnSuggestion(target));
 

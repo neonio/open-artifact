@@ -2,17 +2,8 @@
 
 // First: values kept under the names from before the rename move to their new keys before any module reads them.
 import '@openartifactsai/runtime/legacy-storage';
-import { StrictMode } from 'react';
-import { createRoot } from 'react-dom/client';
-import { Toaster, TooltipProvider } from '@openartifactsai/ui';
-import { App } from './App.tsx';
-import './styles.css';
+import { loadLanguage } from './i18n/locale.ts';
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
-    <TooltipProvider>
-      <App />
-      <Toaster />
-    </TooltipProvider>
-  </StrictMode>,
-);
+// Some control descriptions are built as their modules load.
+await loadLanguage();
+await import('./render.tsx');

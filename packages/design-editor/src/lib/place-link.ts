@@ -72,7 +72,34 @@ export function placeFromHash(hash: string, index: PlaceIndex): Place | null {
     const path = boardBySlug(index, slugs);
     return path ? { kind: 'artboard', path } : null;
   }
-  const path = boardBySlug(index, slugs);
+  // A link the canvas copied may carry the whole path, when the readable name fits more than one artboard.
+  const path = Object.hasOwn(index.boards, written) ? written : boardBySlug(index, slugs);
   if (!path) return null;
   return match[1] === 'play' ? { kind: 'play', path } : { kind: 'artboard', path };
+}
+
+/**
+ * The link to an artboard (`#artboard-<name>`, or `#play-<name>` while it plays): its readable name when that opens
+ * this artboard, else its whole path.
+ */
+export function artboardFragment(path: string, index: PlaceIndex, kind: 'artboard' | 'play' = 'artboard'): string {
+  const readable = `#${kind}-${placeSlug(path)}`;
+  const opens = placeFromHash(readable, index);
+  return opens && opens.kind !== 'page' && opens.path === path ? readable : `#${kind}-${encodeURIComponent(path)}`;
+}
+
+/** Whether the hash is an artboard or play link that names no artboard on the canvas (deleted or misspelled). */
+export function namesMissingArtboard(hash: string, index: PlaceIndex): boolean {
+  const match = /^#(?:artboard|play)-(.+)$/.exec(hash);
+  if (!match) return false;
+  let written: string;
+  try {
+    written = decodeURIComponent(match[1]!);
+  } catch {
+    return false;
+  }
+  const slugs = linkSlugs(written);
+  if (!slugs.length) return false;
+  const paths = Object.keys(index.boards);
+  return !paths.some((path) => path === written || slugs.includes(placeSlug(path)) || slugs.includes(placeSlug(fileName(path))));
 }
